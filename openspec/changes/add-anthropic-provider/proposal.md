@@ -1,0 +1,30 @@
+# Proposal
+
+## Why
+
+Anthropic is the one preset that does not speak OpenAI Chat Completions. genai's Anthropic adapter covers the Messages wire format and streaming; Parley still has to configure it per request (thinking, effort, max tokens), round-trip signed thinking blocks, map overloads and errors to its taxonomy, and get model capabilities that genai does not expose.
+
+## What Changes
+
+- The Anthropic preset in `parley-providers`, implemented with genai's `AdapterKind::Anthropic` behind `ChatProtocol` from `add-provider-framework` (see `openspec/references/architecture.md`).
+- API version: genai's `anthropic-version: 2023-06-01`, kept; an override through `ChatOptions.extra_headers` exists as one constant if a newer version is needed. Temperature is offered only on models that accept it.
+- Thinking and effort through genai's `ReasoningEffort` (adaptive thinking + `output_config.effort` on newer models, `budget_tokens` on older ones), with summarized thinking requested whenever thinking runs; `extra_body` escape hatches for model-default thinking and `between_tools`.
+- Signed thinking round trip: streamed signatures become `ChatEvent::ThinkingSignature`, stored on thinking parts, and resent as genai `ThoughtSignature` + `ReasoningContent` pairs to the same model; redacted blocks as genai `Custom` parts.
+- Overloaded (HTTP 529 and in-stream `overloaded_error`), rate limits and Anthropic error types mapped to the shared taxonomy.
+- Models list with capabilities from a thin hand-written `GET /v1/models` (all pages), because genai's model listing returns only ids of the first page.
+- The Anthropic preset becomes selectable in Settings → Providers.
+
+## Capabilities
+
+### New Capabilities
+- `anthropic-protocol`: talking to the Anthropic Messages API: request configuration, streaming events, thinking, errors and models.
+
+### Modified Capabilities
+<!-- none -->
+
+## Impact
+
+- `crates/parley-providers/src/anthropic/` (`options.rs`, `thinking.rs`, `models.rs`), fixtures under `tests/fixtures/anthropic/`.
+- `parley-core::llm`: `ChatEvent::RedactedThinking`; `Part::Thinking` keeps `signature` and `redacted`.
+- Preset table and `protocol_for` gain the Anthropic entry; no new dependencies.
+- Change 8 must pass thinking parts with signatures through `build_request` (see design.md).

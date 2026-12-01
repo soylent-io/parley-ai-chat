@@ -1,0 +1,55 @@
+# Spec Delta
+
+## Purpose
+
+Lets the user keep reusable system prompts, start new chats with a default one, and set a system prompt per session that every provider receives in its own format.
+
+## ADDED Requirements
+
+### Requirement: Prompt library
+Settings SHALL list saved prompts by name and let the user add, edit, duplicate and delete them. The library SHALL persist across restarts.
+
+#### Scenario: Add prompt
+- **WHEN** the user adds a prompt named "Reviewer" with text and saves
+- **THEN** it appears in the library and is still there after a restart
+
+#### Scenario: Delete the default prompt
+- **WHEN** the user deletes the prompt that is the default for new chats
+- **THEN** after confirmation it is removed and new chats start without a system prompt
+
+### Requirement: Default prompt for new sessions
+The user SHALL be able to choose one library prompt, or none, as the default. A new session SHALL start with a copy of the default prompt's text.
+
+#### Scenario: New chat with default
+- **WHEN** "Reviewer" is the default and the user starts a new chat
+- **THEN** the session's system prompt is the text of "Reviewer"
+
+### Requirement: Per-session system prompt
+Each session SHALL have its own system prompt that the user can view and edit from the chat header, fill from the library, save to the library, or clear. Changes SHALL apply from the next message. Editing or deleting a library prompt MUST NOT change any existing session.
+
+#### Scenario: Edit in a session
+- **WHEN** the user changes the session's system prompt and sends a message
+- **THEN** the request carries the changed prompt
+
+#### Scenario: Library edit does not touch sessions
+- **WHEN** the user edits the library prompt a session was started with
+- **THEN** that session's prompt is unchanged
+
+#### Scenario: Prompt indicator
+- **WHEN** a session has a non-empty system prompt
+- **THEN** the system prompt button in the chat header shows that a prompt is set
+
+### Requirement: Prompt sent in the provider's format
+A non-empty session prompt SHALL be sent with every request: as the top-level `system` field to Anthropic, and as a leading `system` message to all other endpoints. An empty or whitespace-only prompt MUST NOT be sent.
+
+#### Scenario: Anthropic
+- **WHEN** a session with a system prompt sends to an Anthropic endpoint
+- **THEN** the request has the prompt in `system` and no system message in `messages`
+
+#### Scenario: DeepSeek
+- **WHEN** the same session switches to a DeepSeek endpoint and sends
+- **THEN** the request's first message has role `system` with the prompt
+
+#### Scenario: Cleared prompt
+- **WHEN** the user clears the prompt and sends
+- **THEN** no system prompt is sent

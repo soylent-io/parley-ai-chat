@@ -1,0 +1,34 @@
+# Proposal
+
+## Why
+
+Users install desktop apps through their platform's native installer, not by copying a binary. Building `.dmg`, `.msi`, `.deb` and `.rpm` from a tag-driven workflow de-risks signing and notarization before the first public release and gives add-auto-update something to update from.
+
+## What Changes
+
+- App identity: app id `io.soylent.parley`, full name "Parley - AI Chat", short name `parley`, one icon master rendered to every required size.
+- Packaging metadata under `packaging/`: macOS `Info.plist`, WiX source, Linux `.desktop` file and AppStream metadata, deb/rpm metadata in `crates/parley-app/Cargo.toml`.
+- Per-platform artifacts:
+  - macOS: `.app` bundle in a `.dmg`, one per architecture (arm64, x86_64), signed and notarized when secrets are configured.
+  - Windows: per-user `.msi` (x64), signed when secrets are configured.
+  - Linux: `.deb` and `.rpm` (x86_64).
+- `.github/workflows/release.yml` triggered by `v*` tags: builds all artifacts on native runners, writes `SHA256SUMS`, creates a draft GitHub Release.
+- Installer size reported against the ~25 MB target (warning, not a failure).
+- Signing secret names in `dot.env`; `scripts/push-secrets.sh` copies filled-in values to GitHub Actions secrets.
+
+## Capabilities
+
+### New Capabilities
+
+- `installers`: how the app is packaged, installed, launched and uninstalled on each platform, its identity and signing behavior.
+
+### Modified Capabilities
+
+None.
+
+## Impact
+
+- New files: `packaging/**`, `.github/workflows/release.yml`, `scripts/package-macos.sh`, `scripts/render-icons`, `scripts/push-secrets.sh`, `docs/install.md`, `docs/release.md`; `dot.env` gains signing variable names.
+- Build tools in CI: `cargo-wix` (WiX v4), `cargo-deb`, `cargo-generate-rpm`, Xcode command-line tools (`codesign`, `notarytool`, `hdiutil`).
+- Repository secrets (optional): Apple Developer ID certificate + notarization credentials, Windows code-signing credentials.
+- Reuses `.github/actions/linux-deps` from add-ci-pipeline; the `.app` bundle makes add-dock-mode's Dock behavior available to Finder launches.

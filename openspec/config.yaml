@@ -1,0 +1,36 @@
+schema: spec-driven
+
+context: |
+  Greenfield desktop AI chat client named "Parley - AI Chat" (short name `parley`, binary `parley`, app id `io.soylent.parley`), MIT licensed. Native Rust app, no Electron and no webview.
+  UI: iced 0.14 (`iced::daemon`, markdown + highlighter features). macOS is the primary platform; Windows 10/11 x64 and Linux x86_64 (X11 and Wayland) are supported.
+  Providers speak one of two wire protocols: Anthropic Messages or OpenAI Chat Completions. Presets: Anthropic, OpenAI, DeepSeek, Qwen (Alibaba Model Studio), Ollama (local), custom OpenAI-compatible endpoint.
+  Provider-specific behavior stays behind the protocol trait; UI and core never build HTTP requests.
+  Secrets (API keys) live only in the OS keychain, never in config files, the database or logs.
+  Chats are local-only: SQLite database and attachment files in the platform data dir; nothing is synced.
+  Footprint targets (desired, not hard limits; measured, a miss is a warning): release binary ~25 MB, RSS ~80 MB with one chat open, ~0% CPU when nothing changes on screen.
+  Shared architecture and the ordered execution plan live in openspec/references/.
+
+rules:
+  proposal:
+    - Reference openspec/references/architecture.md instead of restating shared decisions
+  design:
+    - Cover macOS, Windows and Linux differences explicitly when platform behavior differs
+    - Cover both wire protocols (Anthropic Messages, OpenAI Chat Completions) when provider behavior differs
+  tasks:
+    - Every task group lands its own unit/integration tests and docs; no trailing "tests" group
+    - Unit tests wherever possible; put logic in pure functions or behind traits with fakes (clock, protocol client, keychain, filesystem, file dialog, platform hooks) and test it in `cargo test`
+    - Manual verification only for OS behavior that cannot be simulated, and always alongside a unit test of the logic behind it
+    - Provider API calls are tested against recorded HTTP/SSE fixtures (wiremock), never live services in CI
+
+operations:
+  apply:
+    guidance:
+      - Implement exactly one change per session, in the order of openspec/references/execution-plan.md; start only when its dependencies are ✅
+      - Set the change to ⏳ in openspec/references/execution-plan.md when starting
+      - When all tasks are done, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass before review
+      - Then run /simplify, re-run the tests, then run /code-review on the change's diff
+      - Fix every real finding, re-run the tests, and repeat /code-review until it reports no findings (after 3 rounds, stop and report what remains)
+      - Finish with a short summary of fixes per round; set the change to ✅ only after it is archived
+  archive:
+    guidance:
+      - Archive only after the review loop ended with no open findings and tests pass

@@ -1,0 +1,104 @@
+# Spec Delta
+
+## Purpose
+
+Lets the user chat with a model in the selected session: send text, read streamed markdown replies, stop, retry and copy.
+
+## ADDED Requirements
+
+### Requirement: Message list
+The chat pane SHALL show the selected session's messages in order, user and assistant visually distinct. Assistant text SHALL be rendered as markdown with syntax-highlighted code blocks; user text SHALL be shown as typed.
+
+#### Scenario: Open a session
+- **WHEN** the user selects a session with earlier messages
+- **THEN** its messages are shown in order and the view is scrolled to the latest message
+
+#### Scenario: Markdown reply
+- **WHEN** an assistant reply contains a heading, a list and a fenced `rust` code block
+- **THEN** they are rendered as heading, list and highlighted code block
+
+### Requirement: Thinking text
+Thinking text of an assistant message SHALL be shown in a section that is collapsed by default and can be expanded. Whether thinking is sent back to the provider SHALL be decided by the protocol, not the chat view.
+
+#### Scenario: Reply with thinking
+- **WHEN** a reply streams thinking text and then answer text
+- **THEN** a collapsed "Thinking…" section appears above the answer and expands on click
+
+### Requirement: Composer
+The composer SHALL accept multi-line text. Enter SHALL send; Shift-Enter SHALL insert a newline. Whitespace-only input MUST NOT be sent.
+
+#### Scenario: Send with Enter
+- **WHEN** the user types "Hello" and presses Enter
+- **THEN** the message is added to the list, the composer is cleared and a reply starts streaming
+
+#### Scenario: Newline with Shift-Enter
+- **WHEN** the user presses Shift-Enter
+- **THEN** a newline is inserted and nothing is sent
+
+### Requirement: Endpoint and model per session
+Sending SHALL use the session's endpoint and model. A new session SHALL take the default endpoint and its default model. If the session's endpoint no longer exists, the default endpoint SHALL be used and stored on the session.
+
+#### Scenario: No endpoint configured
+- **WHEN** no endpoint exists and the user opens a session
+- **THEN** the composer is disabled and an inline prompt offers "Open Settings"
+
+### Requirement: Streaming and stop
+Replies SHALL appear incrementally as they stream. While a reply streams in a session, Send SHALL be replaced by Stop. Stop MUST cancel the request and keep the partial text with status Stopped. A reply SHALL keep streaming when the user switches to another session.
+
+#### Scenario: Stop a reply
+- **WHEN** the user presses Stop while a reply streams
+- **THEN** streaming ends, the partial text stays and the message is marked as stopped
+
+#### Scenario: Switch session while streaming
+- **WHEN** a reply streams and the user opens another session and comes back
+- **THEN** the reply has continued and shows all text received so far
+
+#### Scenario: Interrupted by quit
+- **WHEN** the app quits during a reply and is started again
+- **THEN** the message shows the text saved before quitting and is marked as stopped
+
+### Requirement: Failure and retry
+A failed reply SHALL show a short error description, the provider's message and a Retry button. Retry SHALL replace the failed message with a new reply to the same history.
+
+#### Scenario: Invalid API key
+- **WHEN** the provider answers with an authentication error
+- **THEN** the message says the API key was rejected and offers Retry
+
+#### Scenario: Retry succeeds
+- **WHEN** the user presses Retry after a network error and the network is back
+- **THEN** the failed message is replaced by a streamed reply
+
+### Requirement: Copy
+Each message SHALL have a Copy button that copies its text (assistant: markdown source). Each code block SHALL have a Copy button that copies the code without fences.
+
+#### Scenario: Copy code block
+- **WHEN** the user presses Copy on a code block
+- **THEN** the clipboard contains exactly the code inside the block
+
+### Requirement: Auto-scroll
+While a reply streams and the view is at the bottom, the view SHALL follow new text. When the user scrolls up, following MUST stop and a "Jump to latest" button SHALL appear; returning to the bottom resumes following.
+
+#### Scenario: Read earlier text while streaming
+- **WHEN** the user scrolls up during a reply
+- **THEN** the view stays where the user scrolled and "Jump to latest" appears
+
+### Requirement: Auto title
+When the first user message of a session is sent and the session still has the default title, the title SHALL be set from that message: first non-empty line, markdown markers removed, at most 60 characters, cut on a word boundary with "…". A title set by the user MUST NOT be changed.
+
+#### Scenario: Long first message
+- **WHEN** the first message starts with "How do I configure **rustls** for reqwest when building for Windows ARM64 targets?"
+- **THEN** the title is "How do I configure rustls for reqwest when building for…"
+
+### Requirement: Token usage
+When the provider reports usage, the assistant message SHALL show the model name and input and output token counts in a muted line.
+
+#### Scenario: Usage reported
+- **WHEN** a reply finishes with usage 1234 input and 340 output tokens
+- **THEN** the message shows "1.2k in · 340 out" next to the model name
+
+### Requirement: Links
+Clicking an `http`, `https` or `mailto` link in a reply SHALL open it with the system's default handler. Other schemes MUST be ignored.
+
+#### Scenario: Open a link
+- **WHEN** the user clicks an https link in a reply
+- **THEN** it opens in the default browser

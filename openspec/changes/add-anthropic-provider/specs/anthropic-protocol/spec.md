@@ -1,0 +1,92 @@
+# Spec Delta
+
+## Purpose
+
+Connects Parley to Anthropic's Messages API so Claude models stream replies, including their thinking, with the same events and errors as the other providers.
+
+## ADDED Requirements
+
+### Requirement: Anthropic endpoint
+The Anthropic preset SHALL be available in Settings → Providers with base URL `https://api.anthropic.com` and a required key. Requests SHALL send the key in `x-api-key` and an `anthropic-version` header.
+
+#### Scenario: Add Anthropic
+- **WHEN** the user adds an Anthropic endpoint with a valid key
+- **THEN** verification succeeds and all Claude models of the account are listed for the default model
+
+#### Scenario: Wrong key
+- **WHEN** Anthropic answers 401 `authentication_error`
+- **THEN** the endpoint is not saved and the form says the key was rejected
+
+### Requirement: Streamed text and thinking
+Text and thinking content blocks SHALL be delivered as text and thinking deltas in order. Usage SHALL report input tokens and the final output tokens. The stop reason SHALL come from `message_delta`, and the reply SHALL end at `message_stop`. `ping` events and unknown event or block types MUST NOT produce output or errors.
+
+#### Scenario: Reply with thinking
+- **WHEN** the stream contains a thinking block followed by a text block
+- **THEN** thinking deltas arrive before text deltas, followed by usage and done with stop reason end of turn
+
+#### Scenario: Unknown event
+- **WHEN** the stream contains an event type Parley does not know
+- **THEN** it is ignored and the reply continues
+
+#### Scenario: Refusal
+- **WHEN** `message_delta` carries stop reason `refusal`
+- **THEN** done carries stop reason refusal
+
+### Requirement: Max tokens always set
+Every request SHALL include `max_tokens`: the session's value if set, else the model's limit from the models list, else a per-model default.
+
+#### Scenario: No value set
+- **WHEN** a request without max tokens goes to a model whose listed limit is 128,000
+- **THEN** the body has `max_tokens: 128000`
+
+### Requirement: Thinking control
+Whenever thinking runs, the system SHALL request summarized thinking so it can be shown. A reasoning effort SHALL map to `output_config.effort` on models with adaptive thinking and to a thinking token budget below `max_tokens` on models with only manual thinking. Reasoning off SHALL use the lowest setting the model accepts and SHALL NOT be offered when the model accepts none. Temperature SHALL be sent only to models that accept it.
+
+#### Scenario: Adaptive model with effort
+- **WHEN** a request to a model with adaptive thinking sets effort high
+- **THEN** the body has `thinking: {type: "adaptive", display: "summarized"}` and `output_config: {effort: "high"}`
+
+#### Scenario: Model default, thinking shown
+- **WHEN** a request without effort goes to a model that thinks by default
+- **THEN** the body has `thinking: {type: "adaptive", display: "summarized"}` and no `output_config.effort`
+
+#### Scenario: Manual-only model
+- **WHEN** a request to a model that supports only manual thinking sets effort medium
+- **THEN** the body has `thinking: {type: "enabled", budget_tokens: 8000}` and `max_tokens` above the budget
+
+#### Scenario: Off where disabled is rejected
+- **WHEN** reasoning is off for a model that rejects `disabled` but accepts `between_tools`
+- **THEN** the body has `thinking: {type: "between_tools"}` and no effort
+
+### Requirement: Thinking blocks resent to the same model
+Thinking blocks with signatures, and redacted thinking blocks, from earlier assistant replies SHALL be sent back unchanged when the next request uses the same model on an Anthropic endpoint, and SHALL be dropped otherwise.
+
+#### Scenario: Same model
+- **WHEN** the history contains a reply with a signed thinking block from the requested model
+- **THEN** the request contains that thinking block with its signature before the reply text
+
+#### Scenario: Model changed
+- **WHEN** the reply came from a different model
+- **THEN** its thinking block is not sent
+
+### Requirement: Overload and rate limits
+HTTP 529 and in-stream `overloaded_error` SHALL be reported as overloaded; 429 SHALL be reported as a rate limit with its `retry-after`. Both SHALL be retried automatically only before the first event, per the shared retry rules.
+
+#### Scenario: Overloaded before reply
+- **WHEN** the first two attempts return 529 and the third succeeds
+- **THEN** the reply streams normally
+
+#### Scenario: Overloaded mid-reply
+- **WHEN** an `overloaded_error` event arrives after text was delivered
+- **THEN** the stream ends with an overloaded error and the text "Anthropic is overloaded right now. Try again in a moment."
+
+### Requirement: Models with capabilities
+The models list SHALL include all pages of `GET /v1/models` and SHALL take image and PDF input, thinking modes, effort levels and the max token limit from each model's reported capabilities.
+
+#### Scenario: Capabilities from the API
+- **WHEN** the models list reports a model with image input and effort levels low to max
+- **THEN** that model's capabilities allow images and offer those reasoning levels
+
+#### Scenario: More than one page
+- **WHEN** the account has more models than one page holds
+- **THEN** all of them are listed

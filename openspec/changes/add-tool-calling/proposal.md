@@ -1,0 +1,30 @@
+# Proposal
+
+## Why
+
+MCP is a must-have for the first release (milestone M2 in `openspec/references/execution-plan.md`). Before any MCP server can be used, models must be able to call tools: both wire protocols need tool definitions and streamed tool calls, the store needs tool messages, and the app needs a tool loop with user approval. MCP itself (change 18) then only supplies the tools.
+
+## What Changes
+
+- `ToolSpec` (name, description, JSON Schema) in `ChatRequest.tools`; `Capabilities.tools`; `ChatEvent::ToolCallStart` and `ChatEvent::ToolCall` assembled from streamed argument deltas; `StopReason::ToolUse` (tool loop design in `openspec/references/architecture.md`).
+- Mapping to `genai` 0.7 inside the genai-based protocol: `Tool`, captured `ToolCall`s from the stream (`ToolCallChunk` for early cards), `ToolResponse` tool messages, signed thinking kept across tool steps (`ReasoningContent` + `ThoughtSignature` parts), reasoning echo for DeepSeek/Qwen/Ollama.
+- Store: uses the `Tool` role and `ToolUse`/`ToolResult` parts reserved by change 4; images in tool results are attachments of the tool message.
+- `ToolRegistry` trait in `parley-core` with a scripted fake; MCP implements it in change 18.
+- Tool loop in the app: approval prompt (Allow once / Always allow for this tool / Deny), per-turn tool-call limit with Continue, Stop cancels the stream, a pending approval or a running tool, tool errors become `is_error` results.
+- Chat view: collapsible tool call cards (name, arguments, result, status) and a hint when the model does not support tools (tools then are not sent).
+- Linear history only.
+
+## Capabilities
+
+### New Capabilities
+- `tool-calling`: tool definitions and calls in both protocols, tool messages, the approval-gated tool loop, and tool call display.
+
+### Modified Capabilities
+<!-- none -->
+
+## Impact
+
+- `parley-core`: `tools` module (`ToolSpec`, `ToolRegistry`, `ToolOutput`, `Approval`, fake behind `test-support` feature), `chat::build_request` (tool parts, orphan closing, flattening), `chat::tool_loop` (pure turn state machine).
+- `parley-providers`: `ChatRequest.tools`, `Capabilities.tools`, new `ChatEvent`/`StopReason` variants; genai mapping module `tools.rs`; wiremock fixtures under `tests/fixtures/{anthropic,openai,ollama}/tools/`.
+- `parley-app`: `src/ui/chat/tool_card.rs`, turn handling in the chat state, setting `tools.max_calls_per_turn`.
+- Builds on changes 4, 5, 6, 8; independent of change 9. No new dependencies (genai comes with change 5).

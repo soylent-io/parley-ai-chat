@@ -1,0 +1,58 @@
+# Execution Plan
+
+Ordered list of OpenSpec changes. Implement in table order (numbers are stable IDs, not the order); a change starts only when everything in its **Depends on** column is done.
+
+Status legend: ⬜ not started · ⏳ in progress · ✅ done
+
+**Current target: change 1.** Stop after `add-app-foundation` is merged; later changes wait until the maintainer moves the target.
+
+| # | Status | Change | Covers | Depends on |
+|---|---|---|---|---|
+| 1 | ⬜ | [add-app-foundation](../changes/add-app-foundation/proposal.md) | On the imported Lurky foundation: sidebar + chat pane layout, Settings view, window geometry, Windows background launch, Parley footprint targets and log rule; removes Start at login | — |
+| 2 | ⬜ | [add-ci-pipeline](../changes/add-ci-pipeline/proposal.md) | GitHub Actions: fmt, clippy, tests, audit, size report on macOS/Windows/Linux | 1 |
+| 3 | ⬜ | [add-dock-mode](../changes/add-dock-mode/proposal.md) | Close quits on Windows/Linux; macOS "Keep running in the Dock" setting and Cmd-W; in-flight work survives close; quit stops it via shutdown hooks | 1 |
+| 4 | ⬜ | [add-session-store](../changes/add-session-store/proposal.md) | SQLite store for sessions, messages, attachments; migrations; archive, delete, attachment GC | 1 |
+| 5 | ⬜ | [add-provider-framework](../changes/add-provider-framework/proposal.md) | `ChatProtocol` on `genai`, keychain, endpoints + presets (OpenAI, DeepSeek, Qwen, Ollama, custom), error mapping, endpoint settings UI | 1 |
+| 6 | ⬜ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors | 5 |
+| 7 | ⬜ | [add-session-sidebar](../changes/add-session-sidebar/proposal.md) | Session history on the left: new, select, rename, archive/unarchive, archived view, delete | 4 |
+| 8 | ⬜ | [add-chat-view](../changes/add-chat-view/proposal.md) | Text chat per session: markdown rendering, composer, streaming replies, stop, retry, copy, auto title | 3, 5, 7 |
+| 9 | ⬜ | [add-attachments](../changes/add-attachments/proposal.md) | Attach files (picker, drag-and-drop, paste), mapping via genai, capability checks, display in history | 6, 8 |
+| 10 | ⬜ | [add-downloads](../changes/add-downloads/proposal.md) | Save attachments and code blocks, export message/session as Markdown or JSON | 9 |
+| 17 | ⬜ | [add-tool-calling](../changes/add-tool-calling/proposal.md) | Tool definitions and tool calls via genai for every provider, tool messages in the store, tool loop with approval and limits, tool call display in the chat | 6, 8 |
+| 18 | ⬜ | [add-mcp-servers](../changes/add-mcp-servers/proposal.md) | MCP client (`rmcp`): stdio and streamable HTTP servers, settings UI, lifecycle, tool registry, per-session and per-tool enablement and approval | 17 |
+| 19 | ⬜ | [add-mcp-oauth](../changes/add-mcp-oauth/proposal.md) | OAuth for remote MCP servers: browser sign-in, loopback redirect, token refresh, tokens in the keychain | 18 |
+| 20 | ⬜ | [add-mcp-resources-prompts](../changes/add-mcp-resources-prompts/proposal.md) | MCP resources (browse, templates, attach as context) and prompts (slash menu, argument form, insert messages) | 9, 18 |
+| 21 | ⬜ | [add-mcp-sampling-elicitation](../changes/add-mcp-sampling-elicitation/proposal.md) | MCP sampling (server asks the model, with user approval and model choice) and elicitation (server asks the user: form and URL modes) | 18 |
+| 11 | ⬜ | [add-model-switching](../changes/add-model-switching/proposal.md) | Per-session endpoint/model picker, model list cache, temperature/max tokens/reasoning effort | 8, 17 |
+| 12 | ⬜ | [add-system-prompts](../changes/add-system-prompts/proposal.md) | Prompt library, default prompt, per-session system prompt | 8 |
+| 13 | ⬜ | [add-message-editing](../changes/add-message-editing/proposal.md) | Edit and resend a user message, regenerate a reply (incl. tool turns) | 8, 17 |
+| 14 | ⬜ | [add-session-search](../changes/add-session-search/proposal.md) | Full-text search over sessions (FTS5) in the sidebar | 7, 8 |
+| 15 | ⬜ | [add-installers](../changes/add-installers/proposal.md) | `.dmg` (signed, notarized), `.msi`, `.deb`, `.rpm`; tag-driven release workflow | 2, 3 |
+| 16 | ⬜ | [add-auto-update](../changes/add-auto-update/proposal.md) | Signed update manifest, periodic check, install per platform | 15 |
+
+## Parallel lanes
+
+After 1, three lanes can run independently:
+
+- **Delivery lane:** 2 → 15 → 16 (15 also needs 3)
+- **Data lane:** 4 → 7 (14 follows once 8 is done)
+- **Provider lane:** 5 → 6, plus 3 any time
+
+Lanes join at 8 (needs 3, 5 and 7). After 8: **attachments lane** 9 → 10 and **MCP lane** 17 → 18 → 19, 20 (also needs 9) and 21 run in parallel; 12 can start any time after 8; 11 and 13 after 17.
+
+## Milestones
+
+- **M1 — Basic chat (1, 3–10):** session history on the left, archive/delete, markdown chat with all five providers, attachments and downloads, Dock mode.
+- **M2 — MCP (17–21):** tool calling with every provider, local (stdio) and remote (HTTP, OAuth) MCP servers, MCP resources, prompts, sampling and elicitation. The first release needs M1 and M2.
+- **M3 — Power user (11–14):** model switching, system prompts, edit/regenerate, search.
+- **M4 — Shippable (2, 15, 16):** CI, signed installers, self-update.
+
+## Later ideas (not planned yet)
+
+Image generation output, prompt caching controls, conversation branching, local model management through the native Ollama API.
+
+## Workflow per change
+
+Each change is implemented in its own session (see `CLAUDE.md`): apply → fmt, clippy and tests green → `/simplify` → `/code-review` and fix loop until no findings (max 3 rounds) → archive.
+
+Set a change to ⏳ when its session starts and to ✅ when it is archived (`/opsx:archive`).
