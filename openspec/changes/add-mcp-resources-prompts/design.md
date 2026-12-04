@@ -18,7 +18,7 @@ Facts relied on (MCP 2026-07-28 and `rmcp` 3.12, checked 2026-12):
 - No new message part types and no provider changes.
 
 **Non-Goals:**
-- Resource subscriptions and auto-updating attached context (a chip is a snapshot; re-attach to refresh). Subscriptions need a long-lived `subscriptions/listen` stream per resource and a policy for changed history; not worth it for M2.
+- Resource subscriptions and auto-updating attached context (a chip is a snapshot; re-attach to refresh). Subscriptions need a long-lived `subscriptions/listen` stream per resource and a policy for changed history; not worth it now.
 - Letting the model pick resources itself (no "read resource" pseudo-tool), audio content, per-resource or per-prompt toggles.
 
 ## Decisions

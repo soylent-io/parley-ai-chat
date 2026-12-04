@@ -2,7 +2,7 @@
 
 ## Why
 
-MCP is a must-have for the first release (milestone M2 in `openspec/references/execution-plan.md`). Before any MCP server can be used, models must be able to call tools: both wire protocols need tool definitions and streamed tool calls, the store needs tool messages, and the app needs a tool loop with user approval. MCP itself (change 18) then only supplies the tools.
+MCP comes after the first release (milestone M4 in `openspec/references/execution-plan.md`). Before any MCP server can be used, models must be able to call tools: both wire protocols need tool definitions and streamed tool calls, the store needs tool messages, and the app needs a tool loop with user approval. MCP itself (change 18) then only supplies the tools.
 
 ## What Changes
 
@@ -12,6 +12,8 @@ MCP is a must-have for the first release (milestone M2 in `openspec/references/e
 - `ToolRegistry` trait in `parley-core` with a scripted fake; MCP implements it in change 18.
 - Tool loop in the app: approval prompt (Allow once / Always allow for this tool / Deny), per-turn tool-call limit with Continue, Stop cancels the stream, a pending approval or a running tool, tool errors become `is_error` results.
 - Chat view: collapsible tool call cards (name, arguments, result, status) and a hint when the model does not support tools (tools then are not sent).
+- Model picker (change 11): tools mark per model, "No tools" mark; a tool turn keeps its model.
+- Edit and regenerate (change 13) extended to replies with tool steps.
 - Linear history only.
 
 ## Capabilities
@@ -20,11 +22,13 @@ MCP is a must-have for the first release (milestone M2 in `openspec/references/e
 - `tool-calling`: tool definitions and calls in both protocols, tool messages, the approval-gated tool loop, and tool call display.
 
 ### Modified Capabilities
-<!-- none -->
+- `model-selection`: tool-capable models marked; tool turns keep their model.
+- `message-editing`: edit and regenerate replace whole replies including tool calls and results.
 
 ## Impact
 
 - `parley-core`: `tools` module (`ToolSpec`, `ToolRegistry`, `ToolOutput`, `Approval`, fake behind `test-support` feature), `chat::build_request` (tool parts, orphan closing, flattening), `chat::tool_loop` (pure turn state machine).
 - `parley-providers`: `ChatRequest.tools`, `Capabilities.tools`, new `ChatEvent`/`StopReason` variants; genai mapping module `tools.rs`; wiremock fixtures under `tests/fixtures/{anthropic,openai,ollama}/tools/`.
 - `parley-app`: `src/ui/chat/tool_card.rs`, turn handling in the chat state, setting `tools.max_calls_per_turn`.
-- Builds on changes 4, 5, 6, 8; independent of change 9. No new dependencies (genai comes with change 5).
+- `parley-app`: model picker marks (`src/ui/chat/header.rs`, change 11); `chat::plan_edit`/`plan_regenerate` counting and tests (change 13).
+- Builds on changes 4, 5, 6, 8, 11, 13; independent of change 9. No new dependencies (genai comes with change 5).

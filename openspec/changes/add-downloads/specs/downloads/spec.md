@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Lets the user save attachments, code blocks and messages as files and export whole sessions as Markdown or JSON.
+Lets the user save attachments, code blocks and messages as files, export whole sessions as Markdown, JSON or PDF, and export a single reply as PDF.
 
 ## ADDED Requirements
 
@@ -36,14 +36,14 @@ Each code block SHALL have a Save action that writes the code without fences. Th
 - **THEN** the suggested extension is `txt`
 
 ### Requirement: Save message
-Each message SHALL have a "Save as Markdown" action writing its text to a `.md` file.
+Each message SHALL have a "Save as Markdown" action writing its text to a `.md` file. Assistant replies SHALL offer it in a reply menu together with Copy and Export PDF.
 
 #### Scenario: Save a reply
 - **WHEN** the user saves an assistant message
 - **THEN** a `.md` file with the message's markdown text is written
 
 ### Requirement: Export session
-The user SHALL be able to export a session as Markdown or JSON from the chat header and the sidebar context menu. Attachments SHALL be written to a `<title>_files` folder next to the export and referenced by relative path. The JSON export SHALL carry a format name and version and MUST NOT contain API keys or endpoint URLs.
+The user SHALL be able to export a session as Markdown, JSON or PDF from the chat header and the sidebar context menu. Attachments SHALL be written to a `<title>_files` folder next to the export and referenced by relative path. The JSON export SHALL carry a format name and version and MUST NOT contain API keys or endpoint URLs.
 
 #### Scenario: Markdown export with images
 - **WHEN** the user exports a session with two images as Markdown
@@ -56,6 +56,57 @@ The user SHALL be able to export a session as Markdown or JSON from the chat hea
 #### Scenario: Session without attachments
 - **WHEN** a session without attachments is exported
 - **THEN** no `_files` folder is created
+
+### Requirement: Session PDF export
+A session PDF SHALL contain the session title, the export date, each message with its role label, and the model and time of each assistant reply. Thinking text MUST NOT be included. Text MUST be real, searchable text.
+
+#### Scenario: Export session as PDF
+- **WHEN** the user chooses Export → PDF for a session
+- **THEN** a PDF with the title, export date, role labels and per-reply model is saved
+
+#### Scenario: Thinking omitted
+- **WHEN** a reply has thinking text
+- **THEN** the PDF shows the answer without the thinking text
+
+### Requirement: Single reply PDF export
+Each assistant reply's menu SHALL offer Export PDF, producing a PDF with the session title, model, date, the prompt the reply answers, and the reply.
+
+#### Scenario: Export one reply
+- **WHEN** the user chooses Export PDF in an assistant reply's menu
+- **THEN** a PDF with the session title, model, date, the prompt and that reply only is saved
+
+### Requirement: PDF rendering
+PDFs SHALL render headings, inline styles, lists, quotes, tables, links and syntax-highlighted code blocks, show image attachments as thumbnails and other attachments by name and size, and number pages as "n / N". They SHALL use a light look regardless of the app theme.
+
+#### Scenario: Rich reply
+- **WHEN** a reply with a code block, a table and an attached image is exported
+- **THEN** the PDF shows highlighted code, the table, the thumbnail and page numbers
+
+#### Scenario: Dark app theme
+- **WHEN** the app uses the dark theme and the user exports a PDF
+- **THEN** the PDF has dark text on a white page
+
+### Requirement: PDF fonts
+PDFs SHALL use installed system fonts with per-character fallback, so CJK text and emoji render when a font for them is installed. When characters have no font, the PDF SHALL still be saved and the confirmation SHALL warn about it.
+
+#### Scenario: CJK and emoji
+- **WHEN** a reply contains Chinese text and emoji and matching system fonts are installed
+- **THEN** the PDF shows them and the text can be searched
+
+#### Scenario: Missing font
+- **WHEN** a character has no installed font
+- **THEN** the PDF is still saved and the confirmation warns that some characters could not be shown
+
+### Requirement: PDF export progress
+PDF rendering SHALL run off the UI thread. When it takes longer than 300 ms, the app SHALL show progress and a Cancel action; Cancel MUST leave no file behind. The result SHALL be saved through the same save flow and confirmation as other saves.
+
+#### Scenario: Long chat
+- **WHEN** the user exports a session with 200 messages as PDF
+- **THEN** the UI stays responsive and shows "Exporting PDF…" with progress until the saved confirmation appears
+
+#### Scenario: Cancel export
+- **WHEN** the user presses Cancel during a PDF export
+- **THEN** rendering stops and no file is written
 
 ### Requirement: Safe file names
 Suggested file names SHALL be valid on macOS, Windows and Linux: forbidden characters replaced, Windows reserved names avoided, at most 100 characters, "Untitled" when nothing remains.

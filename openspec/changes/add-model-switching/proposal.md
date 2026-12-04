@@ -11,7 +11,6 @@ After change 8 every session uses the default endpoint and its default model, wi
 - Per-session parameters: temperature, max tokens, reasoning effort; each shown only when the model's capabilities support it (see `ChatProtocol::capabilities` in `openspec/references/architecture.md`), unset = provider default.
 - Defaults for new sessions: default endpoint and model (from change 5) plus default parameters in Settings; a new session copies them.
 - A session keeps its endpoint, model and parameters when the defaults change.
-- Tool support (change 17) shown per model in the picker.
 
 ## Capabilities
 

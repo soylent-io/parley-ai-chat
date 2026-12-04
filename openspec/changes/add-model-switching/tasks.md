@@ -14,7 +14,7 @@
 
 ## 3. Picker and parameters UI
 
-- [ ] 3.1 Add the chat header picker (endpoint `pick_list`, model `combo_box` with typed ids, "Not listed" mark, tools icon and "No tools" mark from `capabilities.tools`, refresh button, last-updated / refresh-failed text); switching saves the session and does not affect a reply in progress; verify `update()` tests for every scenario in the per-session endpoint and model requirement
+- [ ] 3.1 Add the chat header picker (endpoint `pick_list`, model `combo_box` with typed ids, "Not listed" mark, refresh button, last-updated / refresh-failed text); switching saves the session and does not affect a reply in progress; verify `update()` tests for every scenario in the per-session endpoint and model requirement
 - [ ] 3.2 Add the parameters panel (temperature slider with Default reset, max tokens field, reasoning buttons from capabilities, "Not supported by <model>" for ignored stored values); verify `update()` tests and `iced_test` view tests for a Claude 5 model (no temperature), an OpenAI reasoning model and a model with no reasoning control
 - [ ] 3.3 Add the Settings section "New chats" (endpoint, model, default parameters) writing `default_endpoint`, the endpoint's `default_model` and `[new_session]`; verify `update()` tests and a settings round-trip test
 - [ ] 3.4 Document model switching, parameters per provider and the cache in `docs/models.md`; verify it lists which parameters each preset supports

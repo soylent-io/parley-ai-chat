@@ -12,7 +12,7 @@ Stack, threads and the domain model are in `openspec/references/architecture.md`
 - Attachment files never leak (no orphans after delete) and are never deleted while referenced.
 
 **Non-Goals:**
-- Full-text search (change 14), message editing/branching (change 13), export (change 10), tool-call behavior (change 17).
+- Full-text search (change 14), message editing/branching (change 13), export (change 10), tool-call behavior (change 17, M4).
 - Sync, encryption at rest, multiple databases or profiles.
 
 ## Decisions

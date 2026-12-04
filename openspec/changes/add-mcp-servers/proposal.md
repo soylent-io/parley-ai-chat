@@ -2,7 +2,7 @@
 
 ## Why
 
-Change 17 gives every provider a tool loop but no tools. MCP is the standard way to add tools: users already have local (stdio) and remote (HTTP) servers configured for Claude Desktop and other clients and expect to use them in Parley with any model (milestone M2, `openspec/references/execution-plan.md`).
+Change 17 gives every provider a tool loop but no tools. MCP is the standard way to add tools: users already have local (stdio) and remote (HTTP) servers configured for Claude Desktop and other clients and expect to use them in Parley with any model (milestone M4, after the first release, `openspec/references/execution-plan.md`).
 
 ## What Changes
 

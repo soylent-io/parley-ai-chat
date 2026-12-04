@@ -21,7 +21,8 @@ The foundation (workspace, app lifecycle, settings, logging, single instance, fo
 | File dialogs | `rfd` (async; `xdg-portal` backend on Linux) | Native open/save panels on all three platforms |
 | macOS integration | `objc2` + `objc2-app-kit` (versions shared with winit) | Dock reopen and `applicationShouldTerminate:` added to winit's app delegate at runtime; focus hand-back for background launches |
 | Clipboard | iced clipboard for text; `arboard` for pasted images and files | iced's clipboard is text-only |
-| MCP | `rmcp` 3.x (official Rust MCP SDK; `default-features = false`): `client`, `transport-child-process` (stdio), `transport-streamable-http-client-reqwest` + `reqwest` (HTTP), `auth` (OAuth) | MCP is a core feature: tools from local and remote MCP servers usable with every provider |
+| MCP | `rmcp` 3.x (official Rust MCP SDK; `default-features = false`): `client`, `transport-child-process` (stdio), `transport-streamable-http-client-reqwest` + `reqwest` (HTTP), `auth` (OAuth) | Planned after the first release (M4): tools from local and remote MCP servers usable with every provider |
+| PDF export | `krilla` (`raster-images`) for PDF writing; layout with `cosmic-text`, highlighting with `two-face`, Markdown with `pulldown-cmark` (all pinned to the versions iced uses); `sys-locale` for A4/Letter | Native PDF without a webview; ~+2–3 MB instead of ~+15–25 MB for an embedded Typst |
 | Logging | `tracing` + rolling file appender in the platform data dir | Diagnostics without a console; never logs message content or keys |
 
 Rejected: Tauri/Electron (webview memory), egui (non-native look, per-frame redraw), Slint (license). Accepted iced trade-offs: pre-1.0 API churn (versions pinned, upgrades are dedicated changes); text widgets are not selectable, so copy is offered through explicit buttons (whole message, code block).
@@ -35,6 +36,7 @@ parley/
 │   ├── parley-core/             # settings, dirs, launch options (env), core worker; later domain model, store (SQLite), attachment store, export
 │   ├── parley-providers/        # ChatProtocol implementation on genai, presets, error mapping
 │   ├── parley-mcp/              # MCP client: server config, lifecycle, tools, resources, prompts, OAuth (rmcp)
+│   ├── parley-pdf/              # PDF export: layout (cosmic-text) and writing (krilla)
 │   ├── parley-platform/         # single instance, macOS app hooks, focus hand-back; later keychain, file dialogs
 │   └── parley-app/              # binary `parley`: iced UI (src/ui/*.rs), app lifecycle
 ├── xtask/                       # `cargo xtask footprint` (targets in `footprint-targets.md`, results in `docs/footprint.md`)
@@ -43,7 +45,7 @@ parley/
 └── .github/workflows/
 ```
 
-Dependency direction: `parley-app` → everything; `parley-providers` → `parley-core` (the `ChatProtocol` trait and its request/event/capability types live in `parley-core::llm`, so core builds requests without depending on providers); only `parley-providers` depends on `genai`; `parley-mcp` → `parley-core`; `parley-core` depends on no UI, HTTP or platform crate.
+Dependency direction: `parley-app` → everything; `parley-providers` → `parley-core` (the `ChatProtocol` trait and its request/event/capability types live in `parley-core::llm`, so core builds requests without depending on providers); only `parley-providers` depends on `genai`; `parley-mcp` → `parley-core`; `parley-pdf` → `parley-core`; `parley-core` depends on no UI, HTTP or platform crate.
 
 ## Threads and data flow
 
@@ -107,6 +109,7 @@ Unit tests wherever possible; everything below runs in `cargo test` on all three
 | Domain logic (title derivation, attachment classification, request building, export formatting) | Pure functions with table-driven unit tests |
 | Providers | `wiremock` with recorded JSON and SSE fixtures per protocol and preset; live contract tests only as `#[ignore]` tests with keys from `.env` |
 | Store | In-memory SQLite; migrations tested from every earlier version |
+| PDF export | `lopdf` (dev-only) reads exported PDFs back: page count, extracted text, links, images; bundled OFL test fonts, system fonts off |
 | UI | `update()` unit tests (Elm architecture) and `iced_test` headless view tests |
 | Platform adapters (keychain, dialogs, Dock hooks, single instance) | Thin adapters behind traits; fakes record calls; pure decision functions unit-tested |
 | OS-only behavior (Dock reopen, native dialogs, drag-and-drop) | Manual checklist in the PR, always in addition to unit tests |

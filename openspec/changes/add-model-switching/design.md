@@ -2,7 +2,7 @@
 
 ## Context
 
-Endpoints, models, `Capabilities` and `Params` come from changes 5 and 6 (`Capabilities.tools` from change 17); sessions, the store and `chat::build_request` from changes 4 and 8. Architecture in `openspec/references/architecture.md`. Change 8 already gives a new session the default endpoint and model and falls back to the default endpoint when a session's endpoint was removed; this change keeps that rule.
+Endpoints, models, `Capabilities` and `Params` come from changes 5 and 6; sessions, the store and `chat::build_request` from changes 4 and 8. Architecture in `openspec/references/architecture.md`. Change 8 already gives a new session the default endpoint and model and falls back to the default endpoint when a session's endpoint was removed; this change keeps that rule.
 
 ## Goals / Non-Goals
 
@@ -25,10 +25,6 @@ Gating is a pure function `effective_params(&SessionParams, &Capabilities) -> Pa
 In the chat header: endpoint `pick_list` and model `combo_box` (iced 0.14; filters as you type, Enter accepts a typed id not in the list), a refresh button, and a "Parameters" toggle opening a one-row panel below the header (temperature slider with "Default" reset, max tokens number field, reasoning segmented buttons "Default · Off · Low · …"). Changing the endpoint selects that endpoint's default model. Changes are saved to the session immediately and apply from the next send; a reply in progress keeps its model. Disabled while the session has no endpoint configured.
 
 Each assistant reply already shows the model that produced it (change 8), so a mid-session switch stays visible in the history. Switching to another protocol is safe: history is sent as text, and Anthropic thinking signatures are dropped for other models (change 6).
-
-Models whose `capabilities.tools` is true show a small tools icon in the list. When the session has tools available (change 18) and the selected model lacks tool support, the picker shows "No tools" next to the model and change 17's composer hint applies; the switch is not blocked, earlier tool calls are sent as text (change 17).
-
-A running tool turn (change 17) keeps its model and parameters for all its steps; a switch applies from the next user message.
 
 A model missing from a fresh list keeps working: the picker marks it "Not listed by <endpoint>" and requests still go out; the server's error is shown if it is gone.
 

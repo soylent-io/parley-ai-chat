@@ -7,15 +7,11 @@ Lets the user choose, per chat session, which endpoint and model answer and with
 ## ADDED Requirements
 
 ### Requirement: Per-session endpoint and model
-The chat header SHALL show the open session's endpoint and model and let the user change both. The model field SHALL filter the endpoint's models as the user types and SHALL accept a model id that is not listed. A change SHALL be saved to the session and apply from the next message; a reply in progress, including all its tool steps, MUST finish with the model it started with. Models that support tools SHALL be marked in the list.
+The chat header SHALL show the open session's endpoint and model and let the user change both. The model field SHALL filter the endpoint's models as the user types and SHALL accept a model id that is not listed. A change SHALL be saved to the session and apply from the next message; a reply in progress MUST finish with the model it started with.
 
 #### Scenario: Switch model mid-session
 - **WHEN** the user switches a session from one model to another and sends a message
 - **THEN** the new reply comes from the new model, earlier replies keep showing the model that produced them
-
-#### Scenario: Model without tools
-- **WHEN** the session has tools available and the user picks a model without tool support
-- **THEN** the picker marks the model "No tools" and the switch is allowed
 
 #### Scenario: Switch endpoint
 - **WHEN** the user picks another endpoint in the header

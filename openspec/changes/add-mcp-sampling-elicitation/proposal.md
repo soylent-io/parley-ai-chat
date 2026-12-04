@@ -2,7 +2,7 @@
 
 ## Why
 
-Some MCP servers need something back from the client while they work: a model completion (sampling) or input from the user (elicitation: a form, or an out-of-band step in the browser). Without them those servers fail or degrade. Both are required for milestone M2 (`openspec/references/execution-plan.md`).
+Some MCP servers need something back from the client while they work: a model completion (sampling) or input from the user (elicitation: a form, or an out-of-band step in the browser). Without them those servers fail or degrade. Both are required for milestone M4, after the first release (`openspec/references/execution-plan.md`).
 
 ## What Changes
 

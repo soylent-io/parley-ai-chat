@@ -2,7 +2,7 @@
 
 ## Why
 
-Change 18 exposes only MCP tools. Many servers also offer resources (files, records, documents the user wants as context) and prompts (reusable, server-defined starting points, typically slash commands). Both are required for milestone M2 (`openspec/references/execution-plan.md`).
+Change 18 exposes only MCP tools. Many servers also offer resources (files, records, documents the user wants as context) and prompts (reusable, server-defined starting points, typically slash commands). Both are required for milestone M4, after the first release (`openspec/references/execution-plan.md`).
 
 ## What Changes
 

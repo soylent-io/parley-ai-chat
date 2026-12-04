@@ -2,7 +2,7 @@
 
 ## Context
 
-Tool loop, domain model (`Tool` role, `ToolUse`/`ToolResult` parts) and the protocol sketch are in `openspec/references/architecture.md`. Protocol types come from change 5 (enums `#[non_exhaustive]`, request/capability structs `Default`, so this change only adds), Anthropic from change 6, the store (parts as JSON, `Tool` role and tool parts reserved) from change 4, sending/streaming and `ActiveReply` from change 8. Tools come from a `ToolRegistry`; change 18 implements it for MCP. Requirements are in `specs/tool-calling/spec.md`.
+Tool loop, domain model (`Tool` role, `ToolUse`/`ToolResult` parts) and the protocol sketch are in `openspec/references/architecture.md`. Protocol types come from change 5 (enums `#[non_exhaustive]`, request/capability structs `Default`, so this change only adds), Anthropic from change 6, the store (parts as JSON, `Tool` role and tool parts reserved) from change 4, sending/streaming and `ActiveReply` from change 8, the model picker from change 11, edit and regenerate from change 13. Tools come from a `ToolRegistry`; change 18 implements it for MCP. Requirements are in `specs/tool-calling/spec.md`.
 
 Protocols are implemented on `genai` 0.7.x (pinned) behind `ChatProtocol` (maintainer decision; changes 5 and 6 are being rewritten for it). This change maps tools inside that genai-based protocol; nothing outside `parley-providers` sees genai types.
 
@@ -74,6 +74,12 @@ Turn states: `Streaming(step)` → on `Done`: no tool calls → `Finished`; tool
 - Card (collapsed by default, expanded while awaiting approval): tool display name, status (Waiting for approval · Running… elapsed · Done · Error · Denied · Stopped · Not run), chevron. Expanded: arguments as pretty JSON code block, result text (first 4 KB, "Show all"), image thumbnails (change 9's thumbnail view when present, else file chip), Copy buttons for arguments and result.
 - Hint above the composer when the registry offers tools for the session but `capabilities.tools` is false: "<model> does not support tools; tools are off for this chat."
 - Running state ticks once per second only while a call runs (idle CPU stays ~0% otherwise).
+
+### Model picker (change 11)
+Models whose `capabilities.tools` is true show a small tools icon in the list. When the session has tools available and the selected model lacks tool support, the picker shows "No tools" next to the model and the composer hint applies; the switch is not blocked, earlier tool calls are sent as text (flattening). A running tool turn keeps its model and parameters for all steps (turn snapshot); a switch applies from the next user message.
+
+### Edit and regenerate (change 13)
+Change 13 already removes whole replies (everything after a user message up to the next one), so tool steps and `Tool` messages are removed with their reply and no `ToolUse` is left without its result. This change adds: confirmation counts exclude `Tool` messages (they are not rows); deleted `Tool` messages take their result images to attachment GC; "reply active" includes awaiting approval and running a tool; a regenerated reply does not replay earlier calls, its new calls go through approval again (Always allow tools run without asking, documented).
 
 ## Risks / Trade-offs
 

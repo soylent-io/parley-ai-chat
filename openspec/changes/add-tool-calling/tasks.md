@@ -31,3 +31,8 @@
 - [ ] 5.2 Show the "does not support tools" hint above the composer; verify `iced_test` tests with tools available on a model with and without tool support
 - [ ] 5.3 Measure idle CPU with a finished tool turn open (`PARLEY_BACKGROUND=1`); verify ~0% and record the number in the PR
 - [ ] 5.4 Document tool calls, approvals, the limit and Stop in `docs/tools.md`; verify each step against the running app with the fake registry enabled in a debug build
+
+## 6. Model picker and editing
+
+- [ ] 6.1 Add the tools icon and "No tools" mark to change 11's picker from `capabilities.tools`; verify `update()` tests for the scenarios in `specs/model-selection/spec.md` incl. a switch during a tool turn
+- [ ] 6.2 Extend change 13's `plan_edit`/`plan_regenerate` (counts without `Tool` messages, active reply includes approval and running tool); verify unit tests for a reply with two tool steps (no orphan `ToolUse`/`ToolResult`) and `update()` tests with `FakeToolRegistry` that a regenerated tool reply asks for approval again

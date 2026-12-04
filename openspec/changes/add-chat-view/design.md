@@ -18,7 +18,7 @@ iced 0.14 facts this design relies on (checked against the 0.14.0 sources):
 - All chat logic testable through `update()` and pure functions with a fake `ChatProtocol`.
 
 **Non-Goals:**
-- Tool calls (change 17), attachments (change 9), saving/exporting (change 10), model/parameter picker (change 11), system prompts (change 12), edit/regenerate (change 13).
+- Tool calls (change 17, M4), attachments (change 9), saving/exporting (change 10), model/parameter picker (change 11), system prompts (change 12), edit/regenerate (change 13).
 - Text selection inside rendered markdown.
 - Persisting unsent composer drafts.
 

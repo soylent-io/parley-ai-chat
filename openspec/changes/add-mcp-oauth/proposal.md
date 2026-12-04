@@ -2,7 +2,7 @@
 
 ## Why
 
-Most remote MCP servers (GitHub, Linear, Notion, Atlassian, …) require OAuth per the MCP authorization spec instead of static headers. Without it, change 18's HTTP transport only reaches public or token-header servers, which falls short of milestone M2 (`openspec/references/execution-plan.md`).
+Most remote MCP servers (GitHub, Linear, Notion, Atlassian, …) require OAuth per the MCP authorization spec instead of static headers. Without it, change 18's HTTP transport only reaches public or token-header servers, which falls short of milestone M4 (`openspec/references/execution-plan.md`).
 
 ## What Changes
 
