@@ -9,21 +9,23 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
 | 1 | ⬜ | [add-app-foundation](../changes/add-app-foundation/proposal.md) | On the imported Lurky foundation: sidebar + chat pane layout, Settings view, window geometry, Windows background launch, Parley footprint targets and log rule; removes Start at login | — |
-| 2 | ⬜ | [add-ci-pipeline](../changes/add-ci-pipeline/proposal.md) | GitHub Actions: fmt, clippy, tests, audit, size report on macOS/Windows/Linux | 1 |
+| 2 | ⬜ | [add-ci-pipeline](../changes/add-ci-pipeline/proposal.md) | GitHub Actions: fmt, clippy, tests, audit on macOS/Windows/Linux | 1 |
 | 3 | ⬜ | [add-dock-mode](../changes/add-dock-mode/proposal.md) | Close quits on Windows/Linux; macOS "Keep running in the Dock" setting and Cmd-W; in-flight work survives close; quit stops it via shutdown hooks | 1 |
 | 4 | ⬜ | [add-session-store](../changes/add-session-store/proposal.md) | SQLite store for sessions, messages, attachments; migrations; archive, delete, attachment GC | 1 |
-| 5 | ⬜ | [add-provider-framework](../changes/add-provider-framework/proposal.md) | `ChatProtocol` on `genai`, keychain, endpoints + presets (OpenAI, DeepSeek, Qwen, Ollama, custom), error mapping, endpoint settings UI | 1 |
-| 6 | ⬜ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors | 5 |
+| 5 | ⬜ | [add-provider-framework](../changes/add-provider-framework/proposal.md) | `ChatProtocol` on `genai`, keychain, free-tier presets (Ollama, Gemini, OpenRouter with sign-in, Groq, custom), error mapping, endpoint settings UI | 1 |
 | 7 | ⬜ | [add-session-sidebar](../changes/add-session-sidebar/proposal.md) | Session history on the left: new, select, rename, archive/unarchive, archived view, delete | 4 |
-| 8 | ⬜ | [add-chat-view](../changes/add-chat-view/proposal.md) | Text chat per session: markdown rendering, composer, streaming replies, stop, retry, copy, auto title | 3, 5, 7 |
-| 9 | ⬜ | [add-attachments](../changes/add-attachments/proposal.md) | Attach files (picker, drag-and-drop, paste), mapping via genai, capability checks, display in history | 6, 8 |
+| 8 | ⬜ | [add-chat-view](../changes/add-chat-view/proposal.md) | Text chat per session: markdown rendering, composer, streaming replies, stop, retry, copy, auto title, code colours that follow light/dark theme | 3, 5, 7 |
+| 9 | ⬜ | [add-attachments](../changes/add-attachments/proposal.md) | Attach files (picker, drag-and-drop, paste), mapping via genai, capability checks, display in history | 5, 8 |
 | 10 | ⬜ | [add-downloads](../changes/add-downloads/proposal.md) | Save attachments and code blocks; export a whole chat or a single reply as Markdown, JSON or PDF | 9 |
+| 22 | ⬜ | [add-math-rendering](../changes/add-math-rendering/proposal.md) | LaTeX math in replies on screen: display math as typeset images, inline math as Unicode approximation; light/dark aware; shared `parley-typst` with PDF export | 8, 10 |
 | 11 | ⬜ | [add-model-switching](../changes/add-model-switching/proposal.md) | Per-session endpoint/model picker, model list cache, temperature/max tokens/reasoning effort | 8 |
 | 12 | ⬜ | [add-system-prompts](../changes/add-system-prompts/proposal.md) | Prompt library, default prompt, per-session system prompt | 8 |
 | 13 | ⬜ | [add-message-editing](../changes/add-message-editing/proposal.md) | Edit and resend a user message, regenerate a reply | 8 |
 | 14 | ⬜ | [add-session-search](../changes/add-session-search/proposal.md) | Full-text search over sessions (FTS5) in the sidebar | 7, 8 |
 | 15 | ⬜ | [add-installers](../changes/add-installers/proposal.md) | `.dmg` (signed, notarized), `.msi`, `.deb`, `.rpm`; tag-driven release workflow | 2, 3 |
 | 16 | ⬜ | [add-auto-update](../changes/add-auto-update/proposal.md) | Signed update manifest, periodic check, install per platform | 15 |
+| 6 | ⬜ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors | 5 |
+| 23 | ⬜ | [add-paid-presets](../changes/add-paid-presets/proposal.md) | OpenAI, DeepSeek and Qwen presets (paid APIs) | 5 |
 | 17 | ⬜ | [add-tool-calling](../changes/add-tool-calling/proposal.md) | Tool definitions and tool calls via genai for every provider, tool messages in the store, tool loop with approval and limits, tool call display in the chat | 6, 8 |
 | 18 | ⬜ | [add-mcp-servers](../changes/add-mcp-servers/proposal.md) | MCP client (`rmcp`): stdio and streamable HTTP servers, settings UI, lifecycle, tool registry, per-session and per-tool enablement and approval | 17 |
 | 19 | ⬜ | [add-mcp-oauth](../changes/add-mcp-oauth/proposal.md) | OAuth for remote MCP servers: browser sign-in, loopback redirect, token refresh, tokens in the keychain | 18 |
@@ -34,17 +36,18 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 
 After 1, three lanes can run independently:
 
-- **Delivery lane:** 2 → 15 → 16 (15 also needs 3)
+- **Delivery lane:** 2 → 15 (15 also needs 3); 16 after the first release
 - **Data lane:** 4 → 7 (14 follows once 8 is done)
-- **Provider lane:** 5 → 6, plus 3 any time
+- **Provider lane:** 5, plus 3 any time
 
-Lanes join at 8 (needs 3, 5 and 7). After 8: **attachments lane** 9 → 10, and 11, 12, 13 any time. After the first release: **MCP lane** 17 → 18 → 19, 20 (also needs 9) and 21.
+Lanes join at 8 (needs 3, 5 and 7). After 8: **attachments lane** 9 → 10 → 22, and 11, 12, 13 any time. After the first release: **MCP lane** 17 → 18 → 19, 20 (also needs 9) and 21.
 
 ## Milestones
 
-- **M1 — Basic chat (1, 3–10):** session history on the left, archive/delete, markdown chat with all five providers, photo and document attachments, downloads and PDF export, Dock mode.
+- **M1 — Basic chat (1, 3–5, 7–10, 22):** session history on the left, archive/delete, markdown chat with free-tier providers only (Ollama, Gemini, OpenRouter, Groq, custom), photo and document attachments, downloads and PDF export, math rendering, Dock mode.
 - **M2 — Power user (11–14):** model switching, system prompts, edit/regenerate, search.
-- **M3 — Shippable (2, 15, 16):** CI, signed installers, self-update. The first release has no MCP.
+- **M3 — Shippable (2, 15):** CI, signed installers. The first release has no MCP and no auto-update.
+- **After the first release:** 16 auto-update; paid providers 6 (Anthropic) and 23 (OpenAI, DeepSeek, Qwen); then M4.
 - **M4 — MCP (17–21), after the first release:** tool calling with every provider, local (stdio) and remote (HTTP, OAuth) MCP servers, MCP resources, prompts, sampling and elicitation. Change 17 then also extends editing (13) to tool turns and the model picker (11) with a tools mark.
 
 ## Later ideas (not planned yet)

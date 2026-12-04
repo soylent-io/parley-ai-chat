@@ -59,21 +59,21 @@ Attached files SHALL be stored once per content in the attachment directory, nam
 - **THEN** one file exists on disk and both messages reference it
 
 ### Requirement: Protocol mapping
-Attachments SHALL be sent before the message text. Anthropic: images as `image` and PDFs as `document` base64 blocks. OpenAI-compatible: images as `image_url` data URLs and PDFs as `file` parts. Ollama: images in the message's `images` field. Text files SHALL be sent as text wrapped in `<file name="…">` in both protocols. OpenAI-compatible messages without image or file parts SHALL be sent as a plain string.
+Attachments SHALL be sent before the message text. Gemini: images and PDFs as `inline_data` parts. OpenAI-compatible: images as `image_url` data URLs and PDFs as `file` parts. Ollama: images in the message's `images` field. Text files SHALL be sent as text wrapped in `<file name="…">` for every preset. OpenAI-compatible messages without image or file parts SHALL be sent as a plain string.
 
-#### Scenario: Image to Anthropic
-- **WHEN** a message with a PNG is sent to an Anthropic endpoint
-- **THEN** the request contains an `image` block with `media_type` `image/png` followed by the text
+#### Scenario: PDF to Gemini
+- **WHEN** a message with a PDF is sent to a Gemini endpoint
+- **THEN** the request contains an `inline_data` part with `mime_type` `application/pdf` followed by the text
 
-#### Scenario: Text file to DeepSeek
-- **WHEN** a message with a `.rs` file is sent to DeepSeek
+#### Scenario: Text file to Groq
+- **WHEN** a message with a `.rs` file is sent to a Groq endpoint
 - **THEN** the message content is one string containing the wrapped file and the text
 
 ### Requirement: Capability check
 Before sending, the app SHALL check the model's capabilities. If the new message has an image or PDF the model does not accept, sending MUST be blocked with a message naming the files and the reason. Unsupported attachments in earlier messages SHALL be replaced by a text note in the request, and the user SHALL be told.
 
 #### Scenario: Image to a text-only model
-- **WHEN** the user sends an image to `deepseek-chat`
+- **WHEN** the user sends an image to the Groq model `llama-3.3-70b-versatile`
 - **THEN** nothing is sent and the composer says the model does not accept images
 
 #### Scenario: PDF to Ollama

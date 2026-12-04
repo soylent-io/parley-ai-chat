@@ -25,11 +25,11 @@ The application SHALL write logs to a `logs` directory inside the platform data 
 - **THEN** the log line shows `<redacted>` instead of the value
 
 ### Requirement: Footprint targets
-The release build's footprint SHALL be measured and reported against the targets in `footprint-targets.md` on every supported platform: binary ~25 MB; resident memory (RSS) ~80 MB with the main window open and ~50 MB with no window open, measured 10 s after reaching that state; ~0% CPU when nothing on screen changes. The targets are desired values, not hard limits: a miss is reported as a warning and recorded in `docs/footprint.md`, and never fails a test or build.
+The release build's footprint SHALL be measured and reported against the targets in `footprint-targets.md` on every supported platform: resident memory (RSS) ~80 MB with the main window open and ~50 MB with no window open, measured 10 s after reaching that state; ~0% CPU when nothing on screen changes. The targets are desired values, not hard limits: a miss is reported as a warning and recorded in `docs/footprint.md`, and never fails a test or build.
 
 #### Scenario: Binary size
 - **WHEN** the footprint tool runs against a release binary
-- **THEN** it reports the binary size against the ~25 MB target
+- **THEN** it reports no binary size and compares no size against a target
 
 #### Scenario: Memory with window open
 - **WHEN** the main window has been open and untouched for 10 seconds

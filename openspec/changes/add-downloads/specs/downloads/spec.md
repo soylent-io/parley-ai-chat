@@ -86,6 +86,28 @@ PDFs SHALL render headings, inline styles, lists, quotes, tables, links and synt
 - **WHEN** the app uses the dark theme and the user exports a PDF
 - **THEN** the PDF has dark text on a white page
 
+### Requirement: PDF math
+LaTeX math in replies (`$…$` inline, `$$…$$` display) SHALL be typeset as math in the PDF. A formula that cannot be converted or fails checks SHALL be shown as code-styled LaTeX source, and the export MUST still succeed.
+
+#### Scenario: Formula
+- **WHEN** a reply contains `$$\frac{a}{b} + \sqrt{x^2}$$`
+- **THEN** the PDF shows a typeset fraction and square root
+
+#### Scenario: Unsupported formula
+- **WHEN** a reply contains a formula the converter cannot handle
+- **THEN** the PDF shows that formula's source in code style and the rest of the reply normally
+
+### Requirement: PDF content cannot inject code
+Text from messages, titles, file names and model output MUST be rendered literally in the PDF and MUST NOT be interpreted as Typst code or markup. PDF rendering MUST NOT read any file other than the bundled template and the attachments of the exported messages, and MUST NOT access the network.
+
+#### Scenario: Typst syntax in a message
+- **WHEN** a message contains `#read("/etc/passwd")`, `#import "@preview/x:1.0.0"`, `$`, `]` and `<label>`
+- **THEN** the PDF shows that text literally and no file or network access happens
+
+#### Scenario: Code in a formula
+- **WHEN** a reply's formula converts to Typst code that calls a function outside the allowed math set
+- **THEN** the formula is shown as source and the call is not executed
+
 ### Requirement: PDF fonts
 PDFs SHALL use installed system fonts with per-character fallback, so CJK text and emoji render when a font for them is installed. When characters have no font, the PDF SHALL still be saved and the confirmation SHALL warn about it.
 

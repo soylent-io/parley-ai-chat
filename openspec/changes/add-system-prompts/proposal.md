@@ -10,7 +10,7 @@ Users reuse instructions ("answer in German", "you are a code reviewer") across 
 - Default system prompt for new sessions, chosen from the library (or none).
 - Per-session system prompt editor in the chat header: edit text, insert from the library, save to the library, clear; applies from the next message.
 - A session keeps its own copy of the prompt; editing or deleting a library entry does not change existing sessions.
-- The session's prompt is sent with every request: Anthropic top-level `system`, OpenAI-compatible and Ollama first message with role `system`; the wire mapping lives in changes 5 and 6, this change wires the session prompt into `ChatRequest.system` (see `openspec/references/architecture.md`).
+- The session's prompt is sent with every request: Gemini `systemInstruction`, OpenAI-compatible (OpenRouter, Groq, Custom) and Ollama first message with role `system` (Anthropic top-level `system` once change 6 lands); the wire mapping lives in change 5, this change wires the session prompt into `ChatRequest.system` (see `openspec/references/architecture.md`).
 
 ## Capabilities
 

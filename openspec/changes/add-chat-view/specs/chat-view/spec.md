@@ -17,6 +17,21 @@ The chat pane SHALL show the selected session's messages in order, user and assi
 - **WHEN** an assistant reply contains a heading, a list and a fenced `rust` code block
 - **THEN** they are rendered as heading, list and highlighted code block
 
+### Requirement: Markdown colours follow the theme
+Rendered Markdown SHALL be readable in both the light and the dark app theme. Code block syntax colours and backgrounds SHALL follow the app theme (a light code theme in the light app theme, a dark code theme in the dark app theme). Inline code, links, quotes, tables and rules SHALL use colours from the current theme palette. When the app theme changes, already rendered messages SHALL be re-styled without reloading the session.
+
+#### Scenario: Code colours follow the theme
+- **WHEN** a reply with a fenced `rust` code block is shown and the app theme switches from dark to light
+- **THEN** the code block shows a light background with syntax colours of the light code theme, and switching back restores the dark code theme
+
+#### Scenario: Inline code in the light theme
+- **WHEN** a reply contains inline code and the app uses the light theme
+- **THEN** the inline code is shown with dark text on a light background, not white text on a dark background
+
+#### Scenario: Theme changes while streaming
+- **WHEN** the app theme changes while a reply with a code block is streaming
+- **THEN** the code block switches to the new theme's colours and keeps streaming
+
 ### Requirement: Thinking text
 Thinking text of an assistant message SHALL be shown in a section that is collapsed by default and can be expanded. Whether thinking is sent back to the provider SHALL be decided by the protocol, not the chat view.
 

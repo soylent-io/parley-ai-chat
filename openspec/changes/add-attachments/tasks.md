@@ -11,9 +11,9 @@
 ## 2. Protocol mapping and capabilities
 
 - [ ] 2.1 Extend request building to load attachment bytes and order attachments before text; verify unit tests on `ChatRequest` output
-- [ ] 2.2 Map `Part::Attachment` to genai parts in `parley-providers` (images and PDFs as `Binary::from_base64` with name, text files as wrapped `Text`); verify unit tests on the genai `ChatRequest` and a wiremock test asserting the Anthropic body genai sends (`image`, `document`, text)
-- [ ] 2.3 Assert the bodies genai sends for the other presets (`image_url`, `file`, wrapped text, plain string when no image/file part; Ollama `images`); verify wiremock tests for OpenAI, DeepSeek, Qwen and Ollama presets
-- [ ] 2.4 Add the capability table per preset/model (images, PDFs) as data; verify unit tests for each preset incl. unknown models
+- [ ] 2.2 Map `Part::Attachment` to genai parts in `parley-providers` (images and PDFs as `Binary::from_base64` with name, text files as wrapped `Text`); verify unit tests on the genai `ChatRequest` and a wiremock test asserting the Gemini body genai sends (`inline_data` image and PDF, text)
+- [ ] 2.3 Assert the bodies genai sends for the other first-release presets (`image_url`, `file`, wrapped text, plain string when no image/file part; Ollama `images`); verify wiremock tests for OpenRouter, Groq, Custom and Ollama presets
+- [ ] 2.4 Add the capability table per preset/model (images, PDFs) as data and read Gemini/OpenRouter/Ollama flags from their model lists; verify unit tests for each first-release preset incl. unknown models
 - [ ] 2.5 Add `attachment::check` (block new unsupported attachments, replace earlier ones with a note); verify unit tests for each rule and the message texts
 
 ## 3. Input paths
@@ -28,4 +28,4 @@
 - [ ] 4.1 Store `Attachment` rows and message references on send; verify in-memory SQLite tests that removed chips leave no rows
 - [ ] 4.2 Show thumbnails (160 px, blocking decode, per-session cache) and file chips in messages, with a preview overlay on click; verify `iced_test` tests for both kinds and a unit test that the cache is cleared on session switch
 - [ ] 4.3 Document attaching, limits, per-provider support and the Wayland drop limitation in `docs/attachments.md`; verify each step against the running app
-- [ ] 4.4 Measure binary size and RSS with a session holding 10 images (`PARLEY_BACKGROUND=1`); verify and record the numbers in the PR
+- [ ] 4.4 Measure RSS with a session holding 10 images (`PARLEY_BACKGROUND=1`); verify and record the numbers in the PR

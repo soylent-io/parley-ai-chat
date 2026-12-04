@@ -31,6 +31,6 @@
 ## 6. Release workflow
 
 - [ ] 6.1 Add `.github/workflows/release.yml` on `v*` tags with `verify-version` job; verify a mismatched test tag fails before building
-- [ ] 6.2 Add the native-runner build matrix producing all artifacts named `parley_<version>_<os>_<arch>[-unsigned].<ext>` with a size report against ~25 MB (warning only); verify a test tag on a fork produces five artifacts
+- [ ] 6.2 Add the native-runner build matrix producing all artifacts named `parley_<version>_<os>_<arch>[-unsigned].<ext>`; verify a test tag on a fork produces five artifacts
 - [ ] 6.3 Add `publish` job writing `SHA256SUMS` and creating a draft GitHub Release; verify `sha256sum -c SHA256SUMS` passes on the downloaded assets
 - [ ] 6.4 Document the release procedure (bump version, tag, review draft, publish) and required secrets in `docs/release.md`; verify by a `v0.1.0` dry run on a fork

@@ -40,14 +40,14 @@ Each session SHALL have its own system prompt that the user can view and edit fr
 - **THEN** the system prompt button in the chat header shows that a prompt is set
 
 ### Requirement: Prompt sent in the provider's format
-A non-empty session prompt SHALL be sent with every request: as the top-level `system` field to Anthropic, and as a leading `system` message to all other endpoints. An empty or whitespace-only prompt MUST NOT be sent.
+A non-empty session prompt SHALL be sent with every request in the endpoint's native form: as `systemInstruction` to Gemini, as the top-level `system` field to Anthropic (change 6), and as a leading `system` message to all other endpoints. An empty or whitespace-only prompt MUST NOT be sent.
 
-#### Scenario: Anthropic
-- **WHEN** a session with a system prompt sends to an Anthropic endpoint
-- **THEN** the request has the prompt in `system` and no system message in `messages`
+#### Scenario: Gemini
+- **WHEN** a session with a system prompt sends to a Gemini endpoint
+- **THEN** the request has the prompt in `systemInstruction` and no system turn in `contents`
 
-#### Scenario: DeepSeek
-- **WHEN** the same session switches to a DeepSeek endpoint and sends
+#### Scenario: Groq
+- **WHEN** the same session switches to a Groq endpoint and sends
 - **THEN** the request's first message has role `system` with the prompt
 
 #### Scenario: Cleared prompt

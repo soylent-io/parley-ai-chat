@@ -54,7 +54,7 @@ Binary at `/usr/bin/parley`, desktop entry `/usr/share/applications/io.soylent.p
 `release.yml` on `push: tags: ['v*']`:
 1. `verify-version`: tag matches the `parley-app` version.
 2. Build matrix on native runners (`macos-latest` arm64, `macos-15-intel` x86_64, `windows-latest`, `ubuntu-latest`) reusing `.github/actions/linux-deps`.
-3. Each job reports its artifact size against the ~25 MB target (`::warning` when larger) and uploads it.
+3. Each job uploads its artifact.
 4. `publish`: downloads all artifacts, writes `SHA256SUMS`, creates a **draft** GitHub Release with generated notes; a maintainer publishes it.
 
 Artifact names: `parley_<version>_<os>_<arch>[-unsigned].<ext>`.

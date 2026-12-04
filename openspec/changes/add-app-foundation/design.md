@@ -43,7 +43,7 @@ Same shape as macOS: `remember_frontmost_app` records `GetForegroundWindow()` be
 Never log message text, prompts, attachment contents, API keys or `Authorization` headers; log ids, counts, sizes, durations, status codes. `parley_core::Redacted<T>` prints `<redacted>` in `Debug`/`Display` for values that must not appear.
 
 ### Footprint targets
-`footprint-targets.md` changes to Parley's targets (`openspec/config.yaml`): binary ~25 MB, RSS ~80 MB with the main window open, ~50 MB with no window, ~0% idle CPU. The tool's `close-window` request keeps the process running on every platform, so the no-window value stays measurable on Windows and Linux after add-dock-mode.
+`footprint-targets.md` changes to Parley's targets (`openspec/config.yaml`): RSS ~80 MB with the main window open, ~50 MB with no window, ~0% idle CPU. The tool's `close-window` request keeps the process running on every platform, so the no-window value stays measurable on Windows and Linux after add-dock-mode. Binary size is not measured: `xtask footprint` stops reporting it.
 
 ## Risks / Trade-offs
 

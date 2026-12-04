@@ -7,7 +7,7 @@ Sessions exist in the sidebar (change 7) and providers can stream replies (chang
 ## What Changes
 
 - Add the chat pane for the selected session: message list (user, assistant) and a multi-line composer (Enter sends, Shift-Enter inserts a newline).
-- Render assistant text as markdown with highlighted code blocks; re-parse incrementally while streaming. Thinking text is shown collapsed.
+- Render assistant text as markdown with highlighted code blocks; re-parse incrementally while streaming. Markdown colours (code highlighting, code blocks, inline code, links) follow the light/dark app theme. Thinking text is shown collapsed.
 - Send with the session's endpoint and model; new sessions take the default endpoint and its default model from settings (per-session picker comes in change 11).
 - Stream replies with Stop; failed replies show the error text and Retry.
 - Copy a whole message or a single code block through buttons (iced text is not selectable, see `openspec/references/architecture.md`).

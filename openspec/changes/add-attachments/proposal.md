@@ -2,7 +2,7 @@
 
 ## Why
 
-Users want to ask about screenshots, documents and source files. The chat (change 8) is text-only; both protocols (changes 5, 6) accept images and documents in some form, so attachments need one UI and a per-protocol mapping.
+Users want to ask about screenshots, documents and source files. The chat (change 8) is text-only; the first-release providers (change 5) accept images and, on some models, PDFs, so attachments need one UI and a per-protocol mapping.
 
 ## What Changes
 
@@ -10,7 +10,7 @@ Users want to ask about screenshots, documents and source files. The chat (chang
 - Show pending attachments as chips in the composer, each removable.
 - Classify files: image (PNG, JPEG, GIF, WebP), text (known extension or UTF-8 sniff), PDF; everything else is rejected. Enforce size and count limits; downscale large images once at attach time.
 - Store files content-addressed (see `openspec/references/architecture.md`).
-- Map attachments to genai `Binary` (images, PDFs) and `Text` (text files) parts; genai produces each protocol's format (Anthropic `image`/`document` blocks, OpenAI-compatible `image_url` data URLs and `file` parts, Ollama `images`).
+- Map attachments to genai `Binary` (images, PDFs) and `Text` (text files) parts; genai produces each protocol's format (Gemini `inline_data`, OpenAI-compatible `image_url` data URLs and `file` parts, Ollama `images`; Anthropic `image`/`document` blocks once change 6 lands).
 - Check the model's capabilities before sending and explain what is not supported.
 - Show attachments in the message history: thumbnails for images, chips for files.
 

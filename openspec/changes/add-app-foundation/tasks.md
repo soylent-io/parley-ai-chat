@@ -24,5 +24,5 @@
 ## 5. Logging, footprint and docs
 
 - [ ] 5.1 Add `parley_core::Redacted<T>` and the logging rule to `docs/troubleshooting.md`; verify a unit test that `Debug`/`Display` print `<redacted>`
-- [ ] 5.2 Change `footprint-targets.md` and `docs/footprint.md` to ~25 MB / ~80 MB window open / ~50 MB no window / ~0% CPU; verify `xtask` target-parsing tests with the new file and a footprint run on macOS recorded in `docs/footprint.md`
+- [ ] 5.2 Change `footprint-targets.md` and `docs/footprint.md` to ~80 MB window open / ~50 MB no window / ~0% CPU, make `xtask footprint` stop reporting binary size and drop the binary row/column from both files; verify `xtask` target-parsing tests with the new file and a footprint run on macOS recorded in `docs/footprint.md`
 - [ ] 5.3 Add a "Build from source" section to `README.md` (Rust via `rust-toolchain.toml`; Xcode command line tools on macOS; MSVC build tools on Windows; Linux packages for X11/Wayland/xkbcommon/fontconfig; `cargo run -p parley-app`, `cargo test --workspace`, `cargo xtask footprint`); verify the commands run as written on macOS

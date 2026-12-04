@@ -29,7 +29,7 @@ Workspace layout, platforms and testing strategy: `openspec/references/architect
   | `windows-latest` | `x86_64-pc-windows-msvc` |
   | `ubuntu-latest` | `x86_64-unknown-linux-gnu` |
 
-  Steps: `cargo nextest run --workspace --locked`, `cargo build --release -p parley-app --locked`, size report.
+  Steps: `cargo nextest run --workspace --locked`.
 - `fail-fast: false` so one OS failure does not hide others.
 
 Alternative for Intel macOS: cross-compile on `macos-latest` with `--target x86_64-apple-darwin` — builds but cannot run tests reliably. Use the Intel runner while GitHub provides it; switch to cross-compile + build-only when it is retired.
@@ -41,16 +41,13 @@ Installed via apt before building: `libfontconfig1-dev libxkbcommon-dev libxkbco
 UI tests call `update` directly and use `iced_test` (headless, tiny-skia), so no display or Xvfb is needed. Platform adapters are tested through fakes; tests touching real OS services (keychain, Dock hooks, dialogs) are `#[ignore]`d. Provider tests use wiremock fixtures.
 
 ### Contract tests
-`contract.yml` (`workflow_dispatch` only, ubuntu-latest) runs `cargo test --workspace -- --ignored` with `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY` from repository secrets (names from `dot.env`). Tests skip with a message when a key is missing. Never triggered by PRs, so forks cannot read secrets.
+`contract.yml` (`workflow_dispatch` only, ubuntu-latest) runs `cargo test --workspace -- --ignored` with `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` (and, once changes 6 and 23 land, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`) from repository secrets (names from `dot.env`). Tests skip with a message when a key is missing. Never triggered by PRs, so forks cannot read secrets.
 
 ### cargo-deny
 `deny.toml`:
 - Licenses allow-list: MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CDLA-Permissive-2.0 (webpki roots). No copyleft exceptions: iced is MIT.
 - Advisories: deny vulnerabilities and unmaintained, with reviewed exceptions listed inline.
 - Sources: crates.io only.
-
-### Binary-size report
-After the release build, a bash step (`shell: bash` on all runners) writes the binary size to the job summary and emits a `::warning` above the ~25 MB target; it never fails the job. The target is one env var (`TARGET_BINARY_BYTES`) at the top of `ci.yml`.
 
 ### Caching and concurrency
 `Swatinem/rust-cache@v2` keyed by OS + target. `concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }`. Tools via `taiki-e/install-action` (nextest, cargo-deny), prebuilt.

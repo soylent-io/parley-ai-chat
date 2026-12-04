@@ -15,14 +15,17 @@ A small, native AI chat app for macOS, Windows and Linux, built with Rust and [i
 
 ## Supported providers
 
-| Provider | Protocol |
+First release (free tiers):
+
+| Provider | Notes |
 |---|---|
-| Anthropic (Claude) | Anthropic Messages |
-| OpenAI | OpenAI Chat Completions |
-| DeepSeek | OpenAI-compatible |
-| Qwen (Alibaba Model Studio) | OpenAI-compatible |
-| Ollama (local models, incl. DeepSeek and Qwen open weights) | OpenAI-compatible |
-| Any other OpenAI-compatible endpoint | OpenAI-compatible |
+| Ollama | Local models (Qwen, DeepSeek, Gemma, Llama, GLM…), no account |
+| Google Gemini | Free API tier, Google AI Studio key |
+| OpenRouter | Free models, API key or "Sign in with OpenRouter" |
+| Groq | Free tier, API key |
+| Any OpenAI-compatible endpoint | e.g. LM Studio, llama.cpp |
+
+Planned later: Anthropic (Claude), OpenAI, DeepSeek, Qwen.
 
 ## Contributing
 

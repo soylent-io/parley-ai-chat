@@ -6,7 +6,8 @@ Streaming flow, `ChatEvent`, `ChatProtocol` and the domain model are in `openspe
 
 iced 0.14 facts this design relies on (checked against the 0.14.0 sources):
 - `widget::markdown::Content::push_str` parses incrementally (re-parses only the last item plus new text); `markdown::view_with` takes a custom `Viewer` whose `code_block(settings, language, code, lines)` hook gets the raw code.
-- With `highlighter`, code blocks use a fixed `Base16Ocean` syntax theme, independent of the app theme.
+- With `highlighter`, `Content` highlights code blocks while parsing with a hard-coded `iced_highlighter::Theme::Base16Ocean`; the `code_block` hook receives those pre-highlighted `lines` plus the raw `code`. `iced::highlighter` (re-export of `iced_highlighter` 0.14.0, syntect via `two-face`) offers `SolarizedDark`, `Base16Mocha`, `Base16Ocean`, `Base16Eighties` (dark) and `InspiredGitHub` (light), and `highlighter::Stream::new(&Settings { theme, token })` with `highlight_line`/`commit` for line-by-line highlighting.
+- `markdown::Style::from_palette` hard-codes inline code as white text on `#111111`; links use `palette.primary`. The `markdown::Catalog::code_block` class for `iced::Theme` is the fixed `container::dark`, used by the default `code_block` and `image` hooks. Quotes (`rule`), rules, tables and task-list checkboxes are styled through their widget catalogs, which follow the theme palette; body and heading text use the theme's text colour. `Viewer` hooks take `&self`, so a viewer can carry the current theme and caches.
 - `text_editor(...).key_binding(Fn(KeyPress) -> Option<Binding<Message>>)` with `Binding::Custom(msg)` and `Binding::from_key_press` for the defaults.
 - `scrollable(...).id(..).on_scroll(Fn(Viewport))`; `widget::operation::snap_to_end(id)` scrolls to the end.
 - `iced::clipboard::write` is text-only, which is enough here.
@@ -42,6 +43,14 @@ Stop (button or Esc while the composer is focused) aborts the task: status `Stop
 ### Composer
 `text_editor` with a `key_binding`: Enter without Shift → `Binding::Custom(Send)`; Shift-Enter → `Binding::Enter`; everything else → `Binding::from_key_press`. Send ignores whitespace-only text and is disabled while the session streams (the Send button becomes Stop). Grows up to 8 lines, then scrolls. Focused when a session is opened.
 
+### Markdown colours in light and dark
+Rendered Markdown follows the app theme (`Light`/`Dark`, change 1); nothing is fixed to dark.
+- `ui::chat::markdown::markdown_style(&Theme) -> markdown::Style` (pure) replaces `Style::from_palette`: inline code text = `extended_palette().background.weak.text`, background = `background.weak.color`, rounded 4; links = `primary.base.color`, mixed toward the theme's text colour in small steps until its WCAG contrast against the background is ≥ 4.5 (iced's default primary is too dark on the dark background); fonts unchanged. `view_with` gets `Settings::with_style(markdown_style(theme))`, so iced's per-`Text` span cache (keyed by `Style`) re-styles automatically when the theme changes.
+- `code_theme(&Theme) -> CodeTheme` (pure, from `extended_palette().is_dark`): dark → `Base16Ocean`, light → `InspiredGitHub`. Code block container colours come from the code theme, not from `container::dark`: dark `#2B303B` (Base16Ocean background), light `#F6F8FA` with a 1 px `background.strong` border, so the syntax colours keep their intended contrast.
+- In the custom `Viewer::code_block`: in dark mode the pre-highlighted `lines` from `Content` are used as they are (same theme, no extra work). In light mode the code is re-highlighted with `InspiredGitHub` through a `HighlightCache` owned by the message view: key = (code block index, `CodeTheme`), value = lines as `Arc<[text::Span<'static, Uri>]>` plus the `highlighter::Stream` state after the last complete line and the highlighted source length. When the new `code` extends the cached text (streaming), only lines after the last complete line are highlighted; otherwise the entry is rebuilt. Filled lazily from `view` behind a `RefCell` (the same pattern as iced's `Text::spans`), so `update` needs no theme bookkeeping and a theme switch only re-highlights blocks that are drawn.
+- The `image` hook (Markdown images are not fetched in this change) shows the alt text in a `background.weak` container instead of `container::dark`.
+- iced limitations, accepted: `markdown::Style` has no slots for heading, quote or strikethrough colours (they use the theme text colour, which is fine); task-list checkboxes use the default checkbox style; syntect themes are limited to the five above.
+
 ### Copy
 Each message has a Copy button (raw markdown source for assistant, plain text for user) using `clipboard::write`. A custom `markdown::Viewer` overrides `code_block` to wrap the default rendering with a Copy button that copies `code` (without fences). Links go through `Viewer::on_link_click` → `Opener::open_url` (only `http`, `https` and `mailto`; others ignored).
 
@@ -57,5 +66,6 @@ Each message has a Copy button (raw markdown source for assistant, plain text fo
 ## Risks / Trade-offs
 
 - [Very long replies re-render the whole list each frame] → coalescing at 50 ms; `markdown::Content` only re-parses the tail; messages above the visible area are not lazily skipped yet (measure with the footprint check; add `lazy` only if needed).
-- [Code highlight theme does not follow light/dark app theme] → accepted iced limitation; code blocks get a fixed dark container.
+- [Light-mode highlighting runs a second highlighter pass (iced already highlighted with Base16Ocean while parsing)] → only in light mode, cached per block and theme, incremental while streaming; dark mode reuses iced's lines.
+- [A theme switch re-highlights every visible code block once] → syntect is fast for chat-sized blocks; cache entries for the other theme are kept until the message view is dropped, so switching back is free.
 - [User expects to select text] → Copy buttons on messages and code blocks; full text available via export (change 10).

@@ -2,7 +2,7 @@
 
 ## Why
 
-The app targets three operating systems and two macOS architectures; breakage on a platform nobody runs locally must surface on every pull request, not at release time. Binary size and license rules also need an automatic check.
+The app targets three operating systems and two macOS architectures; breakage on a platform nobody runs locally must surface on every pull request, not at release time. License rules also need an automatic check.
 
 ## What Changes
 
@@ -10,7 +10,6 @@ The app targets three operating systems and two macOS architectures; breakage on
   - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo nextest run --workspace` on macOS (arm64 and x86_64), Windows x64 and Linux x64
   - `cargo-deny` for licenses, advisories, bans and sources
-  - release build plus binary-size report against the ~25 MB target (warning only, see `openspec/config.yaml`)
 - `.github/workflows/contract.yml`: manually triggered `#[ignore]`d provider contract tests with API keys from GitHub Actions secrets.
 - Build caching (`Swatinem/rust-cache`) and cancellation of superseded runs.
 - Dependabot for Cargo dependencies and GitHub Actions.

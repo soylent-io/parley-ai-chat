@@ -8,7 +8,7 @@
 ## 2. Request mapping
 
 - [ ] 2.1 Set `ChatRequest.system` from the session (trimmed, `None` when empty) in `chat::build_request`; verify table-driven tests
-- [ ] 2.2 Add end-to-end wiremock tests from a session to the request body for Anthropic (`system` field), OpenAI and DeepSeek (`system` message), Ollama (`system` message), a model without system prompt support (prepended to the first user message) and an empty prompt; verify they pass with the change 5 and 6 protocols
+- [ ] 2.2 Add end-to-end wiremock tests from a session to the request body for Gemini (`systemInstruction`), Groq and OpenRouter (`system` message), Ollama (`system` message), a Gemma model on Gemini (prepended to the first user message) and an empty prompt; verify they pass with the change 5 protocols (changes 6 and 23 add their presets' cases)
 
 ## 3. UI
 

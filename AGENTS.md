@@ -1,6 +1,6 @@
 # Parley - AI Chat
 
-Native Rust desktop AI chat client (iced UI, SQLite; Anthropic, OpenAI, DeepSeek, Qwen, Ollama). Planned with OpenSpec:
+Native Rust desktop AI chat client (iced UI, SQLite; free-tier providers first: Ollama, Gemini, OpenRouter, Groq). Planned with OpenSpec:
 
 - Architecture and shared decisions: `openspec/references/architecture.md`
 - Ordered changes with status and the current target milestone: `openspec/references/execution-plan.md`

@@ -13,7 +13,6 @@ Users install desktop apps through their platform's native installer, not by cop
   - Windows: per-user `.msi` (x64), signed when secrets are configured.
   - Linux: `.deb` and `.rpm` (x86_64).
 - `.github/workflows/release.yml` triggered by `v*` tags: builds all artifacts on native runners, writes `SHA256SUMS`, creates a draft GitHub Release.
-- Installer size reported against the ~25 MB target (warning, not a failure).
 - Signing secret names in `dot.env`; `scripts/push-secrets.sh` copies filled-in values to GitHub Actions secrets.
 
 ## Capabilities
