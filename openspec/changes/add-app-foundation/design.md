@@ -2,7 +2,7 @@
 
 ## Context
 
-The imported Lurky foundation (`openspec/changes/archive/2026-12-01-add-lurky-foundation/`, main specs `app-shell`, `app-settings`) provides: `iced::daemon` with one main window, `update` returning testable `Effect`s, the core worker (only settings writer), settings store, rolling logs, theme via `dark-light`, single instance over a local socket (`activate`, `close-window`), macOS Dock-reopen and terminate hooks, `PARLEY_PROFILE_DIR`/`PARLEY_BACKGROUND`, `cargo xtask footprint`. This change only adapts it to Parley. Motivation: see proposal.md.
+The imported Lurky foundation (`openspec/changes/archive/2026-12-01-add-lurky-foundation/`, synced in `2026-12-07-sync-lurky`, main specs `app-shell`, `app-settings`) provides: `iced::daemon` with windows tracked by `WindowKind` (main, About), `update` returning testable `Effect`s, the core worker (only settings writer), settings store, rolling logs, theme via `dark-light`, single instance over a local socket (`activate`, `close-window`), macOS Dock-reopen and terminate hooks, `PARLEY_PROFILE_DIR`/`PARLEY_BACKGROUND`, `cargo xtask footprint`. This change only adapts it to Parley. Motivation: see proposal.md.
 
 ## Goals / Non-Goals
 
@@ -21,7 +21,7 @@ The imported Lurky foundation (`openspec/changes/archive/2026-12-01-add-lurky-fo
 `row![sidebar, rule::vertical, chat_pane]`. Sidebar: 260 logical px, "No chats yet" and a gear button (Settings) at the bottom. Chat pane: `Pane::Empty` (placeholder text) or `Pane::Settings`; add-session-sidebar and add-chat-view replace the placeholders. `Pane` lives in app state, not in the window, so a reopened window shows the same pane.
 
 ### Settings view
-Sections: Appearance (theme picker), Diagnostics (log folder path; an "Open" button comes with change 8's opener), About (version, license, third-party licenses from `ui::about`, without the dialog overlay). A Close button and Esc return to the previous pane. Cmd-, (macOS) / Ctrl-, (Windows, Linux) via the keyboard subscription. Each later change adds one section function; no registry.
+Sections: Appearance (theme picker), Diagnostics (log folder path; an "Open" button comes with change 8's opener), About (a button opening the About window, `WindowKind::About`). A Close button and Esc return to the previous pane. Cmd-, (macOS) / Ctrl-, (Windows, Linux) via the keyboard subscription. Each later change adds one section function; no registry.
 
 ### Remove Start at login
 Removed rather than kept off: a chat client has nothing to do at login (MCP servers start on first use, nothing runs on a schedule), on Windows/Linux a login start would just open a window, and it drops the `auto-launch` dependency, the reconcile-at-startup path and the `manage_login_items` option. Parley never shipped, so no OS registration needs cleanup; a leftover `start_at_login` key is ignored as unknown. The sample Quit button goes too; Quit stays in the macOS app menu and on Ctrl-Q (Windows, Linux).

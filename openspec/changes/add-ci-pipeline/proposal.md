@@ -6,9 +6,11 @@ The app targets three operating systems and two macOS architectures; breakage on
 
 ## What Changes
 
+Most files were imported from Lurky on 2026-12-07 (archived change `sync-lurky`); this change gets them green on GitHub and adds the contract tests.
+
 - `.github/workflows/ci.yml` running on pushes to `main` and on pull requests:
   - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-  - `cargo nextest run --workspace` on macOS (arm64 and x86_64), Windows x64 and Linux x64
+  - `cargo nextest run --workspace` on macOS (arm64, and x86_64 under Rosetta 2), Windows x64 and Linux x64
   - `cargo-deny` for licenses, advisories, bans and sources
 - `.github/workflows/contract.yml`: manually triggered `#[ignore]`d provider contract tests with API keys from GitHub Actions secrets.
 - Build caching (`Swatinem/rust-cache`) and cancellation of superseded runs.

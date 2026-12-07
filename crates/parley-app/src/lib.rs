@@ -39,19 +39,21 @@ pub fn run() -> ExitCode {
         (dirs, key)
     };
 
-    let primary = match single_instance::acquire(&key) {
+    let (primary, instance_error) = match single_instance::acquire(&key) {
         Ok(Instance::Secondary) => return ExitCode::SUCCESS,
-        Ok(Instance::Primary(primary)) => Some(primary),
-        Err(e) => {
-            eprintln!("single-instance check failed, continuing: {e}");
-            None
-        }
+        Ok(Instance::Primary(primary)) => (Some(primary), None),
+        Err(e) => (None, Some(e)),
     };
 
     if let Err(e) = logging::init(&dirs.log_dir()) {
         eprintln!("file logging disabled: {e}");
     }
     tracing::info!(version = ui::about::VERSION, ?launch, "starting");
+    // Logged only now: there is no console on Windows.
+    if let Some(e) = instance_error {
+        eprintln!("single-instance check failed, continuing: {e}");
+        tracing::warn!(error = %e, "single-instance check failed, continuing");
+    }
 
     let store = SettingsStore::new(dirs.settings_file());
     let settings = store.load();
@@ -64,7 +66,7 @@ pub fn run() -> ExitCode {
             .serve(move |request| {
                 let message = match request {
                     Request::Activate => Message::Activate,
-                    Request::CloseWindow => Message::CloseMainWindow,
+                    Request::CloseWindow => Message::CloseWindow(app::WindowKind::Main),
                 };
                 let _ = tx.unbounded_send(message);
             })
@@ -101,7 +103,7 @@ pub fn run() -> ExitCode {
         |app: &mut App, message| App::perform(app.update(message)),
         App::view,
     )
-    .title(|_: &App, _| ui::APP_NAME.to_owned())
+    .title(App::title)
     .theme(|app: &App, _| app.theme())
     .subscription(App::subscription)
     .run();

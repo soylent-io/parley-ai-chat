@@ -145,7 +145,9 @@ mod tests {
     #[test]
     fn parses_old_budget_wording() {
         let old = "release binary <= 20 MB, installer <= 25 MB, RSS <= 40 MB with no window open,\n<= 100 MB with the main window open";
-        assert_eq!(Targets::parse(old).unwrap().rss_window_closed, 40 * MB);
+        let targets = Targets::parse(old).unwrap();
+        assert_eq!(targets.binary, 20 * MB);
+        assert_eq!(targets.rss_window_closed, 40 * MB);
     }
 
     #[test]

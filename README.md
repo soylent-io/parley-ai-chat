@@ -27,6 +27,48 @@ First release (free tiers):
 
 Planned later: Anthropic (Claude), OpenAI, DeepSeek, Qwen.
 
+## Development
+
+Rust 1.100 is pinned in `rust-toolchain.toml`. Install it with [rustup](https://rustup.rs); the pinned toolchain then installs automatically on the first `cargo` command in the repository:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+If another Rust is installed too (Homebrew, MacPorts, a distribution package), `~/.cargo/bin` must come first in `PATH`, e.g. as the last line of `~/.zprofile` or `~/.bashrc`:
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+```
+
+Tools used by the checks and CI (see [docs/ci.md](docs/ci.md)):
+
+```bash
+cargo install --locked cargo-nextest cargo-deny
+```
+
+Optional: [actionlint](https://github.com/rhysd/actionlint) to lint the GitHub workflows, and the other platforms' targets to run clippy for them from any OS (check only; building and testing needs that OS or CI). Run it in the repository so the targets go to the pinned toolchain:
+
+```bash
+rustup target add x86_64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin
+```
+
+System packages per OS:
+
+- **macOS**: Xcode Command Line Tools (`xcode-select --install`).
+- **Windows**: Visual Studio Build Tools with the "Desktop development with C++" workload.
+- **Linux**: `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev`; CI installs the full list in `.github/actions/linux-deps/action.yml`.
+
+Build, run and test:
+
+```bash
+cargo run -p parley-app
+```
+
+```bash
+cargo test --workspace
+```
+
 ## Contributing
 
 Changes are planned as [OpenSpec](https://github.com/Fission-AI/OpenSpec) changes under [`openspec/changes/`](openspec/changes/).

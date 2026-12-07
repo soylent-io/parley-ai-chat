@@ -3,16 +3,14 @@
 pub mod about;
 pub mod style;
 
-use iced::widget::{
-    button, center, checkbox, column, container, opaque, pick_list, row, space, stack, text,
-};
+use iced::widget::{button, checkbox, column, container, pick_list, row, space, text};
 use iced::{Element, Length};
 use parley_core::settings::{Settings, ThemePreference};
 
 use crate::app::Message;
 use style::STYLE;
 
-/// Full app name: window title, About dialog.
+/// Full app name: main window title, About window.
 pub const APP_NAME: &str = "Parley - AI Chat";
 /// Short name where space is tight.
 pub const SHORT_NAME: &str = "parley";
@@ -21,7 +19,6 @@ pub struct MainView<'a> {
     pub settings: &'a Settings,
     pub start_at_login_error: Option<&'a str>,
     pub save_error: Option<&'a str>,
-    pub show_about: bool,
 }
 
 pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
@@ -53,24 +50,20 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
         );
     }
 
-    let content = column![
+    column![
         text(APP_NAME).size(STYLE.title_size),
         // Empty content area; put your own views here.
         container(space()).width(Length::Fill).height(Length::Fill),
         settings,
         row![
             space::horizontal(),
-            button(text("About").size(STYLE.text_size)).on_press(Message::ShowAbout(true)),
+            button(text("About").size(STYLE.text_size))
+                .on_press(Message::ShowWindow(crate::app::WindowKind::About)),
             button(text("Quit").size(STYLE.text_size)).on_press(Message::Quit),
         ]
         .spacing(STYLE.spacing),
     ]
     .spacing(STYLE.spacing)
-    .padding(STYLE.padding);
-
-    if view.show_about {
-        stack![content, opaque(center(about::dialog()))].into()
-    } else {
-        content.into()
-    }
+    .padding(STYLE.padding)
+    .into()
 }

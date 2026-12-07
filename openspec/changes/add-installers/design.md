@@ -60,7 +60,7 @@ Binary at `/usr/bin/parley`, desktop entry `/usr/share/applications/io.soylent.p
 Artifact names: `parley_<version>_<os>_<arch>[-unsigned].<ext>`.
 
 ### Secrets handling
-`dot.env` lists the signing variable names (empty). `scripts/push-secrets.sh` reads the main clone's `.env` and sets non-empty values as GitHub Actions secrets with `gh secret set`, never echoing values. The same variables enable signing in local release builds.
+`dot.env` lists the signing variable names (empty). `scripts/push-ci-settings.sh` reads the main clone's `.env` and sets non-empty values as GitHub Actions secrets with `gh secret set`, never echoing values. The same variables enable signing in local release builds.
 
 ## Risks / Trade-offs
 

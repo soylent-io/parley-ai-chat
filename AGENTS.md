@@ -15,7 +15,7 @@ Native Rust desktop AI chat client (iced UI, SQLite; free-tier providers first: 
    - `cargo clippy --workspace --all-targets -- -D warnings`
    - `cargo test --workspace`
 4. Simplify the change's code (reuse, clarity, efficiency), then re-run the tests.
-5. Review the change's diff for bugs. Fix every real finding, re-run the tests, and review again until no findings remain. After 3 rounds, stop and report what remains.
+5. Review the change's diff for bugs. Fix every real finding, re-run the tests, and review again until a review finds no new real findings, for at most 5 rounds; if real findings remain after round 5, ask the maintainer whether to run more rounds. A finding already examined and rejected as not real, with the reason recorded in the session report, does not count again.
 6. Archive the change (`/opsx:archive <change>`) and mark it ✅ in the execution plan.
 
 ## Parallel work and branches
@@ -34,7 +34,7 @@ Test API keys (and, later, code-signing credentials) use the variable names in `
 
 ### API keys for tests
 
-Secrets live only in `.env` in the **main clone** (git-ignored; template: `dot.env`, copied with `cp dot.env .env`). Worktree sessions do not copy it: the test helper finds it via `git rev-parse --path-format=absolute --git-common-dir` (its parent directory is the main clone), falling back to a `.env` in the current worktree. Only API spikes and `#[ignore]`d contract tests use these keys (`cargo test -- --ignored`); they skip with a message when keys are missing. Never print, log, commit or copy the values. In CI they come from GitHub Actions secrets, only in the manual contract-test job.
+Secrets live only in `.env` in the **main clone** (git-ignored; template: `dot.env`, copied with `cp dot.env .env`). Worktree sessions do not copy it: `parley_core::test_env` (feature `test-support`) finds it via `git rev-parse --path-format=absolute --git-common-dir` (its parent directory is the main clone), falling back to a `.env` in the current worktree. Only API spikes and `#[ignore]`d contract tests use these keys (`cargo test -- --ignored`); `require_env!` skips them with a message naming the missing keys. Never print, log, commit or copy the values. In CI they come from GitHub Actions secrets, only in the manual contract-test job.
 
 ## Testing
 

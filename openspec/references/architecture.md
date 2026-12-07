@@ -38,7 +38,7 @@ parley/
 │   ├── parley-mcp/              # MCP client: server config, lifecycle, tools, resources, prompts, OAuth (rmcp)
 │   ├── parley-typst/            # Typst shared by PDF export and on-screen math: World, fonts, mitex conversion and checks, formula SVG
 │   ├── parley-pdf/              # PDF export: bundled template, compile to PDF via parley-typst
-│   ├── parley-platform/         # single instance, macOS app hooks, focus hand-back; later keychain, file dialogs, URL opener, OAuth loopback listener
+│   ├── parley-platform/         # single instance (per-user pipe on Windows), macOS app hooks, focus hand-back; later keychain, file dialogs, URL opener, OAuth loopback listener
 │   └── parley-app/              # binary `parley`: iced UI (src/ui/*.rs), app lifecycle
 ├── xtask/                       # `cargo xtask footprint` (targets in `footprint-targets.md`, results in `docs/footprint.md`)
 ├── docs/                        # footprint, troubleshooting

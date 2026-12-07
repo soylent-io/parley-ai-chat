@@ -8,7 +8,7 @@
 ## 2. Main window and Settings view (parley-app)
 
 - [ ] 2.1 Build the layout (260 px sidebar with "No chats yet" and gear button, chat pane empty state), default size 1000×700, minimum 720×480; verify an `iced_test` test that finds the placeholder, the empty state and the gear button
-- [ ] 2.2 Add `Pane` state and the Settings view (theme picker, log folder path, About section, Close button), opened by the gear button and Cmd-, / Ctrl-,, closed by Close and Esc; verify `update` tests for each open/close path, a pure shortcut test per OS, and an `iced_test` test that the version is shown
+- [ ] 2.2 Add `Pane` state and the Settings view (theme picker, log folder path, About button opening the About window, Close button), opened by the gear button and Cmd-, / Ctrl-,, closed by Close and Esc; verify `update` tests for each open/close path, a pure shortcut test per OS, and an `iced_test` test that About sends `ShowWindow(WindowKind::About)`
 - [ ] 2.3 Verify the theme picker still saves through the core worker (existing tests moved to the Settings view)
 
 ## 3. Window geometry

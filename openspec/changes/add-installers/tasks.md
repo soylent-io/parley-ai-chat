@@ -26,7 +26,7 @@
 
 ## 5. Secrets
 
-- [ ] 5.1 Add the signing variable names (`APPLE_*`, `AZURE_*`, `WINDOWS_CERTIFICATE_*`) to `dot.env` and `scripts/push-secrets.sh` (reads the main clone's `.env`, `gh secret set` for non-empty values, never prints values); verify `--dry-run` with a test `.env` lists only the names of non-empty variables and prints no values
+- [ ] 5.1 Add the signing variable names (`APPLE_*`, `AZURE_*`, `WINDOWS_CERTIFICATE_*`) to `dot.env` and `scripts/push-ci-settings.sh` (reads the main clone's `.env`, `gh secret set` for non-empty values, never prints values); verify `--dry-run` with a test `.env` lists only the names of non-empty variables and prints no values
 
 ## 6. Release workflow
 

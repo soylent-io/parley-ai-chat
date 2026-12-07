@@ -9,7 +9,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
 | 1 | ⬜ | [add-app-foundation](../changes/add-app-foundation/proposal.md) | On the imported Lurky foundation: sidebar + chat pane layout, Settings view, window geometry, Windows background launch, Parley footprint targets and log rule; removes Start at login | — |
-| 2 | ⬜ | [add-ci-pipeline](../changes/add-ci-pipeline/proposal.md) | GitHub Actions: fmt, clippy, tests, audit on macOS/Windows/Linux | 1 |
+| 2 | ⬜ | [add-ci-pipeline](../changes/add-ci-pipeline/proposal.md) | GitHub Actions: fmt, clippy, tests, audit on macOS/Windows/Linux; `ci.yml` imported from Lurky, left: first green run, contract tests | 1 |
 | 3 | ⬜ | [add-dock-mode](../changes/add-dock-mode/proposal.md) | Close quits on Windows/Linux; macOS "Keep running in the Dock" setting and Cmd-W; in-flight work survives close; quit stops it via shutdown hooks | 1 |
 | 4 | ⬜ | [add-session-store](../changes/add-session-store/proposal.md) | SQLite store for sessions, messages, attachments; migrations; archive, delete, attachment GC | 1 |
 | 5 | ⬜ | [add-provider-framework](../changes/add-provider-framework/proposal.md) | `ChatProtocol` on `genai`, keychain, free-tier presets (Ollama, Gemini, OpenRouter with sign-in, Groq, custom), error mapping, endpoint settings UI | 1 |
@@ -22,7 +22,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 12 | ⬜ | [add-system-prompts](../changes/add-system-prompts/proposal.md) | Prompt library, default prompt, per-session system prompt | 8 |
 | 13 | ⬜ | [add-message-editing](../changes/add-message-editing/proposal.md) | Edit and resend a user message, regenerate a reply | 8 |
 | 14 | ⬜ | [add-session-search](../changes/add-session-search/proposal.md) | Full-text search over sessions (FTS5) in the sidebar | 7, 8 |
-| 15 | ⬜ | [add-installers](../changes/add-installers/proposal.md) | `.dmg` (signed, notarized), `.msi`, `.deb`, `.rpm`; tag-driven release workflow | 2, 3 |
+| 15 | ⬜ | [add-installers](../changes/add-installers/proposal.md) | `.dmg` (signed, notarized), `.msi`, `.deb`, `.rpm`; tag-driven release workflow; adapts Lurky's packaging and release scripts | 2, 3 |
 | 16 | ⬜ | [add-auto-update](../changes/add-auto-update/proposal.md) | Signed update manifest, periodic check, install per platform | 15 |
 | 6 | ⬜ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors | 5 |
 | 23 | ⬜ | [add-paid-presets](../changes/add-paid-presets/proposal.md) | OpenAI, DeepSeek and Qwen presets (paid APIs) | 5 |

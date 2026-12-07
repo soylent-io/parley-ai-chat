@@ -18,6 +18,9 @@ Workspace layout, platforms and testing strategy: `openspec/references/architect
 
 ## Decisions
 
+### Imported from Lurky
+`ci.yml`, `.github/actions/linux-deps`, `.github/dependabot.yml`, `deny.toml`, `.config/nextest.toml` and `docs/ci.md` come from Lurky (`802abd2`, synced 2026-12-07, archived as `sync-lurky`) and pass locally (fmt, clippy for all targets, nextest, cargo-deny, actionlint). This change makes them green on GitHub and adds the contract-test workflow; the decisions below describe the imported setup.
+
 ### Job layout
 - `lint` (ubuntu-latest): `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo deny check`. Fast fail before the matrix.
 - `test` matrix (needs `lint`):
@@ -25,17 +28,17 @@ Workspace layout, platforms and testing strategy: `openspec/references/architect
   | runner | target |
   |---|---|
   | `macos-latest` | `aarch64-apple-darwin` |
-  | `macos-15-intel` | `x86_64-apple-darwin` |
+  | `macos-latest` (Rosetta 2, `CARGO_BUILD_TARGET`) | `x86_64-apple-darwin` |
   | `windows-latest` | `x86_64-pc-windows-msvc` |
   | `ubuntu-latest` | `x86_64-unknown-linux-gnu` |
 
-  Steps: `cargo nextest run --workspace --locked`.
+  Steps: `cargo nextest run --workspace --locked --profile ci`, JUnit upload, `cargo build --release -p parley-app`.
 - `fail-fast: false` so one OS failure does not hide others.
 
-Alternative for Intel macOS: cross-compile on `macos-latest` with `--target x86_64-apple-darwin` — builds but cannot run tests reliably. Use the Intel runner while GitHub provides it; switch to cross-compile + build-only when it is retired.
+No Intel runner (GitHub retires them in August 2027): the x86_64 job builds for `x86_64-apple-darwin` on Apple Silicon and runs the tests under Rosetta 2, with its own cache key.
 
 ### Linux dependencies
-Installed via apt before building: `libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libdbus-1-dev pkg-config` (`libdbus` for the Secret Service keychain backend). Kept in one composite action (`.github/actions/linux-deps`) so `release.yml` reuses it. No GL packages: the build uses tiny-skia only.
+Installed via apt in one composite action (`.github/actions/linux-deps`) so `release.yml` reuses it: `pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxss-dev libdbus-1-dev libgl1-mesa-dev` (`libdbus` also serves the Secret Service keychain backend).
 
 ### Headless tests
 UI tests call `update` directly and use `iced_test` (headless, tiny-skia), so no display or Xvfb is needed. Platform adapters are tested through fakes; tests touching real OS services (keychain, Dock hooks, dialogs) are `#[ignore]`d. Provider tests use wiremock fixtures.
@@ -45,8 +48,8 @@ UI tests call `update` directly and use `iced_test` (headless, tiny-skia), so no
 
 ### cargo-deny
 `deny.toml`:
-- Licenses allow-list: MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CDLA-Permissive-2.0 (webpki roots). No copyleft exceptions: iced is MIT.
-- Advisories: deny vulnerabilities and unmaintained, with reviewed exceptions listed inline.
+- Licenses allow-list: 0BSD, MIT, Apache-2.0, BSD-2/3-Clause, BSL-1.0, CC0-1.0, ISC, Zlib, Unicode-3.0, MPL-2.0; add-provider-framework adds CDLA-Permissive-2.0 (webpki roots) when reqwest arrives. No copyleft exceptions: iced is MIT.
+- Advisories: deny vulnerabilities, unmaintained (all, not only direct) and yanked crates, with reviewed exceptions listed inline.
 - Sources: crates.io only.
 
 ### Caching and concurrency
@@ -56,10 +59,9 @@ UI tests call `update` directly and use `iced_test` (headless, tiny-skia), so no
 Third-party actions pinned to full commit SHAs; Dependabot keeps them current. Workflow `permissions: contents: read`.
 
 ### Dependabot
-Weekly updates for `cargo` (minor/patch grouped; `iced` excluded from grouping because upgrades are dedicated changes) and `github-actions`.
+Weekly updates for `cargo` (minor/patch grouped; `objc2*` ignored because it must match winit's versions; iced upgrades are dedicated changes) and `github-actions`.
 
 ## Risks / Trade-offs
 
 - [macOS runners are slow] → Intel job can be limited to `main` pushes and PRs touching `crates/parley-platform` or `Cargo.lock` if cost becomes an issue.
-- [Intel macOS runner retirement] → documented fallback to cross-compile, build-only.
 - [iced compile times] → rust-cache; dev-profile `opt-level = 1` for dependencies.

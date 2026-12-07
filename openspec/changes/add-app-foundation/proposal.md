@@ -7,7 +7,7 @@ The foundation (workspace, `iced::daemon`, settings, logging, theme, single inst
 ## What Changes
 
 - Main window: fixed-width left sidebar (placeholder, Settings button) and a chat pane (empty state); replaces Lurky's sample form. Default size 1000×700, minimum 720×480.
-- Settings view in the chat pane, opened from the sidebar and with Cmd-, / Ctrl-,: theme picker, log folder path, About (moved from the sample's dialog). Later changes add sections.
+- Settings view in the chat pane, opened from the sidebar and with Cmd-, / Ctrl-,: theme picker, log folder path, an About button opening the About window (from the Lurky sync), replacing the sample form's About and Quit buttons. Later changes add sections.
 - Main window size and position persist across restarts; positions off every monitor are dropped.
 - `PARLEY_BACKGROUND=1` also works on Windows (today macOS only).
 - **BREAKING** Remove "Start at login" (setting, UI, `auto-launch`, OS registration code) and the sample Quit button.

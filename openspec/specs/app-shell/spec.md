@@ -65,7 +65,7 @@ Windows SHALL use the theme chosen in the theme setting. Changing the setting SH
 - **THEN** the window uses the dark theme
 
 ### Requirement: Footprint targets
-The release build's footprint SHALL be measured and reported against the targets in `footprint-targets.md` on every supported platform: binary ~20 MB; resident memory (RSS) ~50 MB with no window open and ~100 MB with the main window open, measured 10 s after reaching that state; ~0% CPU when nothing on screen changes. The targets are desired values, not hard limits: a miss is reported as a warning and recorded in `docs/footprint.md`, and never fails a test or build.
+The release build's footprint (binary size, resident memory, idle CPU) SHALL be measurable on demand with `cargo xtask footprint` against the targets in `footprint-targets.md` on every supported platform. The targets are desired values, not hard limits: a miss is a warning, recorded in `docs/footprint.md`, and never fails a test or build. CI and release builds SHALL NOT measure the footprint.
 
 #### Scenario: Binary size
 - **WHEN** the footprint tool runs against a release binary
@@ -87,9 +87,24 @@ The release build's footprint SHALL be measured and reported against the targets
 - **WHEN** a measurement misses its target
 - **THEN** the footprint tool prints a warning and still exits with code 0
 
+#### Scenario: CI build
+- **WHEN** CI or the release workflow builds the app or its installers
+- **THEN** no size or footprint is measured or reported
+
 ### Requirement: Rendering fallback
 The application SHALL fall back to software rendering when hardware-accelerated rendering cannot be initialized.
 
 #### Scenario: No GPU context
 - **WHEN** the accelerated renderer fails to initialize
 - **THEN** the main window is shown using software rendering and a warning is logged
+
+### Requirement: About window
+About SHALL open a small window titled "About Parley" with the app name, version, license, third-party licenses and a Close button. Opening it SHALL NOT open or focus the main window.
+
+#### Scenario: Open About
+- **WHEN** the user presses About
+- **THEN** the About window opens, or comes to the front if already open
+
+#### Scenario: Close About
+- **WHEN** the user presses Close in the About window
+- **THEN** the About window closes and the app keeps running
