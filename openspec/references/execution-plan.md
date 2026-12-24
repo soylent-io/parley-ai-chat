@@ -4,7 +4,7 @@ Ordered list of OpenSpec changes. Implement in table order (numbers are stable I
 
 Status legend: ⬜ not started · ⏳ in progress · ✅ done
 
-**Current target: change 1.** Stop after `add-app-foundation` is merged; later changes wait until the maintainer moves the target.
+**Current target: M3** (changes 1–5, 7–15 and 22, without 6). Stop when they are merged; 6, 16–21 and 23 wait until the maintainer moves the target.
 
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
@@ -56,6 +56,8 @@ Image generation output, prompt caching controls, conversation branching, local 
 
 ## Workflow per change
 
-Each change is implemented in its own session (see `CLAUDE.md`): apply → fmt, clippy and tests green → `/simplify` → `/code-review` and fix loop until no findings (max 3 rounds) → archive.
+Each change is implemented in its own session (see `CLAUDE.md`): apply → fmt, clippy and tests green → group commits by topic (squash fixups) → `/simplify` → `/code-review` and fix loop until no findings → archive → report to the coordinating session, which merges into local `main`.
+
+Linux builds and tests run remotely: `acola acola-builder-linux -- cargo …` from the checkout.
 
 Set a change to ⏳ when its session starts and to ✅ when it is archived (`/opsx:archive`).

@@ -1,0 +1,2 @@
+# acola (remote builds on acola-builder-linux): keep build output on the build host.
+pull_files = ["!target/"]
