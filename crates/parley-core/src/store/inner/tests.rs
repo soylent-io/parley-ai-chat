@@ -1,3 +1,5 @@
+mod search;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -14,6 +16,15 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// How SQLite runs this query.
+    fn plan(&self, sql: &str, params: impl rusqlite::Params) -> String {
+        let sql = format!("EXPLAIN QUERY PLAN {sql}");
+        let mut query = self.store.conn.prepare(&sql).unwrap();
+        let steps = query.query_map(params, |row| row.get("detail")).unwrap();
+        let steps: Vec<String> = steps.map(|step| step.unwrap()).collect();
+        steps.join("; ")
+    }
+
     fn new() -> Self {
         let clock = Arc::new(FakeClock::new(1_000_000_000));
         Self::open(tempfile::tempdir().unwrap(), clock)
@@ -374,17 +385,7 @@ fn lists_use_the_indexes() {
         (SessionFilter::Active, "sessions_active"),
         (SessionFilter::Archived, "sessions_archived"),
     ] {
-        let sql = format!("EXPLAIN QUERY PLAN {}", list_sql(filter));
-        let plan = f
-            .store
-            .conn
-            .prepare(&sql)
-            .unwrap()
-            .query_map(params![1, "x", 1], |row| row.get("detail"))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<String>>>()
-            .unwrap()
-            .join("; ");
+        let plan = f.plan(list_sql(filter), params![1, "x", 1]);
         let search = format!("SEARCH sessions USING INDEX {index} (");
         assert!(
             plan.contains(&search) && !plan.contains("TEMP B-TREE"),

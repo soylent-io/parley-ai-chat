@@ -1,7 +1,7 @@
 //! Rows of the session list: grouping by date and moving between sessions.
 
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 
 use crate::clock::UnixMillis;
 use crate::domain::SessionId;
@@ -28,6 +28,11 @@ impl Group {
     }
 }
 
+fn local(time: UnixMillis, tz: &TimeZone) -> ZonedDateTime {
+    let time = Timestamp::from_millisecond(time).unwrap_or_default();
+    time.to_zoned_datetime(tz.clone())
+}
+
 /// Where the local days begin that separate the groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Days {
@@ -39,10 +44,7 @@ pub struct Days {
 
 impl Days {
     pub fn new(now: UnixMillis, tz: &TimeZone) -> Self {
-        let today = Timestamp::from_millisecond(now)
-            .unwrap_or_default()
-            .to_zoned_datetime(tz.clone())
-            .date();
+        let today = local(now, tz).date();
         let start = |days_ago: i64| {
             today
                 .checked_sub(days_ago.days())
@@ -68,6 +70,21 @@ impl Days {
             Group::Older
         }
     }
+}
+
+/// The day of a time, as short as it is clear: "Today", "3 Mar", "3 Mar 2025".
+pub fn date_label(at: UnixMillis, now: UnixMillis, tz: &TimeZone) -> String {
+    let group = Days::new(now, tz).group_for(at);
+    if matches!(group, Group::Today | Group::Yesterday) {
+        return group.title().into();
+    }
+    let at = local(at, tz);
+    let format = if at.year() == local(now, tz).year() {
+        "%-d %b"
+    } else {
+        "%-d %b %Y"
+    };
+    at.strftime(format).to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,9 +202,24 @@ mod tests {
     }
 
     #[test]
+    fn dates_are_short() {
+        for (time, expected) in [
+            ("2026-06-15T01:00:00-04", "Today"),
+            ("2026-06-14T01:00:00-04", "Yesterday"),
+            ("2026-06-13T23:00:00-04", "13 Jun"),
+            ("2026-01-01T00:00:00-05", "1 Jan"),
+            ("2025-12-31T23:59:59-05", "31 Dec 2025"),
+        ] {
+            let now = at("2026-06-15T12:00:00-04");
+            assert_eq!(date_label(at(time), now, &new_york()), expected);
+        }
+    }
+
+    #[test]
     fn unusable_time_does_not_panic() {
         for now in [UnixMillis::MIN, UnixMillis::MAX] {
             Days::new(now, &TimeZone::UTC);
+            date_label(now, 0, &TimeZone::UTC);
         }
     }
 

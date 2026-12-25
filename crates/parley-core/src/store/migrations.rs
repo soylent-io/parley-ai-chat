@@ -14,6 +14,7 @@ pub(super) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_init.sql"),
     include_str!("migrations/0002_model_selection.sql"),
+    include_str!("migrations/0003_search.sql"),
 ];
 
 /// Refuses a database with a newer schema, which stays unchanged.
@@ -89,6 +90,14 @@ mod tests {
              JOIN model_cache c ON c.endpoint_id = s.endpoint_id
              WHERE s.id = 's2' AND s.params ->> 'max_tokens' = 5 AND c.fetched_at = 7",
         ),
+        (
+            "INSERT INTO sessions VALUES ('s3', 'Title', 1, 2, NULL, NULL, NULL, NULL, NULL);
+             INSERT INTO messages VALUES
+                 ('m3', 's3', 1, 'user', '[{\"type\":\"text\",\"text\":\"indexed text\"}]',
+                  'complete', NULL, NULL, NULL, NULL, 2);",
+            "SELECT count(*) = 1 FROM search_index JOIN search_texts t ON t.id = search_index.rowid
+             WHERE search_index MATCH 'ind' AND t.message_id = 'm3'",
+        ),
     ];
 
     fn schema(conn: &Connection) -> Vec<(String, String)> {
@@ -122,6 +131,8 @@ mod tests {
             "message_attachments",
             "message_attachments_attachment",
             "model_cache",
+            "search_index",
+            "search_rows",
         ] {
             assert!(names.iter().any(|n| n == name), "{name} missing: {names:?}");
         }
@@ -148,6 +159,49 @@ mod tests {
                 let kept: bool = conn.query_row(kept, [], |row| row.get(0)).unwrap();
                 assert!(kept, "data lost from version {start}");
             }
+        }
+    }
+
+    #[test]
+    fn search_finds_what_was_there_before() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, &MIGRATIONS[..2]).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO sessions VALUES ('s', 'Baking', 1, 2, NULL, NULL, NULL, NULL, NULL);
+               INSERT INTO sessions VALUES ('untitled', NULL, 1, 2, NULL, NULL, NULL, NULL, NULL);
+               INSERT INTO messages VALUES
+                   ('m1', 's', 1, 'user', '[{"type":"text","text":"sourdough"}]',
+                    'complete', NULL, NULL, NULL, NULL, 1),
+                   ('m2', 's', 2, 'assistant',
+                    '[{"type":"thinking","text":"secret plan"},{"type":"text","text":"one"},
+                      {"type":"text","text":"two"}]',
+                    'complete', NULL, NULL, NULL, NULL, 1),
+                   ('m3', 's', 3, 'assistant', '[]', 'stopped', NULL, NULL, NULL, NULL, 1),
+                   ('m4', 's', 4, 'tool', '[{"type":"text","text":"tool output"}]',
+                    'complete', NULL, NULL, NULL, NULL, 1),
+                   ('m5', 's', 5, 'user', 'damaged', 'complete', NULL, NULL, NULL, NULL, 1);"#,
+        )
+        .unwrap();
+        prepare(&mut conn).unwrap();
+        let rows: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT message_id, text FROM search_texts ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let expected = [
+            ("m1", Some("sourdough")),
+            ("m2", Some("one\ntwo")),
+            ("m3", None),
+            ("m5", None),
+        ];
+        let expected = expected.map(|(id, text)| (id.to_owned(), text.map(str::to_owned)));
+        assert_eq!(rows, expected);
+        for (part, expected) in [("sou", 1), ("two", 1), ("sec", 0), ("too", 0)] {
+            let sql = "SELECT count(*) FROM search_index WHERE search_index MATCH ?1";
+            let found: i64 = conn.query_row(sql, [part], |row| row.get(0)).unwrap();
+            assert_eq!(found, expected, "{part}");
         }
     }
 

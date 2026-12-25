@@ -1,5 +1,7 @@
 //! Synchronous store operations.
 
+mod search;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;

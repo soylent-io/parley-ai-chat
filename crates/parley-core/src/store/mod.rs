@@ -45,6 +45,7 @@ use crate::domain::{
 };
 use crate::endpoint::EndpointId;
 use crate::model_list::ModelList;
+use crate::search::{Query, Span};
 use files::AttachmentFiles;
 use inner::StoreInner;
 
@@ -167,6 +168,17 @@ pub struct SessionPage {
     pub sessions: Vec<SessionSummary>,
     /// Continues the list; `None` at its end.
     pub next: Option<Cursor>,
+}
+
+/// A session found by [`Store::search`], with where its best match is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub session: SessionSummary,
+    /// Empty for an untitled session.
+    pub title: Vec<Span>,
+    /// The best matching message and a line of its text; `None` if the title
+    /// matches.
+    pub message: Option<(MessageId, Vec<Span>)>,
 }
 
 /// A message to append.
@@ -375,6 +387,13 @@ impl Store {
     /// The session's current row in the list.
     pub fn session_summary(&self, id: SessionId) -> Reply<SessionSummary> {
         self.run(move |s| s.session_summary(id))
+    }
+
+    /// Up to `limit` active and archived sessions whose title or one of whose
+    /// messages has all words of the query: those whose title matches, the latest
+    /// first, then the best matching messages.
+    pub fn search(&self, query: Query, limit: usize) -> Reply<Vec<SearchHit>> {
+        self.run(move |s| s.search(&query, limit))
     }
 
     pub fn count_archived(&self) -> Reply<u64> {

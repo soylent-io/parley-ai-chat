@@ -6,6 +6,7 @@ use std::fs::File;
 use parley_core::domain::{
     AttachmentKind, MessagePart, MessageStatus, Role, SessionSettings, Usage,
 };
+use parley_core::search::Query;
 use parley_core::store::{AttachmentInfo, AttachmentSource, MessageUpdate, NewMessage, Store};
 
 fn secret_text() -> Vec<MessagePart> {
@@ -56,6 +57,10 @@ async fn logs_contain_no_chat_content() {
             usage: Usage::default(),
         };
         store.update_message(message.id, update).await.unwrap();
+    }
+    for input in ["secret-text", "\"secret", "se"] {
+        let query = Query::new(input).unwrap();
+        store.search(query, 50).await.unwrap();
     }
     store.delete_session(deleted).await.unwrap();
     let missing = AttachmentSource::Path(dir.path().join("secret-file.txt"));
