@@ -130,8 +130,8 @@ pub enum SessionFilter {
     Archived,
 }
 
-/// Where a page of a session list ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A place in a session list. Lists are in descending order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cursor {
     at: UnixMillis,
     id: SessionId,
@@ -146,6 +146,16 @@ pub struct SessionSummary {
     pub updated_at: UnixMillis,
     pub archived_at: Option<UnixMillis>,
     pub has_messages: bool,
+}
+
+impl SessionSummary {
+    /// Its place in the list it belongs to.
+    pub fn cursor(&self) -> Cursor {
+        Cursor {
+            at: self.archived_at.unwrap_or(self.updated_at),
+            id: self.id,
+        }
+    }
 }
 
 /// Part of a session list.
@@ -265,6 +275,12 @@ impl Store {
         self.run(move |s| s.create_session(settings))
     }
 
+    /// The session for a new chat: the latest active one without messages, or
+    /// else a new one with these settings.
+    pub fn empty_session(&self, settings: SessionSettings) -> Reply<SessionSummary> {
+        self.run(move |s| s.empty_session(settings))
+    }
+
     pub fn session(&self, id: SessionId) -> Reply<Session> {
         self.run(move |s| s.session(id))
     }
@@ -279,6 +295,15 @@ impl Store {
         limit: u32,
     ) -> Reply<SessionPage> {
         self.run(move |s| s.list_sessions(filter, after, limit))
+    }
+
+    /// The session's current row in the list.
+    pub fn session_summary(&self, id: SessionId) -> Reply<SessionSummary> {
+        self.run(move |s| s.session_summary(id))
+    }
+
+    pub fn count_archived(&self) -> Reply<u64> {
+        self.run(|s| s.count_archived())
     }
 
     pub fn rename_session(&self, id: SessionId, title: String) -> Reply<()> {

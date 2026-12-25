@@ -340,6 +340,52 @@ fn summary_tells_whether_there_are_messages() {
 }
 
 #[test]
+fn new_chat_reuses_the_empty_active_session() {
+    let mut f = Fixture::new();
+    let settings = SessionSettings {
+        model: Some("m".into()),
+        ..SessionSettings::default()
+    };
+    let first = f.store.empty_session(settings.clone()).unwrap();
+    assert!(!first.has_messages);
+    assert_eq!(f.store.session(first.id).unwrap().settings, settings);
+    f.clock.advance(1);
+    assert_eq!(f.store.empty_session(settings.clone()).unwrap(), first);
+
+    f.append(first.id, user("hi", &[]));
+    let second = f.store.empty_session(settings.clone()).unwrap();
+    assert_ne!(second.id, first.id);
+    f.store.archive_session(second.id).unwrap();
+    let third = f.store.empty_session(settings).unwrap();
+    assert!(![first.id, second.id].contains(&third.id));
+}
+
+#[test]
+fn summary_and_archived_count_follow_changes() {
+    let mut f = Fixture::new();
+    let (a, b) = (f.session(), f.session());
+    assert_eq!(f.store.count_archived().unwrap(), 0);
+    f.append(a, user("hi", &[]));
+    f.store.archive_session(a).unwrap();
+    f.store.archive_session(b).unwrap();
+    assert_eq!(f.store.count_archived().unwrap(), 2);
+    let listed = f
+        .store
+        .list_sessions(SessionFilter::Archived, None, 10)
+        .unwrap()
+        .sessions;
+    for row in listed {
+        assert_eq!(f.store.session_summary(row.id).unwrap(), row);
+    }
+    f.store.delete_session(b).unwrap();
+    assert_eq!(f.store.count_archived().unwrap(), 1);
+    assert!(matches!(
+        f.store.session_summary(b),
+        Err(StoreError::NotFound)
+    ));
+}
+
+#[test]
 fn unknown_ids_are_not_found() {
     let mut f = Fixture::new();
     let session = SessionId::generate();

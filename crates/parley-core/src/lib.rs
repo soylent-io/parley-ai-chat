@@ -6,6 +6,7 @@ pub mod domain;
 pub mod launch;
 pub mod os;
 mod redacted;
+pub mod session_list;
 pub mod settings;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]

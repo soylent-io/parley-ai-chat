@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::files::{AttachmentFiles, Staged};
@@ -25,6 +25,14 @@ use crate::domain::{
 
 /// Attachments added for a message that was never sent are kept this long.
 const UNLINKED_ATTACHMENT_AGE: UnixMillis = 24 * 60 * 60 * 1000;
+
+/// The start of a query for [`summary`].
+macro_rules! select_summary {
+    () => {
+        "SELECT *, EXISTS (SELECT 1 FROM messages WHERE session_id = sessions.id) AS has_messages
+         FROM sessions"
+    };
+}
 
 pub(super) struct StoreInner {
     conn: Connection,
@@ -147,6 +155,38 @@ impl StoreInner {
         Ok(session)
     }
 
+    pub fn empty_session(&self, settings: SessionSettings) -> Result<SessionSummary> {
+        let empty = self
+            .conn
+            .prepare_cached(concat!(
+                select_summary!(),
+                " WHERE archived_at IS NULL AND NOT has_messages
+                  ORDER BY updated_at DESC, id DESC LIMIT 1"
+            ))?
+            .query_row([], summary)
+            .optional()?;
+        if let Some(empty) = empty {
+            return Ok(empty);
+        }
+        self.session_summary(self.create_session(settings)?.id)
+    }
+
+    pub fn session_summary(&self, id: SessionId) -> Result<SessionSummary> {
+        self.conn
+            .prepare_cached(concat!(select_summary!(), " WHERE id = ?1"))?
+            .query_row([id], summary)
+            .optional()?
+            .ok_or(StoreError::NotFound)
+    }
+
+    pub fn count_archived(&self) -> Result<u64> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM sessions WHERE archived_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn session(&self, id: SessionId) -> Result<Session> {
         self.conn
             .prepare_cached("SELECT * FROM sessions WHERE id = ?1")?
@@ -248,23 +288,12 @@ impl StoreInner {
         let sessions = self
             .conn
             .prepare_cached(list_sql(filter))?
-            .query_map(params![after.at, after.id, limit], |row| {
-                Ok(SessionSummary {
-                    id: row.get("id")?,
-                    title: row.get("title")?,
-                    updated_at: row.get("updated_at")?,
-                    archived_at: row.get("archived_at")?,
-                    has_messages: row.get("has_messages")?,
-                })
-            })?
+            .query_map(params![after.at, after.id, limit], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let next = sessions
             .last()
             .filter(|_| sessions.len() >= limit as usize)
-            .map(|last| Cursor {
-                at: last.archived_at.unwrap_or(last.updated_at),
-                id: last.id,
-            });
+            .map(SessionSummary::cursor);
         Ok(SessionPage { sessions, next })
     }
 
@@ -437,18 +466,32 @@ impl StoreInner {
     }
 }
 
+fn summary(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
+    Ok(SessionSummary {
+        id: row.get("id")?,
+        title: row.get("title")?,
+        updated_at: row.get("updated_at")?,
+        archived_at: row.get("archived_at")?,
+        has_messages: row.get("has_messages")?,
+    })
+}
+
 /// Parameters: the cursor's time and id, and the limit.
 fn list_sql(filter: SessionFilter) -> &'static str {
     match filter {
         SessionFilter::Active => {
-            "SELECT *, EXISTS (SELECT 1 FROM messages WHERE session_id = sessions.id) AS has_messages
-             FROM sessions WHERE archived_at IS NULL AND (updated_at, id) < (?1, ?2)
-             ORDER BY updated_at DESC, id DESC LIMIT ?3"
+            concat!(
+                select_summary!(),
+                " WHERE archived_at IS NULL AND (updated_at, id) < (?1, ?2)
+                  ORDER BY updated_at DESC, id DESC LIMIT ?3"
+            )
         }
         SessionFilter::Archived => {
-            "SELECT *, EXISTS (SELECT 1 FROM messages WHERE session_id = sessions.id) AS has_messages
-             FROM sessions WHERE archived_at IS NOT NULL AND (archived_at, id) < (?1, ?2)
-             ORDER BY archived_at DESC, id DESC LIMIT ?3"
+            concat!(
+                select_summary!(),
+                " WHERE archived_at IS NOT NULL AND (archived_at, id) < (?1, ?2)
+                  ORDER BY archived_at DESC, id DESC LIMIT ?3"
+            )
         }
     }
 }

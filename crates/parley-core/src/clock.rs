@@ -23,11 +23,11 @@ impl Clock for SystemClock {
 }
 
 /// A clock that moves only when told to.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default)]
 pub struct FakeClock(std::sync::atomic::AtomicI64);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl FakeClock {
     pub fn new(now: UnixMillis) -> Self {
         Self(now.into())
@@ -39,7 +39,7 @@ impl FakeClock {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Clock for FakeClock {
     fn now(&self) -> UnixMillis {
         self.0.load(std::sync::atomic::Ordering::Relaxed)
