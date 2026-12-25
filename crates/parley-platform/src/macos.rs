@@ -1,9 +1,11 @@
-//! macOS application hooks: Dock reopen, app-menu Quit, and focus hand-back.
+//! macOS application hooks (Dock reopen, app-menu Quit), focus hand-back and
+//! screen lookup.
 //!
 //! winit owns the `NSApplicationDelegate` and does not expose the reopen and
 //! terminate callbacks, so the methods are added to its delegate class at runtime.
 #![allow(unsafe_code)]
 
+use crate::display::Area;
 use std::ffi::CString;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -14,9 +16,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::sel;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSWorkspace,
+    NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSScreen, NSWorkspace,
 };
-use objc2_foundation::MainThreadMarker;
+use objc2_foundation::{MainThreadMarker, NSRect};
 
 /// Events forwarded from the application delegate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,5 +153,78 @@ pub fn restore_frontmost_app() {
         if let Some(app) = app {
             app.activateWithOptions(NSApplicationActivationOptions::empty());
         }
+    }
+}
+
+/// Makes this app the active one. Callable from any thread.
+pub fn activate_app() {
+    // SAFETY: documented, thread-safe NSRunningApplication methods.
+    unsafe {
+        #[allow(deprecated)]
+        NSRunningApplication::currentApplication().activateWithOptions(
+            NSApplicationActivationOptions::NSApplicationActivateIgnoringOtherApps,
+        );
+    }
+}
+
+/// Whether a screen shows the point, given in points from the top left of the
+/// primary screen. `true` off the main thread, where screens cannot be read.
+pub fn point_visible(x: f32, y: f32) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return true;
+    };
+    let frames: Vec<_> = NSScreen::screens(mtm).iter().map(NSScreen::frame).collect();
+    any_contains(&frames, x.into(), y.into())
+}
+
+/// The primary screen without the menu bar and the Dock. `None` off the main
+/// thread.
+#[allow(clippy::cast_possible_truncation)]
+pub fn work_area() -> Option<Area> {
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
+    let screen = screens.first()?;
+    let (full, visible) = (screen.frame(), screen.visibleFrame());
+    // AppKit's y axis points up.
+    let y = full.size.height - (visible.origin.y + visible.size.height);
+    Some(Area {
+        x: visible.origin.x as f32,
+        y: y as f32,
+        width: visible.size.width as f32,
+        height: visible.size.height as f32,
+    })
+}
+
+/// `frames` are in `AppKit` coordinates: y points up from the bottom of the
+/// primary screen, which comes first.
+fn any_contains(frames: &[NSRect], x: f64, y: f64) -> bool {
+    let Some(primary) = frames.first() else {
+        return true;
+    };
+    let y = primary.size.height - y;
+    frames.iter().any(|f| {
+        (f.origin.x..f.origin.x + f.size.width).contains(&x)
+            && (f.origin.y..f.origin.y + f.size.height).contains(&y)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_foundation::{NSPoint, NSSize};
+
+    use super::*;
+
+    #[test]
+    fn point_is_looked_up_on_every_screen() {
+        let frame = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        // A second screen to the right, its top 100 points above the primary's.
+        let screens = [
+            frame(0.0, 0.0, 1440.0, 900.0),
+            frame(1440.0, -80.0, 1920.0, 1080.0),
+        ];
+        assert!(any_contains(&screens, 10.0, 10.0));
+        assert!(any_contains(&screens, 2000.0, -50.0));
+        assert!(!any_contains(&screens, 10.0, -50.0), "above the primary");
+        assert!(!any_contains(&screens[..1], 2000.0, 10.0), "removed");
+        assert!(any_contains(&[], 0.0, 0.0), "unknown screens");
     }
 }
