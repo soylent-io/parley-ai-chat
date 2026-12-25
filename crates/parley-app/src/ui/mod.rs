@@ -2,18 +2,22 @@
 
 pub mod about;
 pub mod chats_error;
+pub mod confirm;
+mod map_events;
 pub mod settings;
 mod sidebar;
 pub mod style;
 
 use std::path::Path;
 
-use iced::widget::{center, row, rule, text};
+use iced::widget::{Stack, center, row, rule, text};
 use iced::{Element, Length};
 use parley_core::os::Os;
 use parley_core::settings::Settings;
 
 use crate::app::Message;
+use crate::sidebar::{Sidebar, title};
+use confirm::Confirm;
 use style::STYLE;
 
 /// Full app name: main window title, About window.
@@ -24,6 +28,9 @@ pub const SHORT_NAME: &str = "parley";
 /// What the main window shows.
 pub struct MainView<'a> {
     pub os: Os,
+    pub sidebar: &'a Sidebar,
+    /// Covers everything else.
+    pub dialog: Option<&'a Confirm>,
     pub settings_open: bool,
     pub settings: &'a Settings,
     pub log_dir: &'a Path,
@@ -34,10 +41,15 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let pane = if view.settings_open {
         settings::view(view)
     } else {
-        center(text("No chat selected").size(STYLE.text_size)).into()
+        let label = view.sidebar.selected().map_or("No chat selected", title);
+        center(text(label).size(STYLE.text_size)).into()
     };
-    row![sidebar::view(), rule::vertical(1), pane]
+    let window = row![sidebar::view(view.sidebar), rule::vertical(1), pane]
         .width(Length::Fill)
-        .height(Length::Fill)
+        .height(Length::Fill);
+    // Always a stack, so opening an overlay keeps the state of the widgets.
+    Stack::with_children([window.into()])
+        .extend(sidebar::menu(view.sidebar))
+        .extend(view.dialog.map(confirm::view))
         .into()
 }

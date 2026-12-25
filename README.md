@@ -6,7 +6,7 @@ A small, native AI chat app for macOS, Windows and Linux, built with Rust and [i
 
 ## Features
 
-- Chat history on the left; archive or delete chats
+- Chat history on the left; archive or delete chats (see [docs/sessions.md](docs/sessions.md))
 - Markdown rendering with code highlighting, streaming replies
 - Attachments (images, text files, PDFs) and downloads (attachments, code blocks, Markdown/JSON export)
 - Dock mode on macOS: closing the window keeps the app in the Dock

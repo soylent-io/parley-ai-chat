@@ -32,6 +32,8 @@ tiny-skia full-redraw time (headless, includes pixel readback; `cargo test --rel
 | 1000×700 @2× (default size) | 11.2 ms | 26.0 ms |
 | 1920×1080 @2× (4K) | 37.6 ms | 83.1 ms |
 
+Scrolling through 5,000 chats in the sidebar (`long_session_list` in the same file, Linux builder): 0.5 ms per update and layout, 12.9 ms per frame, RSS of the test process 39 MB at the end. Only visible rows are built.
+
 Result: tiny-skia stays. Its own memory with the window open is half of wgpu's. At the default size the median full redraw fits in a 60 Hz frame. A full-screen 4K window would take ~38 ms per full redraw. iced only redraws on change, so this matters only for views that animate at full screen size. Revisit wgpu if that happens. wgpu frame time was not measured: there is no headless harness for it.
 
 ## Baselines and missed targets

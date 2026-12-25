@@ -14,6 +14,18 @@ pub enum Shortcut {
     /// Cmd-W. Not bound elsewhere: closing the main window quits there.
     CloseWindow,
     Escape,
+    /// Cmd-N or Ctrl-N.
+    NewChat,
+    /// Cmd-Option-Up or Ctrl-Alt-Up.
+    PreviousChat,
+    /// Cmd-Option-Down or Ctrl-Alt-Down.
+    NextChat,
+    /// F2.
+    RenameChat,
+    /// Cmd-Shift-A or Ctrl-Shift-A.
+    ArchiveChat,
+    /// Cmd-Backspace (macOS) or Ctrl-Delete.
+    DeleteChat,
 }
 
 impl Shortcut {
@@ -21,25 +33,41 @@ impl Shortcut {
     /// layout types a non-Latin character on them. (Not where it types other
     /// punctuation: Ctrl-' on Dvorak must not quit).
     pub fn for_key(os: Os, key: &Key, physical: Physical, modifiers: Modifiers) -> Option<Self> {
-        if *key == Key::Named(Named::Escape) && modifiers.is_empty() {
-            return Some(Self::Escape);
-        }
         // Not `Modifiers::COMMAND`, so tests cover every OS on any host.
-        let command = match os {
-            Os::MacOs => Modifiers::LOGO,
-            Os::Windows | Os::Linux => Modifiers::CTRL,
+        let (command, delete) = match os {
+            Os::MacOs => (Modifiers::LOGO, Named::Backspace),
+            Os::Windows | Os::Linux => (Modifiers::CTRL, Named::Delete),
         };
-        if modifiers != command {
+        if let Key::Named(key) = key {
+            return match key {
+                Named::Escape if modifiers.is_empty() => Some(Self::Escape),
+                Named::F2 if modifiers.is_empty() => Some(Self::RenameChat),
+                Named::ArrowUp if modifiers == command | Modifiers::ALT => Some(Self::PreviousChat),
+                Named::ArrowDown if modifiers == command | Modifiers::ALT => Some(Self::NextChat),
+                _ if *key == delete && modifiers == command => Some(Self::DeleteChat),
+                _ => None,
+            };
+        }
+        let shift = modifiers == command | Modifiers::SHIFT;
+        if modifiers != command && !shift {
             return None;
         }
         let is_comma_key = matches!(key, Key::Character(_)) && physical == Code::Comma;
         let character = key.to_latin(physical).or(is_comma_key.then_some(','))?;
         match character.to_ascii_lowercase() {
+            'a' if shift => Some(Self::ArchiveChat),
+            _ if shift => None,
+            'n' => Some(Self::NewChat),
             'q' if os != Os::MacOs => Some(Self::Quit),
             'w' if os == Os::MacOs => Some(Self::CloseWindow),
             ',' => Some(Self::Settings),
             _ => None,
         }
+    }
+
+    /// Whether holding the key repeats it: only for moving through the list.
+    pub fn repeats(self) -> bool {
+        matches!(self, Self::PreviousChat | Self::NextChat)
     }
 }
 
@@ -110,6 +138,42 @@ mod tests {
                 Some(Shortcut::Escape)
             );
             assert_eq!(Shortcut::for_key(os, &key, unknown, Modifiers::CTRL), None);
+        }
+    }
+
+    /// The table in `docs/sessions.md`.
+    #[test]
+    fn chat_shortcuts() {
+        use Named::{ArrowDown, ArrowUp, Backspace, Delete, F2};
+        let unknown = Physical::Unidentified(NativeCode::Unidentified);
+        for os in Os::ALL {
+            let (command, delete, other_delete) = match os {
+                Os::MacOs => (Modifiers::LOGO, Backspace, Delete),
+                Os::Windows | Os::Linux => (Modifiers::CTRL, Delete, Backspace),
+            };
+            let (alt, shift, none) = (Modifiers::ALT, Modifiers::SHIFT, Modifiers::empty());
+            assert_eq!(press(os, "n", command), Some(Shortcut::NewChat));
+            assert_eq!(press(os, "n", command | shift), None);
+            let archive = Some(Shortcut::ArchiveChat);
+            assert_eq!(press(os, "A", command | shift), archive);
+            assert_eq!(press(os, "a", command), None, "selects all text");
+            for (key, modifiers, expected) in [
+                (ArrowUp, command | alt, Some(Shortcut::PreviousChat)),
+                (ArrowDown, command | alt, Some(Shortcut::NextChat)),
+                (ArrowUp, none, None),
+                (ArrowDown, command, None),
+                (F2, none, Some(Shortcut::RenameChat)),
+                (F2, shift, None),
+                (delete, command, Some(Shortcut::DeleteChat)),
+                (delete, none, None),
+                (other_delete, command, None),
+            ] {
+                assert_eq!(
+                    Shortcut::for_key(os, &Key::Named(key), unknown, modifiers),
+                    expected,
+                    "{os:?} {key:?} {modifiers:?}"
+                );
+            }
         }
     }
 

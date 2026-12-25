@@ -8,8 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::FutureExt;
-use iced::{Element, Point, Rectangle, Size, Subscription, Task, Theme, window};
+use iced::{Element, Point, Rectangle, Size, Subscription, Task, Theme, keyboard, window};
+use jiff::tz::TimeZone;
+use parley_core::clock::{Clock, SystemClock};
 use parley_core::dirs::AppDirs;
+use parley_core::domain::SessionId;
 use parley_core::os::Os;
 use parley_core::settings::{Settings, SettingsStore, ThemePreference, WindowGeometry};
 use parley_core::store::{self, Store, StoreError};
@@ -20,6 +23,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::background::{InFlight, ShutdownHooks};
 use crate::shortcut::Shortcut;
+use crate::sidebar::{self, Sidebar};
+use crate::ui::confirm::{Choice, Confirm, DialogKey};
 use crate::{geometry, theme, ui};
 
 /// How long Quit waits for the core worker and the shutdown hooks before exiting anyway.
@@ -66,6 +71,16 @@ pub enum Message {
     CloseSettings,
     /// A shortcut pressed in this window.
     Shortcut(window::Id, Shortcut),
+    Sidebar(sidebar::Action),
+    SidebarEvent(sidebar::Event),
+    /// This session is now the one in the chat pane; `None` if there is none.
+    SessionOpened(Option<SessionId>),
+    /// This session got a message, a title or another change made elsewhere:
+    /// updates its row in the sidebar.
+    SessionChanged(SessionId),
+    /// A button of the dialog.
+    DialogChoice(Choice),
+    DialogKey(window::Id, DialogKey),
 }
 
 /// A window's geometry as read from the OS.
@@ -114,6 +129,10 @@ pub enum Effect {
     ReadGeometry(window::Id),
     /// (Re)start the [`GEOMETRY_SAVE_DELAY`] timer.
     ScheduleGeometrySave,
+    Sidebar(sidebar::Effect),
+    /// Take the focus from every text field: keys must not reach them under a
+    /// dialog.
+    Unfocus,
 }
 
 /// The app's windows, at most one of each.
@@ -245,6 +264,9 @@ pub struct Deps {
     /// Released on Quit so a relaunch during shutdown starts a fresh instance.
     pub instance: Option<InstanceHandle>,
     pub shutdown_hooks: ShutdownHooks,
+    pub clock: Arc<dyn Clock>,
+    /// Decides which day a chat belongs to.
+    pub time_zone: fn() -> TimeZone,
 }
 
 impl Deps {
@@ -263,6 +285,8 @@ impl Deps {
             background: false,
             instance: None,
             shutdown_hooks: ShutdownHooks::default(),
+            clock: Arc::new(SystemClock),
+            time_zone: TimeZone::system,
         }
     }
 }
@@ -303,6 +327,9 @@ pub struct App {
     /// Not tied to a window: replies keep streaming while none is open.
     in_flight: InFlight,
     shutdown_hooks: ShutdownHooks,
+    sidebar: Sidebar,
+    /// While it is open, only it, Quit and closing the window react.
+    dialog: Option<Confirm>,
 }
 
 impl App {
@@ -332,6 +359,8 @@ impl App {
             instance: deps.instance,
             in_flight: InFlight::default(),
             shutdown_hooks: deps.shutdown_hooks,
+            sidebar: Sidebar::new(deps.clock, deps.time_zone),
+            dialog: None,
         }
     }
 
@@ -360,6 +389,10 @@ impl App {
         &self.chats
     }
 
+    pub fn sidebar(&self) -> &Sidebar {
+        &self.sidebar
+    }
+
     /// `None` lets iced follow the system theme.
     pub fn theme(&self) -> Option<Theme> {
         theme::resolve(self.settings.theme, self.os_theme.clone())
@@ -379,10 +412,7 @@ impl App {
         tracing::debug!(message = %message.name(), "update");
         match message {
             Message::Core(event) => self.on_core_event(event),
-            Message::ChatsOpened(result) => {
-                self.chats_opened(result);
-                vec![]
-            }
+            Message::ChatsOpened(result) => self.chats_opened(result),
             Message::Activate | Message::Reopen => self.show(WindowKind::Main),
             Message::TerminateRequested => {
                 self.terminate_pending = true;
@@ -411,17 +441,12 @@ impl App {
                 });
                 effects
             }
-            Message::CloseRequested(id) | Message::Shortcut(id, Shortcut::CloseWindow) => {
-                self.close_requested(id)
-            }
+            Message::CloseRequested(id) => self.close_requested(id),
             Message::CloseWindow(kind) => match self.windows.get(kind) {
                 WindowState::Open(id) => self.close_window(id),
                 _ => vec![],
             },
-            Message::WindowClosed(id) => {
-                self.forget_window(id);
-                vec![]
-            }
+            Message::WindowClosed(id) => self.forget_window(id),
             Message::WindowFocused => self.detect_theme(),
             Message::WindowPlaced(id, placement) => self.on_window_placed(id, &placement),
             Message::WindowRescaled(id, scale) => {
@@ -456,36 +481,125 @@ impl App {
                 self.save(SaveScope::Settings);
                 vec![]
             }
-            Message::Quit | Message::Shortcut(_, Shortcut::Quit) => self.quit(),
+            Message::Quit => self.quit(),
             Message::QuitTimedOut => self.quit_timed_out(),
             Message::ShutdownHooksDone => self.quit_step_done(|pending| pending.hooks = false),
             Message::ShowWindow(kind) => self.show(kind),
-            Message::OpenSettings | Message::Shortcut(_, Shortcut::Settings) => {
-                self.settings_open = true;
-                // The shortcut may come from the About window.
-                self.show(WindowKind::Main)
-            }
+            Message::OpenSettings => self.open_settings(),
             Message::CloseSettings => {
                 self.settings_open = false;
                 vec![]
             }
-            Message::Shortcut(id, Shortcut::Escape) => {
-                if self.is_main(id) {
+            Message::Shortcut(id, shortcut) => self.on_shortcut(id, shortcut),
+            Message::Sidebar(action) => self.on_sidebar_action(&action),
+            Message::SidebarEvent(event) => {
+                let effects = self.sidebar.on_event(event);
+                self.sidebar_effects(effects)
+            }
+            // The chat pane shows the sidebar's selected session.
+            Message::SessionOpened(_) => vec![],
+            Message::SessionChanged(id) => vec![Effect::Sidebar(sidebar::Effect::Reread(id))],
+            Message::DialogChoice(choice) => self.close_dialog(choice),
+            Message::DialogKey(id, key) => self.on_dialog_key(id, key),
+        }
+    }
+
+    fn open_settings(&mut self) -> Vec<Effect> {
+        self.settings_open = true;
+        // The shortcut may come from the About window.
+        self.show(WindowKind::Main)
+    }
+
+    fn on_shortcut(&mut self, id: window::Id, shortcut: Shortcut) -> Vec<Effect> {
+        match shortcut {
+            Shortcut::Quit => self.quit(),
+            Shortcut::CloseWindow => self.close_requested(id),
+            Shortcut::Escape if self.dialog.is_some() && self.is_main(id) => {
+                self.close_dialog(Choice::Cancel)
+            }
+            _ if self.dialog.is_some() => vec![],
+            Shortcut::Settings => self.open_settings(),
+            _ if !self.is_main(id) => vec![],
+            Shortcut::Escape => {
+                if !self.sidebar.dismiss() {
                     self.settings_open = false;
                 }
                 vec![]
             }
+            _ => match self.sidebar.action_for(shortcut) {
+                Some(action) => self.on_sidebar_action(&action),
+                None => vec![],
+            },
         }
     }
 
-    fn chats_opened(&mut self, result: Result<Store, String>) {
-        self.chats = match result {
+    fn on_sidebar_action(&mut self, action: &sidebar::Action) -> Vec<Effect> {
+        use sidebar::Action;
+        if self.dialog.is_some() {
+            return vec![];
+        }
+        if matches!(
+            action,
+            Action::Select(_) | Action::Step(_) | Action::NewChat
+        ) {
+            // It covers the chat pane.
+            self.settings_open = false;
+        }
+        let effects = self.sidebar.act(action);
+        self.sidebar_effects(effects)
+    }
+
+    fn sidebar_effects(&mut self, effects: Vec<sidebar::Effect>) -> Vec<Effect> {
+        let effects = effects.into_iter().map(|effect| match effect {
+            sidebar::Effect::AskDelete { id, title } => {
+                self.dialog = Some(Confirm {
+                    question: format!("Delete “{title}”?"),
+                    details: "This permanently deletes the chat and its attachments.",
+                    confirm: "Delete",
+                    focused: Choice::Cancel,
+                    on_confirm: Message::Sidebar(sidebar::Action::ConfirmDelete(id)),
+                });
+                Effect::Unfocus
+            }
+            effect => Effect::Sidebar(effect),
+        });
+        effects.collect()
+    }
+
+    fn on_dialog_key(&mut self, id: window::Id, key: DialogKey) -> Vec<Effect> {
+        let is_main = self.is_main(id);
+        let Some(dialog) = self.dialog.as_mut().filter(|_| is_main) else {
+            return vec![];
+        };
+        match key {
+            DialogKey::Switch => {
+                dialog.focused = dialog.focused.other();
+                vec![]
+            }
+            DialogKey::Press => {
+                let choice = dialog.focused;
+                self.close_dialog(choice)
+            }
+        }
+    }
+
+    fn close_dialog(&mut self, choice: Choice) -> Vec<Effect> {
+        match (self.dialog.take(), choice) {
+            (Some(dialog), Choice::Confirm) => self.update(dialog.on_confirm),
+            _ => vec![],
+        }
+    }
+
+    fn chats_opened(&mut self, result: Result<Store, String>) -> Vec<Effect> {
+        match result {
             Ok(store) => {
                 // Exiting does not wait for the store's thread.
                 let pending = store.clone();
                 self.shutdown_hooks
                     .register(move || pending.close().map(drop).boxed());
-                Chats::Open(store)
+                self.chats = Chats::Open(store);
+                let effects = self.sidebar.start();
+                self.sidebar_effects(effects)
             }
             Err(error) => {
                 tracing::error!(
@@ -493,9 +607,10 @@ impl App {
                     %error,
                     "opening the chats failed"
                 );
-                Chats::Failed(error)
+                self.chats = Chats::Failed(error);
+                vec![]
             }
-        };
+        }
     }
 
     fn is_main(&self, id: window::Id) -> bool {
@@ -654,19 +769,25 @@ impl App {
     }
 
     fn close_window(&mut self, id: window::Id) -> Vec<Effect> {
-        self.forget_window(id);
-        vec![Effect::CloseWindow(id)]
+        let mut effects = self.forget_window(id);
+        effects.push(Effect::CloseWindow(id));
+        effects
     }
 
-    fn forget_window(&mut self, id: window::Id) {
-        if let Some(kind) = self.windows.kind_of(id) {
-            if kind == WindowKind::Main {
-                self.save_geometry();
-                self.geometry = None;
-                self.geometry_corrected = false;
-            }
-            self.windows.set(kind, WindowState::Closed);
+    fn forget_window(&mut self, id: window::Id) -> Vec<Effect> {
+        let Some(kind) = self.windows.kind_of(id) else {
+            return vec![];
+        };
+        self.windows.set(kind, WindowState::Closed);
+        if kind != WindowKind::Main {
+            return vec![];
         }
+        self.save_geometry();
+        self.geometry = None;
+        self.geometry_corrected = false;
+        self.dialog = None;
+        let effects = self.sidebar.window_closed();
+        self.sidebar_effects(effects)
     }
 
     /// The core worker is the only settings writer; changes made before it is
@@ -840,6 +961,12 @@ impl App {
                 Task::none()
             }
             Effect::ReadGeometry(id) => self.read_geometry(id),
+            // Focusing a widget that does not exist leaves none focused.
+            Effect::Unfocus => iced::widget::operation::focus(iced::widget::Id::unique()),
+            Effect::Sidebar(effect) => match &self.chats {
+                Chats::Open(store) => sidebar::perform(effect, store),
+                _ => Task::none(),
+            },
             Effect::ScheduleGeometrySave => {
                 let (task, timer) = Task::perform(tokio::time::sleep(GEOMETRY_SAVE_DELAY), |()| {
                     Message::GeometrySettled
@@ -858,6 +985,13 @@ impl App {
             window::close_requests().map(Message::CloseRequested),
             window::close_events().map(Message::WindowClosed),
             iced::event::listen_with(on_event),
+            if self.dialog.is_some() {
+                iced::event::listen_with(on_dialog_event)
+            } else if self.sidebar.renaming().is_some() {
+                iced::event::listen_with(on_rename_event)
+            } else {
+                Subscription::none()
+            },
         ])
     }
 
@@ -885,6 +1019,8 @@ impl App {
         }
         ui::main_window(&ui::MainView {
             os: self.os,
+            sidebar: &self.sidebar,
+            dialog: self.dialog.as_ref(),
             settings_open: self.settings_open,
             settings: &self.settings,
             log_dir: &self.log_dir,
@@ -920,7 +1056,7 @@ fn position_scale(window_scale: f32) -> Option<f32> {
 
 /// Window changes and shortcuts.
 fn on_event(event: iced::Event, status: iced::event::Status, id: window::Id) -> Option<Message> {
-    use iced::{Event, event, keyboard};
+    use iced::{Event, event};
     match event {
         Event::Window(window::Event::Focused) => Some(Message::WindowFocused),
         Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(id, size)),
@@ -930,14 +1066,57 @@ fn on_event(event: iced::Event, status: iced::event::Status, id: window::Id) -> 
             key,
             physical_key,
             modifiers,
+            repeat,
             ..
         }) => Shortcut::for_key(Os::current(), &key, physical_key, modifiers)
             // Esc belongs to a widget that used it; command shortcuts also work
             // while a text field has the focus.
             .filter(|s| *s != Shortcut::Escape || status == event::Status::Ignored)
+            .filter(|s| !repeat || s.repeats())
             .map(|shortcut| Message::Shortcut(id, shortcut)),
         _ => None,
     }
+}
+
+/// While a dialog is open.
+#[allow(clippy::needless_pass_by_value)] // `listen_with` takes this signature.
+fn on_dialog_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    id: window::Id,
+) -> Option<Message> {
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        repeat: false,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    DialogKey::for_key(&key, modifiers).map(|key| Message::DialogKey(id, key))
+}
+
+/// While a title is edited: clicks may leave the field, and the field keeps Esc
+/// for itself.
+#[allow(clippy::needless_pass_by_value)] // As above.
+fn on_rename_event(
+    event: iced::Event,
+    status: iced::event::Status,
+    _id: window::Id,
+) -> Option<Message> {
+    use iced::{Event, event, mouse, touch};
+    use keyboard::key::Named;
+    let action = match event {
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+        | Event::Touch(touch::Event::FingerPressed { .. }) => sidebar::Action::RenameClick,
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(Named::Escape),
+            ..
+        }) if status == event::Status::Captured => sidebar::Action::Dismiss,
+        _ => return None,
+    };
+    Some(Message::Sidebar(action))
 }
 
 #[cfg(test)]
@@ -1646,18 +1825,21 @@ mod tests {
             Some(Message::Shortcut(i, Shortcut::Escape)) if i == id
         ));
         assert!(on_event(escape, Status::Captured, id).is_none());
-        let command_comma = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(",".into()),
-            modified_key: iced::keyboard::Key::Character(",".into()),
-            physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Comma),
-            location: iced::keyboard::Location::Standard,
-            modifiers: iced::keyboard::Modifiers::COMMAND,
-            text: Some(",".into()),
-            repeat: false,
-        });
+        let command_comma = |repeat| {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Character(",".into()),
+                modified_key: keyboard::Key::Character(",".into()),
+                physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Comma),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::COMMAND,
+                text: Some(",".into()),
+                repeat,
+            })
+        };
+        assert!(on_event(command_comma(true), Status::Ignored, id).is_none());
         assert!(
             matches!(
-                on_event(command_comma, Status::Captured, id),
+                on_event(command_comma(false), Status::Captured, id),
                 Some(Message::Shortcut(_, Shortcut::Settings))
             ),
             "works while a text field has the focus"
@@ -1670,6 +1852,35 @@ mod tests {
             ),
             Some(Message::WindowMoved(i, MOVED)) if i == id
         ));
+    }
+
+    #[test]
+    fn rename_and_dialog_events() {
+        use iced::event::Status;
+        use iced::keyboard::key::Named;
+        use iced_test::simulator::press_key;
+        use sidebar::Action;
+
+        let id = window::Id::unique();
+        let click =
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left));
+        assert!(matches!(
+            on_rename_event(click, Status::Captured, id),
+            Some(Message::Sidebar(Action::RenameClick))
+        ));
+        let escape = press_key(Named::Escape, None);
+        assert!(matches!(
+            on_rename_event(escape.clone(), Status::Captured, id),
+            Some(Message::Sidebar(Action::Dismiss))
+        ));
+        // Arrives as a shortcut.
+        assert!(on_rename_event(escape.clone(), Status::Ignored, id).is_none());
+
+        assert!(matches!(
+            on_dialog_event(press_key(Named::Enter, None), Status::Ignored, id),
+            Some(Message::DialogKey(i, DialogKey::Press)) if i == id
+        ));
+        assert!(on_dialog_event(escape, Status::Ignored, id).is_none());
     }
 
     #[tokio::test]
@@ -1701,7 +1912,7 @@ mod tests {
     fn main_window_shows_sidebar_and_empty_pane() {
         let (mut app, _dir) = app();
         let id = open(&mut app);
-        for text in ["No chats yet", "No chat selected", "⚙ Settings"] {
+        for text in ["+ New chat", "No chat selected", "⚙ Settings"] {
             assert!(finds(&app, id, text), "{text}");
         }
         assert!(matches!(
@@ -1822,7 +2033,9 @@ mod tests {
         let (mut app, dir) = app();
         assert!(matches!(app.chats(), Chats::Opening));
         let opened = open_chats(app.open_chats.clone()).await;
-        assert_eq!(app.update(Message::ChatsOpened(opened)), []);
+        let effects = app.update(Message::ChatsOpened(opened));
+        let load = sidebar::Effect::Load(store::SessionFilter::Active, None);
+        assert!(effects.contains(&Effect::Sidebar(load)), "{effects:?}");
         let Chats::Open(store) = app.chats().clone() else {
             panic!("{:?}", app.chats());
         };

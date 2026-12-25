@@ -5,6 +5,7 @@ pub mod background;
 pub mod geometry;
 pub mod logging;
 pub mod shortcut;
+pub mod sidebar;
 pub mod theme;
 pub mod ui;
 mod window_icon;
