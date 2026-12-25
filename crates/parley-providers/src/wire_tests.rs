@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use parley_core::Redacted;
+use parley_core::domain::AttachmentKind;
 use parley_core::endpoint::{Endpoint, PresetId};
 use parley_core::llm::{
     BlockedPart, ChatEvent, ChatMessage, ChatProtocol, ChatRequest, EndpointContext, ErrorKind,
@@ -18,6 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
+use crate::options::attached;
 use crate::preset::info;
 use crate::{Shared, default_model, protocol_for};
 
@@ -183,7 +185,109 @@ fn failed(
     (events, error.kind)
 }
 
+type File = (AttachmentKind, &'static str, &'static str, &'static str);
+
+fn with_files(files: &[File]) -> ChatRequest {
+    let files = files
+        .iter()
+        .map(|(kind, name, media_type, data)| attached(*kind, name, media_type, data.as_bytes()));
+    ChatRequest {
+        messages: vec![ChatMessage {
+            role: Role::User,
+            parts: files.chain([Part::Text("Look".into())]).collect(),
+        }],
+        ..question("m")
+    }
+}
+
+const IMAGE: File = (AttachmentKind::Image, "a.png", "image/png", "abc");
+const PDF: File = (AttachmentKind::Pdf, "b.pdf", "application/pdf", "abcd");
+const TEXT: File = (AttachmentKind::Text, "c.rs", "text/plain", "fn c() {}");
+const TEXT_SENT: &str = "<file name=\"c.rs\">\nfn c() {}\n</file>\n\nLook";
+
 // Requests
+
+#[tokio::test]
+async fn gemini_attachments() {
+    let gemini = Fixture::new(PresetId::Gemini).await;
+    let (_, body) = gemini.sent(with_files(&[IMAGE, PDF, TEXT])).await;
+    assert_eq!(
+        body["contents"][0]["parts"],
+        json!([
+            {"inline_data": {"mime_type": "image/png", "data": "YWJj"}},
+            {"inline_data": {"mime_type": "application/pdf", "data": "YWJjZA=="}},
+            {"text": TEXT_SENT},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn openai_compatible_attachments() {
+    for preset in [PresetId::OpenRouter, PresetId::Groq, PresetId::Custom] {
+        let fixture = Fixture::new(preset).await;
+        let (_, body) = fixture.sent(with_files(&[IMAGE, PDF, TEXT])).await;
+        assert_eq!(
+            body["messages"][0]["content"],
+            json!([
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,YWJj"}},
+                {"type": "file", "file": {
+                    "filename": "b.pdf",
+                    "file_data": "data:application/pdf;base64,YWJjZA==",
+                }},
+                {"type": "text", "text": TEXT_SENT},
+            ]),
+            "{preset:?}"
+        );
+        let fixture = Fixture::new(preset).await;
+        let (_, body) = fixture.sent(with_files(&[TEXT])).await;
+        assert_eq!(body["messages"][0]["content"], TEXT_SENT, "{preset:?}");
+    }
+}
+
+#[tokio::test]
+async fn ollama_attachments() {
+    let ollama = Fixture::new(PresetId::Ollama).await;
+    let (_, body) = ollama.sent(with_files(&[IMAGE, TEXT])).await;
+    let message = &body["messages"][0];
+    assert_eq!(message["content"], TEXT_SENT);
+    assert_eq!(message["images"], json!(["YWJj"]));
+}
+
+/// Without a model list the provider is asked, once.
+#[tokio::test]
+async fn attachment_support() {
+    let accepts = async |fixture: &Fixture, model| {
+        let support = fixture.protocol.attachment_support(model).await;
+        (support.images, support.pdf)
+    };
+    let openrouter = Fixture::new(PresetId::OpenRouter).await;
+    let list = r#"{"data": [
+        {"id": "a/both", "architecture": {"input_modalities": ["text", "image", "file"]}},
+        {"id": "a/text", "architecture": {"input_modalities": ["text"]}}]}"#;
+    openrouter.list("/api/v1/models", list).await;
+    assert_eq!(accepts(&openrouter, "a/both").await, (true, true));
+    assert_eq!(accepts(&openrouter, "a/text").await, (false, false));
+    assert_eq!(openrouter.requests().await.len(), 1);
+    for _ in 0..2 {
+        assert_eq!(accepts(&openrouter, "a/unlisted").await, (true, true));
+    }
+    assert_eq!(openrouter.requests().await.len(), 2);
+
+    // No answer; PDFs cannot be sent to it at all.
+    let ollama = Fixture::new(PresetId::Ollama).await;
+    assert_eq!(accepts(&ollama, "m").await, (true, false));
+
+    let groq = Fixture::new(PresetId::Groq).await;
+    let model = "llama-3.3-70b-versatile";
+    assert_eq!(accepts(&groq, model).await, (false, false));
+    let gemini = Fixture::new(PresetId::Gemini).await;
+    assert_eq!(accepts(&gemini, "gemini-3.8-flash").await, (true, true));
+    let custom = Fixture::new(PresetId::Custom).await;
+    assert_eq!(accepts(&custom, "m").await, (true, false));
+    for fixture in [groq, gemini, custom] {
+        assert!(fixture.requests().await.is_empty());
+    }
+}
 
 #[tokio::test]
 async fn gemini_request() {

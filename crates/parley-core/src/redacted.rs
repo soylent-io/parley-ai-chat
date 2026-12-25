@@ -16,6 +16,11 @@ impl<T> Redacted<T> {
     pub const fn expose(&self) -> &T {
         &self.0
     }
+
+    /// Like [`Self::expose`].
+    pub fn into_inner(self) -> T {
+        self.0
+    }
 }
 
 impl<T> fmt::Debug for Redacted<T> {

@@ -3,15 +3,19 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use genai::chat::{
-    ChatMessage as GenaiMessage, ChatOptions, ChatRequest as GenaiRequest, ContentPart,
+    Binary, ChatMessage as GenaiMessage, ChatOptions, ChatRequest as GenaiRequest, ContentPart,
     MessageContent, ReasoningEffort as GenaiEffort,
 };
 use genai::resolver::{AuthData, Endpoint as GenaiEndpoint};
 use genai::{Headers, ModelIden, ServiceTarget};
+use parley_core::domain::AttachmentKind;
 use parley_core::endpoint::{PresetId, Protocol};
 use parley_core::llm::{
-    ApiKey, Capabilities, ChatRequest, ErrorKind, Part, ProviderError, ReasoningEffort, Role,
+    ApiKey, Capabilities, ChatRequest, ErrorKind, Part, ProviderError, ReasoningEffort,
+    ResolvedAttachment, Role,
 };
 use serde_json::{Map, Value, json};
 
@@ -200,7 +204,16 @@ pub(crate) fn to_genai_request(
         for part in message.parts {
             match part {
                 Part::Text(text) if text.is_empty() => {}
+                Part::Text(text) if message.role == Role::User => add_text(&mut parts, text),
                 Part::Text(text) => parts.push(ContentPart::Text(text)),
+                Part::Attachment(attachment) => match file_text(&attachment) {
+                    Some(text) => add_text(&mut parts, text),
+                    None => parts.push(ContentPart::Binary(Binary::from_base64(
+                        attachment.media_type,
+                        BASE64.encode(&**attachment.data.expose()),
+                        Some(attachment.file_name),
+                    ))),
+                },
                 // Sent back only to the Gemini model that signed it; others
                 // reject or ignore earlier thinking.
                 Part::Thinking {
@@ -237,10 +250,46 @@ pub(crate) fn to_genai_request(
     })
 }
 
+/// Joined with a text before it: Ollama would get both without a space between.
+fn add_text(parts: &mut Vec<ContentPart>, text: String) {
+    if let Some(ContentPart::Text(before)) = parts.last_mut() {
+        before.push_str("\n\n");
+        before.push_str(&text);
+    } else {
+        parts.push(ContentPart::Text(text));
+    }
+}
+
+/// The content of a text file with its name; `None` for images and PDFs.
+fn file_text(attachment: &ResolvedAttachment) -> Option<String> {
+    if matches!(attachment.kind, AttachmentKind::Image | AttachmentKind::Pdf) {
+        return None;
+    }
+    let name = attachment.file_name.replace('"', "'");
+    let text = String::from_utf8_lossy(attachment.data.expose());
+    Some(format!("<file name=\"{name}\">\n{text}\n</file>"))
+}
+
+/// A file as the tests attach it.
+#[cfg(test)]
+pub(crate) fn attached(
+    kind: AttachmentKind,
+    file_name: &str,
+    media_type: &str,
+    data: &[u8],
+) -> Part {
+    Part::Attachment(ResolvedAttachment {
+        file_name: file_name.into(),
+        media_type: media_type.into(),
+        kind,
+        data: parley_core::Redacted::new(data.to_vec().into()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use parley_core::Redacted;
-    use parley_core::llm::{ChatMessage, Params, ResolvedAttachment};
+    use parley_core::llm::{ChatMessage, Params};
 
     use super::*;
     use crate::preset::{info, known_capabilities};
@@ -575,20 +624,44 @@ mod tests {
     }
 
     #[test]
-    fn attachments_are_not_supported_yet() {
+    fn attachments_become_parts() {
+        use AttachmentKind::{Image, Pdf, Text};
         let request = ChatRequest {
             messages: vec![ChatMessage {
                 role: Role::User,
-                parts: vec![Part::Attachment(ResolvedAttachment {
-                    file_name: "a.png".into(),
-                    media_type: "image/png".into(),
-                    data: Redacted::new([0u8].into()),
-                })],
+                parts: vec![
+                    attached(Text, "a\".rs", "text/plain", b"fn main() {}"),
+                    attached(Text, "b.svg", "image/svg+xml", b"<svg/>"),
+                    attached(Image, "c.png", "image/png", b"abc"),
+                    attached(Pdf, "d.pdf", "application/pdf", b"abcd"),
+                    attached(Text, "e.txt", "text/plain", b"caf\xe9"),
+                    Part::Text("Look".into()),
+                ],
             }],
             ..ChatRequest::default()
         };
-        let error = to_genai_request(request, &Capabilities::default(), info(PresetId::Gemini))
-            .unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Unsupported);
+        let preset = info(PresetId::Gemini);
+        let genai = to_genai_request(request, &Capabilities::default(), preset).unwrap();
+        let parts = genai.messages.into_iter().next().unwrap().content;
+        let parts: Vec<_> = parts
+            .into_iter()
+            .map(|part| match part {
+                ContentPart::Text(text) => text,
+                ContentPart::Binary(binary) => {
+                    format!("{:?} {}", binary.name.clone().unwrap(), binary.into_url())
+                }
+                _ => panic!("unexpected part"),
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                "<file name=\"a'.rs\">\nfn main() {}\n</file>\n\n\
+                 <file name=\"b.svg\">\n<svg/>\n</file>",
+                "\"c.png\" data:image/png;base64,YWJj",
+                "\"d.pdf\" data:application/pdf;base64,YWJjZA==",
+                "<file name=\"e.txt\">\ncaf\u{fffd}\n</file>\n\nLook",
+            ]
+        );
     }
 }

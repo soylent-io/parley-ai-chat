@@ -1,5 +1,10 @@
 //! Data for benchmarks and measurements.
 
+use std::io::Cursor;
+
+use image::{ImageFormat, Rgb, RgbImage};
+
+use crate::attachment::{AttachError, ingest_bytes};
 use crate::domain::{Role, SessionId, SessionSettings};
 use crate::store::{NewMessage, Result, Store};
 
@@ -14,6 +19,36 @@ pub async fn add_long_chat(store: &Store) -> Result<SessionId> {
         store.append_message(session, question).await?;
         let reply = NewMessage::text(Role::Assistant, reply.clone());
         store.append_message(session, reply).await?;
+    }
+    Ok(session)
+}
+
+/// The file of a red image.
+pub fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Cursor::new(Vec::new());
+    RgbImage::from_pixel(width, height, Rgb([200, 30, 30]))
+        .write_to(&mut bytes, ImageFormat::Png)
+        .expect("written to memory");
+    bytes.into_inner()
+}
+
+/// Adds a chat with 10 different photo-sized images, one per message.
+pub async fn add_image_chat(store: &Store) -> std::result::Result<SessionId, AttachError> {
+    let session = store.create_session(SessionSettings::default()).await?.id;
+    for i in 0..10_u8 {
+        let gradient = |x: u32, y: u32| {
+            let [_, _, _, x] = (x / 8).to_be_bytes();
+            let [_, _, _, y] = (y / 8).to_be_bytes();
+            Rgb([x, y, i * 25])
+        };
+        let mut jpeg = Cursor::new(Vec::new());
+        RgbImage::from_fn(2048, 1536, gradient)
+            .write_to(&mut jpeg, ImageFormat::Jpeg)
+            .expect("written to memory");
+        let name = format!("photo-{i}.jpg");
+        let pending = ingest_bytes(store, jpeg.into_inner(), name, None).await?;
+        let message = NewMessage::from_user(&format!("Photo {i}"), vec![pending.attachment.id]);
+        store.append_message(session, message).await?;
     }
     Ok(session)
 }

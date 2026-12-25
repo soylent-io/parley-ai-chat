@@ -176,6 +176,17 @@ fn known_model(preset: PresetId, model: &str) -> Option<&'static KnownModel> {
         .find(|k| k.preset == preset && model.starts_with(k.prefix))
 }
 
+/// For a model that is not in the provider's list, which says what the others
+/// accept: all that can be sent, so the provider decides. `None` if the list says
+/// no more than [`known_capabilities`].
+pub(crate) fn unlisted_capabilities(preset: PresetId, model: &str) -> Option<Capabilities> {
+    matches!(preset, PresetId::Ollama | PresetId::OpenRouter).then(|| Capabilities {
+        images: true,
+        pdf: preset == PresetId::OpenRouter,
+        ..known_capabilities(preset, model)
+    })
+}
+
 /// Capabilities of a model from built-in knowledge, for lists that do not
 /// report them and before a list was loaded.
 pub(crate) fn known_capabilities(preset: PresetId, model: &str) -> Capabilities {
@@ -183,7 +194,12 @@ pub(crate) fn known_capabilities(preset: PresetId, model: &str) -> Capabilities 
         return gemini_capabilities(model, gemini_thinks(model));
     }
     let Some(known) = known_model(preset, model) else {
-        return Capabilities::default();
+        return Capabilities {
+            // Such servers do not say what a model accepts; they reject what it
+            // does not.
+            images: preset == PresetId::Custom,
+            ..Capabilities::default()
+        };
     };
     Capabilities {
         images: known.images,
@@ -322,7 +338,17 @@ mod tests {
         assert!(gemini.images && gemini.pdf && gemini.system_prompt && gemini.thinking_output);
         let gemma = known_capabilities(PresetId::Gemini, "gemma-3-27b-it");
         assert!(!gemma.images && !gemma.system_prompt && !gemma.thinking_output);
-        assert!(known_capabilities(PresetId::Groq, "qwen/qwen3.8-27b").images);
+        for (preset, model, images) in [
+            (PresetId::Groq, "qwen/qwen3.8-27b", true),
+            (PresetId::Groq, "meta-models/muse-spark-open", true),
+            (PresetId::Groq, "llama-3.3-70b-versatile", false),
+            (PresetId::Groq, "unknown", false),
+            (PresetId::Custom, "unknown", true),
+            (PresetId::OpenRouter, "unknown", false),
+        ] {
+            let known = known_capabilities(preset, model);
+            assert_eq!((known.images, known.pdf), (images, false), "{model}");
+        }
         assert_eq!(
             known_capabilities(PresetId::Ollama, "anything"),
             Capabilities::default()

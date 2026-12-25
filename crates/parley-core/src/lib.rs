@@ -1,5 +1,6 @@
 //! Domain model, settings and the core worker. No UI or platform dependencies.
 
+pub mod attachment;
 pub mod chat;
 pub mod clock;
 pub mod dirs;

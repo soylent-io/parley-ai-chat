@@ -8,11 +8,15 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+arboard.workspace = true
+futures.workspace = true
 interprocess.workspace = true
 keyring.workspace = true
 opener.workspace = true
 parley-core.workspace = true
 png = "0.18"
+raw-window-handle.workspace = true
+rfd.workspace = true
 tokio = { workspace = true, features = ["io-util", "net"] }
 tracing.workspace = true
 

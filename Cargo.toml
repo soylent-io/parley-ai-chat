@@ -16,6 +16,7 @@ parley-core = { path = "crates/parley-core" }
 parley-platform = { path = "crates/parley-platform" }
 parley-providers = { path = "crates/parley-providers" }
 
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 async-stream = "0.3"
 async-trait = "0.1"
 base64 = "0.23"
@@ -26,15 +27,18 @@ futures = "0.3"
 genai = "=0.7.6"
 getrandom = "0.4"
 httpdate = "1"
-iced = { version = "0.14", default-features = false, features = ["advanced", "tokio", "markdown", "tiny-skia", "crisp", "x11", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["advanced", "tokio", "markdown", "tiny-skia", "crisp", "x11", "wayland", "image-without-codecs"] }
 iced_highlighter = "0.14"
 iced_test = "0.14"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 interprocess = "2"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 keyring = "4"
 opener = "0.9"
+raw-window-handle = "0.6"
 # Same major as genai, so its transport errors downcast.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "system-proxy"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

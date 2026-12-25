@@ -18,11 +18,13 @@ use crate::errors::{Failure, classify, is_empty_chunk};
 use crate::events::{EventMapper, NoteFrame, Step};
 use crate::http::Api;
 use crate::options::{chat_options, service_target, to_genai_request};
-use crate::preset::{self, PresetInfo, known_capabilities};
+use crate::preset::{self, PresetInfo, known_capabilities, unlisted_capabilities};
 use crate::{Shared, models};
 
 /// For the first words of a test chat; without it a local server may take long.
 const VERIFY_TIMEOUT: Duration = Duration::from_mins(1);
+/// For the model list that says what a model accepts.
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RETRIES: u32 = 2;
 
 pub(crate) struct GenaiProtocol {
@@ -52,6 +54,16 @@ impl GenaiProtocol {
             }),
             listed: RwLock::default(),
         }
+    }
+
+    /// From the last model list.
+    fn listed(&self, model: &str) -> Option<Capabilities> {
+        let listed = self.listed.read().unwrap_or_else(PoisonError::into_inner);
+        // Ollama's default tag may be left out.
+        let found = listed
+            .get(model)
+            .or_else(|| listed.get(&format!("{model}:latest")));
+        found.cloned()
     }
 
     fn call(&self, request: ChatRequest) -> Result<Call, ProviderError> {
@@ -106,13 +118,26 @@ impl Connection {
 #[async_trait::async_trait]
 impl ChatProtocol for GenaiProtocol {
     fn capabilities(&self, model: &str) -> Capabilities {
-        let listed = self.listed.read().unwrap_or_else(PoisonError::into_inner);
-        listed
-            .get(model)
-            // Ollama's default tag may be left out.
-            .or_else(|| listed.get(&format!("{model}:latest")))
-            .cloned()
+        self.listed(model)
             .unwrap_or_else(|| known_capabilities(self.connection.preset.id, model))
+    }
+
+    async fn attachment_support(&self, model: &str) -> Capabilities {
+        let assumed = unlisted_capabilities(self.connection.preset.id, model);
+        let Some(assumed) = assumed.filter(|_| self.listed(model).is_none()) else {
+            return self.capabilities(model);
+        };
+        // A failure is logged.
+        let list = tokio::time::timeout(LIST_TIMEOUT, self.models()).await;
+        if let Some(listed) = self.listed(model) {
+            return listed;
+        }
+        if let Ok(Ok(_)) = list {
+            // Not asked again.
+            let mut listed = self.listed.write().unwrap_or_else(PoisonError::into_inner);
+            listed.insert(model.to_owned(), assumed.clone());
+        }
+        assumed
     }
 
     async fn verify(&self) -> Result<(), ProviderError> {

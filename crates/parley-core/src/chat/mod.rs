@@ -5,7 +5,11 @@ mod coalesce;
 mod edit;
 mod title;
 
-use crate::domain::{self, Message, MessagePart, MessageStatus, Role, SessionSettings};
+use std::collections::BTreeMap;
+
+use crate::domain::{
+    self, AttachmentId, Message, MessagePart, MessageStatus, Role, SessionSettings,
+};
 use crate::endpoint::{Endpoint, EndpointId};
 use crate::llm::{
     ChatEvent, ChatMessage, ChatRequest, EndpointContext, Params, Part, ProviderError,
@@ -64,7 +68,8 @@ pub fn new_session_settings(settings: &Settings) -> SessionSettings {
     }
 }
 
-/// The request for the next reply to `history`. Replies without text (failed,
+/// The request for the next reply to `history`. `attachments` has what is sent for
+/// each attachment, before the text of its message. Replies without text (failed,
 /// or stopped before any arrived) are left out; a partial text is what the user
 /// saw, so it is included. Thinking is passed on unchanged: the protocol decides
 /// whether to send it.
@@ -72,6 +77,7 @@ pub fn build_request<'a>(
     model: &str,
     session: &SessionSettings,
     history: impl IntoIterator<Item = &'a Message>,
+    attachments: &BTreeMap<AttachmentId, Part>,
 ) -> ChatRequest {
     let messages = history
         .into_iter()
@@ -79,9 +85,10 @@ pub fn build_request<'a>(
         .map(|message| ChatMessage {
             role: message.role,
             parts: message
-                .parts
+                .attachments
                 .iter()
-                .filter_map(|p| part(p, message))
+                .filter_map(|id| attachments.get(id).cloned())
+                .chain(message.parts.iter().filter_map(|p| part(p, message)))
                 .collect(),
         });
     ChatRequest {
@@ -323,7 +330,7 @@ mod tests {
                 ..SessionSettings::default()
             };
             assert_eq!(
-                build_request("m-1", &settings, &history),
+                build_request("m-1", &settings, &history, &BTreeMap::new()),
                 ChatRequest {
                     model: "m-1".into(),
                     system: Some("Be brief.".into()),
@@ -333,6 +340,21 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[test]
+    fn attachments_come_before_the_text() {
+        let mut question = message(Role::User, MessageStatus::Complete, vec![text("hi")]);
+        let ids = [(); 3].map(|()| AttachmentId::generate());
+        question.attachments = ids.to_vec();
+        let part = |name: &str| Part::Text(name.into());
+        // The second is unknown.
+        let parts = [(ids[2], part("c")), (ids[0], part("a"))].into();
+        let request = build_request("m", &SessionSettings::default(), [&question], &parts);
+        assert_eq!(
+            request.messages[0].parts,
+            [part("a"), part("c"), part("hi")]
+        );
     }
 
     fn reply_from(events: impl IntoIterator<Item = ChatEvent>) -> Message {

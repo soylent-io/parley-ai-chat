@@ -189,6 +189,18 @@ impl NewMessage {
             model: None,
         }
     }
+
+    /// The user's; the text may be blank if there are attachments.
+    pub fn from_user(text: &str, attachments: Vec<AttachmentId>) -> Self {
+        let mut message = Self {
+            attachments,
+            ..Self::text(Role::User, text)
+        };
+        if text.trim().is_empty() {
+            message.parts.clear();
+        }
+        message
+    }
 }
 
 /// The start of a turn, for [`Store::begin_turn`].
@@ -425,6 +437,11 @@ impl Store {
             .await
             .map_err(io::Error::from)??;
         self.run(move |s| s.add_attachment(info, contents)).await
+    }
+
+    /// Removes attachments that will not be sent. Those a message refers to stay.
+    pub fn discard_attachments(&self, ids: Vec<AttachmentId>) -> Reply<()> {
+        self.run(move |s| s.discard_attachments(&ids))
     }
 
     /// The attachments of all messages in the session, in no particular order.

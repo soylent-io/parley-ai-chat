@@ -739,6 +739,22 @@ fn startup_removes_attachments_never_sent() {
 }
 
 #[test]
+fn discarded_attachments_leave_nothing() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    let sent = f.attach("sent");
+    f.append(session, user("hi", &[&sent]));
+    let (unsent, shared) = (f.attach("unsent"), f.attach("sent"));
+    let unknown = AttachmentId::generate();
+    let ids = [unsent.id, shared.id, sent.id, unknown];
+    f.store.discard_attachments(&ids).unwrap();
+    assert!(!f.file(&unsent).exists());
+    assert!(f.file(&sent).exists());
+    assert_eq!(f.store.list_attachments(session).unwrap(), [sent]);
+    assert_eq!((f.rows("attachments"), f.files()), (1, 1));
+}
+
+#[test]
 fn startup_survives_a_file_it_cannot_remove() {
     let f = Fixture::new();
     // Removing a directory as a file fails on every OS, also for root.

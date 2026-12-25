@@ -17,6 +17,7 @@ async-stream.workspace = true
 async-trait.workspace = true
 directories.workspace = true
 futures.workspace = true
+image.workspace = true
 jiff.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

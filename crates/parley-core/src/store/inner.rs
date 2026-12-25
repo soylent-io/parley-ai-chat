@@ -436,6 +436,22 @@ impl StoreInner {
         Ok(attachment)
     }
 
+    pub fn discard_attachments(&mut self, ids: &[AttachmentId]) -> Result<()> {
+        let tx = self.transaction()?;
+        let mut attachments = Vec::new();
+        for id in ids {
+            let sha256 = tx
+                .prepare_cached("SELECT sha256 FROM attachments WHERE id = ?1")?
+                .query_row([id], |row| row.get(0))
+                .optional()?;
+            attachments.extend(sha256.map(|sha256| (*id, sha256)));
+        }
+        let (_, unused) = delete_unlinked(&tx, attachments)?;
+        tx.commit()?;
+        self.remove_files(&unused);
+        Ok(())
+    }
+
     pub fn list_attachments(&self, session_id: SessionId) -> Result<Vec<Attachment>> {
         let attachments = self
             .conn

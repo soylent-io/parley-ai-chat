@@ -15,6 +15,7 @@ pub use error::{
 };
 
 use crate::Redacted;
+use crate::domain::AttachmentKind;
 pub use crate::domain::Role;
 
 /// A provider API key; prints as `<redacted>`.
@@ -48,6 +49,13 @@ pub trait ChatProtocol: Send + Sync {
     /// What `model` supports: from the last [`models`](Self::models) call, else
     /// from built-in knowledge, else [`Capabilities::default`].
     fn capabilities(&self, model: &str) -> Capabilities;
+
+    /// Which attachments `model` accepts, asking the provider if that is not
+    /// known. If it stays unknown, all that the protocol can send: then the
+    /// provider decides.
+    async fn attachment_support(&self, model: &str) -> Capabilities {
+        self.capabilities(model)
+    }
 
     /// The cheapest authenticated call.
     async fn verify(&self) -> Result<(), ProviderError>;
@@ -107,7 +115,8 @@ pub enum Part {
 pub struct ResolvedAttachment {
     pub file_name: String,
     pub media_type: String,
-    pub data: Redacted<Arc<[u8]>>,
+    pub kind: AttachmentKind,
+    pub data: Redacted<Arc<Vec<u8>>>,
 }
 
 /// Generation parameters; `None` leaves the choice to the provider. Values a
