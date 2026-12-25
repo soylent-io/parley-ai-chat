@@ -6,9 +6,10 @@ Choose a chat in the sidebar or press **+ New chat**, type at the bottom and pre
 |---|---|
 | Send | Enter or the Send button |
 | New line | Shift-Enter |
+| Attach files | **+**, drop or paste them (see [attachments.md](attachments.md)) |
 | Stop the reply | Esc or the Stop button |
 
-The first message names the chat, unless you renamed it. Text you have not sent stays with its chat until Parley quits.
+The first message names the chat, unless you renamed it. Text and attachments you have not sent stay with their chat until Parley quits.
 
 ## Replies
 

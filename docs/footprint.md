@@ -8,7 +8,7 @@ Measure with:
 cargo xtask footprint
 ```
 
-It builds the release binary and launches it with a throwaway profile (`PARLEY_PROFILE_DIR`) in the background (`PARLEY_BACKGROUND=1`). It samples RSS after 10 s, idle CPU over 60 s with the window open, closes the window through the single-instance socket, and samples RSS again 10 s later. A missed target prints a warning; the tool still exits 0. With `--long-chat` the profile has a chat with 200 messages and 100 code blocks, which the app opens.
+It builds the release binary and launches it with a throwaway profile (`PARLEY_PROFILE_DIR`) in the background (`PARLEY_BACKGROUND=1`). It samples RSS after 10 s, idle CPU over 60 s with the window open, closes the window through the single-instance socket, and samples RSS again 10 s later. A missed target prints a warning; the tool still exits 0. With `--long-chat` the profile has a chat with 200 messages and 100 code blocks, which the app opens. With `--image-chat` it has one with 10 images.
 
 On macOS it also prints the physical footprint (Activity Monitor's "Memory"). macOS RSS counts shared AppKit/system-framework pages that any Cocoa app maps, so the footprint is the better measure of the app's own memory there.
 
@@ -45,6 +45,7 @@ Result: tiny-skia stays. Its own memory with the window open is half of wgpu's. 
 | macOS 26.7.3 x86_64, with tray icon | 104.4 MB | 104.5 MB | 0.00 % | RSS with the window open (~80 MB) and with no window (~50 MB). The physical footprint is 27.4 MB and 27.5 MB; the rest is mostly shared system framework pages. |
 | macOS 26.7.3 x86_64, with the chat pane, no messages | 95.2 MB | 95.2 MB | 0.01 % | The same; physical footprint 28.1 MB in both states. |
 | macOS 26.7.3 x86_64, with a long chat open (`--long-chat`) | 151.1 MB | 76.6 MB | 0.00 % | The same; physical footprint 80.9 MB and 65.2 MB. macOS had reclaimed some of the memory in the second state. |
+| macOS 26.7.3 x86_64, with a chat of 10 images open (`--image-chat`) | 132.2 MB | 131.8 MB | 0.00 % | The same; physical footprint 33.6 MB and 33.2 MB. The same build without messages: RSS 95.6 MB and 81.1 MB, physical footprint 28.3 MB and 28.6 MB. |
 | macOS 26.7.3 x86_64, before the tray icon | 90.6 MB | 90.7 MB | 0.01 % | The same; physical footprint 26.5 MB in both states. |
 | Windows 11 x64 | — | — | — | not measured yet |
 | Linux x86_64 | — | — | — | not measured yet |
