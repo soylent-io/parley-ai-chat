@@ -9,9 +9,9 @@ use parley_core::Redacted;
 use parley_core::domain::AttachmentKind;
 use parley_core::endpoint::{Endpoint, PresetId};
 use parley_core::llm::{
-    BlockedPart, ChatEvent, ChatMessage, ChatProtocol, ChatRequest, EndpointContext, ErrorKind,
-    ModelInfo, NetworkError, Params, Part, ProviderError, Quota, ReasoningEffort, Role, StopReason,
-    Usage,
+    BlockedPart, Capabilities, ChatEvent, ChatMessage, ChatProtocol, ChatRequest, EndpointContext,
+    ErrorKind, ModelInfo, NetworkError, Params, Part, ProviderError, Quota, ReasoningEffort, Role,
+    StopReason, Usage,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -52,7 +52,7 @@ fn connect(endpoint: &Endpoint) -> (Arc<dyn ChatProtocol>, Arc<Mutex<Vec<Duratio
         ..Shared::default()
     };
     let key = endpoint.needs_key.then(|| Redacted::new(KEY.to_owned()));
-    (protocol_for(endpoint, key, &shared), waits)
+    (protocol_for(endpoint, key, None, &shared), waits)
 }
 
 impl Fixture {
@@ -268,10 +268,8 @@ async fn attachment_support() {
     assert_eq!(accepts(&openrouter, "a/both").await, (true, true));
     assert_eq!(accepts(&openrouter, "a/text").await, (false, false));
     assert_eq!(openrouter.requests().await.len(), 1);
-    for _ in 0..2 {
-        assert_eq!(accepts(&openrouter, "a/unlisted").await, (true, true));
-    }
-    assert_eq!(openrouter.requests().await.len(), 2);
+    assert_eq!(accepts(&openrouter, "a/unlisted").await, (true, true));
+    assert_eq!(openrouter.requests().await.len(), 1);
 
     // No answer; PDFs cannot be sent to it at all.
     let ollama = Fixture::new(PresetId::Ollama).await;
@@ -777,11 +775,30 @@ async fn a_quoted_key_is_hidden() {
     assert!(!format!("{error:?}").contains(KEY));
 }
 
+/// The app starts offline with the lists of the last run.
+#[test]
+fn cached_capabilities_before_any_request() {
+    let endpoint = endpoint_at(PresetId::OpenRouter, "http://localhost:1".into());
+    let capabilities = Capabilities {
+        temperature: false,
+        max_output_tokens: Some(100),
+        ..Capabilities::default()
+    };
+    let listed = ModelInfo {
+        id: "z/thinker".into(),
+        capabilities: Some(capabilities.clone()),
+        ..ModelInfo::default()
+    };
+    let protocol = protocol_for(&endpoint, None, Some(vec![listed]), &Shared::default());
+    assert_eq!(protocol.capabilities("z/thinker"), capabilities);
+    assert_eq!(protocol.capabilities("other"), Capabilities::default());
+}
+
 #[tokio::test]
 async fn missing_key_fails_without_a_request() {
     let server = MockServer::start().await;
     let endpoint = endpoint_at(PresetId::Groq, server.uri());
-    let protocol = protocol_for(&endpoint, None, &Shared::default());
+    let protocol = protocol_for(&endpoint, None, None, &Shared::default());
     let events: Vec<_> = protocol.stream(question("m")).collect().await;
     assert_eq!(events, [Err(ErrorKind::Auth.into())]);
     assert_eq!(protocol.verify().await, Err(ErrorKind::Auth.into()));
@@ -1038,6 +1055,9 @@ async fn ollama_models() {
     let models = ollama.protocol.models().await.unwrap();
     assert_eq!(ids(&models), ["qwen3:8b", "gemma3:4b"]);
     assert!(ollama.protocol.capabilities("qwen3:8b").thinking_output);
+    // Its details are not known, so the server decides.
+    let support = ollama.protocol.attachment_support("gemma3:4b").await;
+    assert!(support.images);
 }
 
 #[tokio::test]

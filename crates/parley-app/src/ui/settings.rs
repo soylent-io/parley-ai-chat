@@ -1,5 +1,6 @@
 //! Settings view: one function or module per section.
 
+mod new_chats;
 mod providers;
 
 use std::path::Path;
@@ -42,6 +43,7 @@ pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
             save_error,
             appearance(view.settings.theme),
             window(view),
+            new_chats::view(view),
             providers::view(view.providers, view.settings),
             diagnostics(view.log_dir),
             about_section(),

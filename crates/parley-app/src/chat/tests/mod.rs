@@ -2,8 +2,10 @@
 
 mod attachments;
 mod editing;
+mod header;
 mod pane;
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -20,10 +22,12 @@ use parley_core::llm::{
     ApiKey, Capabilities, ChatMessage as RequestMessage, ChatProtocol, ChatRequest, ErrorKind,
     ModelInfo, ProviderError, StopReason,
 };
+use parley_core::store::SessionFilter;
 use parley_platform::clipboard::FakeClipboard;
 use parley_platform::dialogs::FakeFileDialog;
 use parley_platform::opener::RecordingOpener;
 use parley_platform::secrets::{MemorySecretStore, SecretError, SecretStore};
+use parley_providers::find_model;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
@@ -36,9 +40,19 @@ use crate::ui::confirm::Choice;
 
 type Answer = Result<ChatEvent, ProviderError>;
 
+type Listed = Result<Vec<ModelInfo>, ProviderError>;
+
 /// Records the requests; the test sends the answers.
 #[derive(Clone, Default)]
-struct FakeProvider(Arc<Mutex<Vec<Sent>>>, Arc<Mutex<Capabilities>>);
+struct FakeProvider {
+    sent: Arc<Mutex<Vec<Sent>>>,
+    /// Of the models that are not listed.
+    unlisted: Arc<Mutex<Capabilities>>,
+    /// What the model list requests get; then empty lists.
+    lists: Arc<Mutex<VecDeque<Listed>>>,
+    /// How many model lists were requested.
+    listings: Arc<Mutex<usize>>,
+}
 
 struct Sent {
     endpoint: EndpointId,
@@ -46,11 +60,24 @@ struct Sent {
     answer: UnboundedSender<Answer>,
 }
 
-struct FakeProtocol(EndpointId, FakeProvider);
+struct FakeProtocol {
+    endpoint: Endpoint,
+    listed: Option<Vec<ModelInfo>>,
+    provider: FakeProvider,
+}
 
 impl Backend for FakeProvider {
-    fn protocol(&self, endpoint: &Endpoint, _key: Option<ApiKey>) -> Arc<dyn ChatProtocol> {
-        Arc::new(FakeProtocol(endpoint.id.clone(), self.clone()))
+    fn protocol(
+        &self,
+        endpoint: &Endpoint,
+        _key: Option<ApiKey>,
+        listed: Option<Vec<ModelInfo>>,
+    ) -> Arc<dyn ChatProtocol> {
+        Arc::new(FakeProtocol {
+            endpoint: endpoint.clone(),
+            listed,
+            provider: self.clone(),
+        })
     }
 
     fn sign_in(&self) -> BoxStream<'static, SignInEvent> {
@@ -60,22 +87,26 @@ impl Backend for FakeProvider {
 
 #[async_trait::async_trait]
 impl ChatProtocol for FakeProtocol {
-    fn capabilities(&self, _model: &str) -> Capabilities {
-        self.1.1.lock().unwrap().clone()
+    fn capabilities(&self, model: &str) -> Capabilities {
+        let listed = self.listed.as_deref().unwrap_or_default();
+        let listed = find_model(listed, model).and_then(|listed| listed.capabilities.clone());
+        listed.unwrap_or_else(|| self.provider.unlisted.lock().unwrap().clone())
     }
 
     async fn verify(&self) -> Result<(), ProviderError> {
         Ok(())
     }
 
-    async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        Ok(vec![])
+    async fn models(&self) -> Listed {
+        *self.provider.listings.lock().unwrap() += 1;
+        let list = self.provider.lists.lock().unwrap().pop_front();
+        list.unwrap_or(Ok(vec![]))
     }
 
     fn stream(&self, request: ChatRequest) -> BoxStream<'static, Answer> {
         let (answer, answers) = unbounded();
-        self.1.0.lock().unwrap().push(Sent {
-            endpoint: self.0.clone(),
+        self.provider.sent.lock().unwrap().push(Sent {
+            endpoint: self.endpoint.id.clone(),
             request,
             answer,
         });
@@ -146,6 +177,8 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         prepare(&store).await;
+        let sessions = store.list_sessions(SessionFilter::Active, None, 1);
+        let opens_one = !sessions.await.unwrap().sessions.is_empty();
         let provider = FakeProvider::default();
         let opener = Arc::new(RecordingOpener::default());
         let mut services = Services::new(secrets, Arc::new(provider.clone()), opener.clone());
@@ -175,7 +208,7 @@ impl Fixture {
         fixture
             .until(|f| f.app.sidebar().archived_count().is_some())
             .await;
-        if fixture.app.sidebar().selected().is_some() {
+        if opens_one {
             fixture.loaded().await;
         }
         fixture
@@ -207,7 +240,7 @@ impl Fixture {
                         continue;
                     }
                 }
-                app::Effect::Sidebar(_) => {}
+                app::Effect::Sidebar(_) | app::Effect::Models(_) => {}
                 _ => continue,
             }
             if let Some(actions) = into_stream(self.app.perform(vec![effect])) {
@@ -293,14 +326,14 @@ impl Fixture {
     }
 
     async fn requested(&mut self) {
-        let count = self.provider.0.lock().unwrap().len();
-        self.until(|f| f.provider.0.lock().unwrap().len() > count)
+        let count = self.provider.sent.lock().unwrap().len();
+        self.until(|f| f.provider.sent.lock().unwrap().len() > count)
             .await;
     }
 
     /// From the provider, to its last request.
     fn answer(&self, answer: Answer) {
-        let sent = self.provider.0.lock().unwrap();
+        let sent = self.provider.sent.lock().unwrap();
         sent.last().unwrap().answer.unbounded_send(answer).unwrap();
     }
 
@@ -315,11 +348,11 @@ impl Fixture {
     }
 
     fn request(&self, index: usize) -> ChatRequest {
-        self.provider.0.lock().unwrap()[index].request.clone()
+        self.provider.sent.lock().unwrap()[index].request.clone()
     }
 
     fn is_connected(&self) -> bool {
-        let sent = self.provider.0.lock().unwrap();
+        let sent = self.provider.sent.lock().unwrap();
         !sent.last().unwrap().answer.is_closed()
     }
 
@@ -479,7 +512,7 @@ async fn stop_before_the_request_is_sent() {
     f.act(Action::Stop);
     f.until(|f| !f.open().messages.is_empty()).await;
     assert_eq!(*f.status(), MessageStatus::Stopped);
-    assert!(f.provider.0.lock().unwrap().is_empty());
+    assert!(f.provider.sent.lock().unwrap().is_empty());
     assert!(!f.app.chat().is_replying(f.open().id));
     f.assert_stored().await;
 }
@@ -512,7 +545,7 @@ async fn failed_reply_can_be_retried() {
     f.answer_done();
     f.until(|f| *f.status() == MessageStatus::Complete).await;
     f.assert_stored().await;
-    assert_eq!(f.provider.0.lock().unwrap().len(), 2);
+    assert_eq!(f.provider.sent.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -630,8 +663,13 @@ async fn save_is_due_after_three_seconds() {
     let store = Store::open(dir.path()).unwrap();
     let (session, reply) = (SessionId::generate(), MessageId::generate());
     let effect = Effect::SaveLater(session, reply);
+    let models = Models::new(
+        Arc::new(parley_core::clock::SystemClock),
+        jiff::tz::TimeZone::system,
+    );
     let start = tokio::time::Instant::now();
-    let mut actions = into_stream(perform(effect, &store, &Services::in_memory())).unwrap();
+    let mut actions =
+        into_stream(perform(effect, &store, &Services::in_memory(), &models)).unwrap();
     let Some(RuntimeAction::Output(message)) = actions.next().await else {
         panic!("no message");
     };
@@ -707,7 +745,7 @@ async fn deleted_endpoint_is_replaced_by_the_default() {
     .await;
     assert_eq!(f.texts(), ["one", "two"]);
     f.ask("three").await;
-    assert_eq!(f.provider.0.lock().unwrap()[0].endpoint, "a".into());
+    assert_eq!(f.provider.sent.lock().unwrap()[0].endpoint, "a".into());
     assert_eq!(f.request(0).model, "a-1");
     assert_eq!(f.request(0).system.as_deref(), Some("Be brief."));
     let session = f.store.session(f.open().id).await.unwrap();
@@ -755,7 +793,7 @@ async fn sending_needs_an_endpoint_with_a_model() {
     let mut settings = with_endpoints(&["a"]);
     settings.endpoints[0].default_model = None;
     let readiness = f.open().readiness(&settings);
-    assert_eq!(readiness, Readiness::NoModel("A"));
+    assert_eq!(readiness, Readiness::NoModel);
 }
 
 #[tokio::test]

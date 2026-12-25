@@ -1,24 +1,31 @@
-//! The chat pane: the open session's messages above the composer.
+//! The chat pane: the open session's header, messages and composer.
 
 mod attachments;
 mod composer;
+mod header;
 mod markdown;
 mod messages;
 mod thumbnail;
 
-use iced::widget::{button, center, column, container, scrollable, sensor, stack, text};
+use iced::widget::{button, center, column, container, rule, scrollable, sensor, stack, text};
 use iced::{Element, Length, Theme};
 use parley_core::settings::Settings;
 
 use super::style::{STYLE, muted, small};
 use crate::app::Message;
 use crate::chat::{Action, Chat, Event, MESSAGES_ID, OpenChat, Position};
+use crate::models::Models;
 
 /// Longer lines are hard to read.
 const MAX_WIDTH: f32 = 820.0;
 
 /// `theme` colours the Markdown.
-pub fn view<'a>(chat: &'a Chat, settings: &'a Settings, theme: &Theme) -> Element<'a, Message> {
+pub fn view<'a>(
+    chat: &'a Chat,
+    settings: &'a Settings,
+    models: &'a Models,
+    theme: &Theme,
+) -> Element<'a, Message> {
     let Some(open) = chat.open_chat() else {
         return center(text("No chat selected").size(STYLE.text_size)).into();
     };
@@ -29,7 +36,12 @@ pub fn view<'a>(chat: &'a Chat, settings: &'a Settings, theme: &Theme) -> Elemen
     let bottom = column![notice, error, composer::view(chat, open, settings)]
         .spacing(STYLE.spacing)
         .max_width(MAX_WIDTH);
+    let header = container(header::view(chat, open, settings, models)).max_width(MAX_WIDTH);
     let chat_view = column![
+        container(header)
+            .center_x(Length::Fill)
+            .padding(iced::Padding::new(STYLE.spacing).horizontal(STYLE.padding)),
+        rule::horizontal(1),
         message_list(chat, open, settings, theme),
         container(bottom)
             .center_x(Length::Fill)

@@ -29,8 +29,8 @@ pub fn view<'a>(chat: &Chat, open: &'a OpenChat, settings: &'a Settings) -> Elem
     let readiness = open.readiness(settings);
     let is_replying = chat.is_replying(open.id);
     let problem = match readiness {
-        Readiness::NoEndpoint => Some("No provider set up".to_owned()),
-        Readiness::NoModel(endpoint) => Some(format!("{endpoint} has no default model")),
+        Readiness::NoEndpoint => Some("No provider set up"),
+        Readiness::NoModel => Some("Choose a model above"),
         Readiness::Loading | Readiness::Ready => None,
     };
     let enabled = problem.is_none();
@@ -62,7 +62,9 @@ pub fn view<'a>(chat: &Chat, open: &'a OpenChat, settings: &'a Settings) -> Elem
     let prompt = problem.map(|problem| {
         row![
             text(problem).size(STYLE.text_size),
-            button(text("Open Settings").size(STYLE.text_size)).on_press(Message::OpenSettings),
+            (readiness == Readiness::NoEndpoint).then(|| {
+                button(text("Open Settings").size(STYLE.text_size)).on_press(Message::OpenSettings)
+            }),
         ]
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)

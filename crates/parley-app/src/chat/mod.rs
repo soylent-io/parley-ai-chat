@@ -23,14 +23,14 @@ use iced::widget::{operation, text_editor};
 use iced::{Task, window};
 use jiff::ZonedDateTime;
 use parley_core::attachment::{self, PendingAttachment};
-use parley_core::chat::{self, Batch};
+use parley_core::chat::{self, Batch, Target};
 use parley_core::clock::{Clock, UnixMillis};
 use parley_core::domain::{
     Attachment, AttachmentId, Message as ChatMessage, MessageId, MessageStatus, Role, Session,
     SessionId, SessionSettings,
 };
 use parley_core::endpoint::Endpoint;
-use parley_core::llm::{ChatEvent, EndpointContext};
+use parley_core::llm::{ChatEvent, EndpointContext, ModelInfo, Params};
 use parley_core::settings::Settings;
 use parley_core::store::{
     BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
@@ -39,6 +39,7 @@ use parley_platform::opener;
 
 use crate::app::Message;
 use crate::background::WorkId;
+use crate::models::{Models, Pick};
 use crate::services::Services;
 
 pub use attachments::{Check, Chip, ImageSize, Pasted, Preview, SentFile, Source, Thumbnail};
@@ -87,6 +88,10 @@ pub enum Action {
     /// Show the image larger.
     OpenPreview(AttachmentId),
     ClosePreview,
+
+    // In the header
+    Pick(Pick),
+    ToggleParams,
 }
 
 /// What is stored of a session.
@@ -135,6 +140,7 @@ pub enum Effect {
     EndStream(WorkId),
     SaveLater(SessionId, MessageId),
     Save(Box<ChatMessage>),
+    SaveSettings(SessionId, Box<SessionSettings>),
     /// Sends [`Message::SessionChanged`].
     Changed(SessionId),
     Copy(String),
@@ -188,16 +194,24 @@ impl Step {
     pub fn session(&self) -> SessionId {
         self.session
     }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
 }
 
 /// Whether the composer can send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Readiness<'a> {
+pub enum Readiness {
     /// The messages are not loaded.
     Loading,
     NoEndpoint,
-    /// This endpoint has no default model.
-    NoModel(&'a str),
+    /// None is chosen, and the endpoint has no default.
+    NoModel,
     Ready,
 }
 
@@ -285,16 +299,22 @@ impl OpenChat {
         self.messages.iter_mut().rev().find(|m| m.message.id == id)
     }
 
-    pub fn readiness<'a>(&'a self, settings: &'a Settings) -> Readiness<'a> {
-        let Some(session) = &self.settings else {
+    /// What messages are sent to; `None` without an endpoint or until loaded.
+    pub fn target<'a>(&'a self, settings: &'a Settings) -> Option<Target<'a>> {
+        chat::resolve_target(settings, self.settings.as_ref()?)
+    }
+
+    pub fn params(&self) -> Params {
+        self.settings.as_ref().map_or_default(|s| s.params)
+    }
+
+    pub fn readiness(&self, settings: &Settings) -> Readiness {
+        if self.settings.is_none() {
             return Readiness::Loading;
-        };
-        match chat::resolve_target(settings, session) {
+        }
+        match self.target(settings) {
             None => Readiness::NoEndpoint,
-            Some(chat::Target {
-                endpoint,
-                model: None,
-            }) => Readiness::NoModel(&endpoint.name),
+            Some(Target { model: None, .. }) => Readiness::NoModel,
             Some(_) => Readiness::Ready,
         }
     }
@@ -376,6 +396,31 @@ impl OpenChat {
         Some(Effect::LoadImage(self.id, attachment, ImageSize::Preview))
     }
 
+    /// The settings after a choice in the header, if it changes them. They apply
+    /// from the next message: a running reply has its own.
+    fn changed_settings(&self, pick: Pick, settings: &Settings) -> Option<SessionSettings> {
+        let session = self.settings.as_ref()?;
+        let target = self.target(settings);
+        let new = match pick {
+            Pick::Endpoint(id) => {
+                // Choosing the same one again must not reset the model.
+                let is_other = target.is_none_or(|target| target.endpoint.id != id);
+                let endpoint = settings.endpoint(&id).filter(|_| is_other)?;
+                let model = endpoint.default_model.as_deref();
+                Target { endpoint, model }.applied_to(session.clone())
+            }
+            Pick::Model(id) => {
+                let model = Some(id.as_str());
+                Target { model, ..target? }.applied_to(session.clone())
+            }
+            Pick::Params(params) => SessionSettings {
+                params,
+                ..session.clone()
+            },
+        };
+        (new != *session).then_some(new)
+    }
+
     /// Adds the message unless it was loaded with the others.
     fn add(&mut self, message: ChatMessage) {
         if self.view_mut(message.id).is_none() {
@@ -429,6 +474,8 @@ pub struct Chat {
     loads: u64,
     /// The latest one's number.
     last_chip: u64,
+    /// The header shows the parameters, whatever chat is open.
+    pub params_open: bool,
 }
 
 impl Chat {
@@ -442,6 +489,7 @@ impl Chat {
             is_drop_target: false,
             loads: 0,
             last_chip: 0,
+            params_open: false,
         }
     }
 
@@ -652,6 +700,22 @@ impl Chat {
             Action::OpenLink(url) if opener::is_allowed(&url) => vec![Effect::OpenLink(id, url)],
             Action::OpenLink(_) => vec![],
             Action::JumpToLatest => open.follow(),
+            Action::ToggleParams => {
+                self.params_open = !self.params_open;
+                vec![]
+            }
+            Action::Pick(pick) => {
+                let is_picked = !matches!(pick, Pick::Params(_));
+                let mut effects = Vec::new();
+                if let Some(new) = open.changed_settings(pick, settings) {
+                    open.settings = Some(new.clone());
+                    effects.push(Effect::SaveSettings(id, Box::new(new)));
+                }
+                if is_picked {
+                    effects.push(self.focus());
+                }
+                effects
+            }
             Action::PickFiles => vec![Effect::PickFiles(id)],
             Action::Paste => {
                 open.pastes += 1;
@@ -1157,7 +1221,12 @@ fn typed(text: &str) -> text_editor::Content {
 
 /// Turns an effect into a task. Store calls are made here, in order. Streams are
 /// for [`stream_reply`].
-pub fn perform(effect: Effect, store: &Store, services: &Services) -> Task<Message> {
+pub fn perform(
+    effect: Effect,
+    store: &Store,
+    services: &Services,
+    models: &Models,
+) -> Task<Message> {
     match effect {
         Effect::Load(load, id) => {
             let (session, messages) = (store.session(id), store.list_messages(id));
@@ -1172,10 +1241,19 @@ pub fn perform(effect: Effect, store: &Store, services: &Services) -> Task<Messa
                 Message::ChatEvent(begun(session, result))
             })
         }
-        Effect::Start(session, turn, Some(check)) => {
+        Effect::Start(session, mut turn, Some(check)) => {
+            let listed = models.known(&check.endpoint.id, &check.model);
+            // At once: the user may choose others during the check.
+            let saved = turn.settings.take();
+            let saved = saved.map(|new| store.update_session_settings(session, new));
             let (store, services) = (store.clone(), services.clone());
             let start = async move {
-                match check.refusal(&services).await {
+                if let Some(saved) = saved
+                    && let Err(error) = saved.await
+                {
+                    return begun(session, Err(error));
+                }
+                match check.refusal(listed, &services).await {
                     Some(refusal) => Event::NotStarted(session, refusal),
                     None => begun(session, store.begin_turn(session, *turn).await),
                 }
@@ -1188,6 +1266,10 @@ pub fn perform(effect: Effect, store: &Store, services: &Services) -> Task<Messa
             })
         }
         Effect::Save(message) => save(*message, store),
+        Effect::SaveSettings(session, new) => {
+            Task::future(store.update_session_settings(session, *new))
+                .then(move |result| saved(result, session, "the chat's settings"))
+        }
         Effect::Changed(session) => Task::done(Message::SessionChanged(session)),
         Effect::Copy(text) => iced::clipboard::write(text),
         Effect::OpenLink(session, url) => {
@@ -1273,19 +1355,30 @@ fn save(message: ChatMessage, store: &Store) -> Task<Message> {
     Task::future(store.update_message(id, update)).then(move |result| match result {
         // Its last activity changed.
         Ok(()) if ended => Task::done(Message::SessionChanged(session)),
-        // The session was deleted.
-        Ok(()) | Err(StoreError::NotFound) => Task::none(),
-        Err(error) => {
-            tracing::warn!(%error, "could not save a reply");
-            let error = format!("Could not save the reply: {error}");
-            Task::done(Message::ChatEvent(Event::Failed(session, error)))
-        }
+        result => saved(result, session, "the reply"),
     })
 }
 
-/// Sends the request and reports the reply. Dropping the stream cancels the
-/// request.
-pub fn stream_reply(step: Step, services: Services, store: Store) -> BoxStream<'static, Message> {
+fn saved(result: Result<(), StoreError>, session: SessionId, what: &str) -> Task<Message> {
+    match result {
+        // The session was deleted.
+        Ok(()) | Err(StoreError::NotFound) => Task::none(),
+        Err(error) => {
+            tracing::warn!(%error, "could not save {what}");
+            let error = format!("Could not save {what}: {error}");
+            Task::done(Message::ChatEvent(Event::Failed(session, error)))
+        }
+    }
+}
+
+/// Sends the request and reports the reply. `listed`: see [`Models::known`].
+/// Dropping the stream cancels the request.
+pub fn stream_reply(
+    step: Step,
+    listed: Option<Vec<ModelInfo>>,
+    services: Services,
+    store: Store,
+) -> BoxStream<'static, Message> {
     let Step {
         session,
         reply,
@@ -1295,11 +1388,13 @@ pub fn stream_reply(step: Step, services: Services, store: Store) -> BoxStream<'
         history,
     } = step;
     let events = async move {
-        let protocol = services.protocol(&endpoint).await;
+        let protocol = services.protocol(&endpoint, listed).await;
         let protocol = protocol.map_err(|error| error.to_string())?;
         let loaded = attachment::load(&store, &*protocol, &model, &history).await;
         let loaded = loaded.map_err(|error| format!("Could not load the attachments: {error}"))?;
-        let request = chat::build_request(&model, &settings, &history, &loaded.parts);
+        let capabilities = protocol.capabilities(&model);
+        let request =
+            chat::build_request(&model, &settings, &capabilities, &history, &loaded.parts);
         // The files are large, and the request has what it needs.
         drop(loaded.parts);
         Ok((loaded.notice, protocol.stream(request)))

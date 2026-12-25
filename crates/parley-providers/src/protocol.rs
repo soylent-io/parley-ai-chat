@@ -1,6 +1,5 @@
 //! [`ChatProtocol`] for all presets.
 
-use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -18,8 +17,8 @@ use crate::errors::{Failure, classify, is_empty_chunk};
 use crate::events::{EventMapper, NoteFrame, Step};
 use crate::http::Api;
 use crate::options::{chat_options, service_target, to_genai_request};
-use crate::preset::{self, PresetInfo, known_capabilities, unlisted_capabilities};
-use crate::{Shared, models};
+use crate::preset::{self, PresetInfo, unlisted_capabilities};
+use crate::{Shared, find_model, models};
 
 /// For the first words of a test chat; without it a local server may take long.
 const VERIFY_TIMEOUT: Duration = Duration::from_mins(1);
@@ -29,8 +28,8 @@ const MAX_RETRIES: u32 = 2;
 
 pub(crate) struct GenaiProtocol {
     connection: Arc<Connection>,
-    /// From the last model list.
-    listed: RwLock<HashMap<String, Capabilities>>,
+    /// The last model list, if there is one.
+    listed: RwLock<Option<Vec<ModelInfo>>>,
 }
 
 /// Outlives the protocol in running replies.
@@ -43,7 +42,12 @@ struct Connection {
 }
 
 impl GenaiProtocol {
-    pub(crate) fn new(mut endpoint: Endpoint, key: Option<ApiKey>, shared: &Shared) -> Self {
+    pub(crate) fn new(
+        mut endpoint: Endpoint,
+        key: Option<ApiKey>,
+        listed: Option<Vec<ModelInfo>>,
+        shared: &Shared,
+    ) -> Self {
         endpoint.base_url = normalized(&endpoint.base_url);
         Self {
             connection: Arc::new(Connection {
@@ -52,18 +56,15 @@ impl GenaiProtocol {
                 key,
                 shared: shared.clone(),
             }),
-            listed: RwLock::default(),
+            listed: listed.into(),
         }
     }
 
-    /// From the last model list.
-    fn listed(&self, model: &str) -> Option<Capabilities> {
+    /// `None` if the provider was not asked for its models.
+    fn is_listed(&self, model: &str) -> Option<bool> {
         let listed = self.listed.read().unwrap_or_else(PoisonError::into_inner);
-        // Ollama's default tag may be left out.
-        let found = listed
-            .get(model)
-            .or_else(|| listed.get(&format!("{model}:latest")));
-        found.cloned()
+        let found = find_model(listed.as_deref()?, model);
+        Some(found.is_some_and(|found| found.capabilities.is_some()))
     }
 
     fn call(&self, request: ChatRequest) -> Result<Call, ProviderError> {
@@ -118,26 +119,24 @@ impl Connection {
 #[async_trait::async_trait]
 impl ChatProtocol for GenaiProtocol {
     fn capabilities(&self, model: &str) -> Capabilities {
-        self.listed(model)
-            .unwrap_or_else(|| known_capabilities(self.connection.preset.id, model))
+        let listed = self.listed.read().unwrap_or_else(PoisonError::into_inner);
+        let listed = listed.as_deref().unwrap_or_default();
+        models::capabilities(self.connection.preset.id, listed, model)
     }
 
     async fn attachment_support(&self, model: &str) -> Capabilities {
-        let assumed = unlisted_capabilities(self.connection.preset.id, model);
-        let Some(assumed) = assumed.filter(|_| self.listed(model).is_none()) else {
+        let Some(assumed) = unlisted_capabilities(self.connection.preset.id, model) else {
             return self.capabilities(model);
         };
-        // A failure is logged.
-        let list = tokio::time::timeout(LIST_TIMEOUT, self.models()).await;
-        if let Some(listed) = self.listed(model) {
-            return listed;
+        if self.is_listed(model).is_none() {
+            // A failure is logged.
+            let _ = tokio::time::timeout(LIST_TIMEOUT, self.models()).await;
         }
-        if let Ok(Ok(_)) = list {
-            // Not asked again.
-            let mut listed = self.listed.write().unwrap_or_else(PoisonError::into_inner);
-            listed.insert(model.to_owned(), assumed.clone());
+        if self.is_listed(model) == Some(true) {
+            self.capabilities(model)
+        } else {
+            assumed
         }
-        assumed
     }
 
     async fn verify(&self) -> Result<(), ProviderError> {
@@ -172,11 +171,10 @@ impl ChatProtocol for GenaiProtocol {
         connection.check_key()?;
         let models = models::list(&connection.api()).await;
         let models = models.map_err(|f| connection.finish(f))?;
-        let listed = models
-            .iter()
-            .filter_map(|m| Some((m.id.clone(), m.capabilities.clone()?)))
-            .collect();
-        *self.listed.write().unwrap_or_else(PoisonError::into_inner) = listed;
+        self.listed
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(models.clone());
         Ok(models)
     }
 

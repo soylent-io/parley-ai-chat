@@ -26,10 +26,10 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use parley_core::endpoint::Endpoint;
-use parley_core::llm::{ApiKey, ChatProtocol};
+use parley_core::llm::{ApiKey, ChatProtocol, ModelInfo};
 use url::{Host, Url};
 
-pub use models::default_model;
+pub use models::{capabilities, default_model, find_model};
 
 /// Turn this log target off: genai logs response bodies.
 pub const UNSAFE_LOG_TARGET: &str = "genai";
@@ -132,14 +132,21 @@ fn is_local_v4(address: Ipv4Addr) -> bool {
         || address.is_link_local()
 }
 
-/// The protocol implementation for an endpoint. It remembers the capabilities of
-/// the models it listed, so keep it while the endpoint does not change.
+/// The protocol implementation for an endpoint. It takes the capabilities of its
+/// models from `listed`, the last known list, and from lists it loads itself. A
+/// model missing in `listed` is not looked for again; `None` if no list is known.
 pub fn protocol_for(
     endpoint: &Endpoint,
     key: Option<ApiKey>,
+    listed: Option<Vec<ModelInfo>>,
     shared: &Shared,
 ) -> Arc<dyn ChatProtocol> {
-    Arc::new(protocol::GenaiProtocol::new(endpoint.clone(), key, shared))
+    Arc::new(protocol::GenaiProtocol::new(
+        endpoint.clone(),
+        key,
+        listed,
+        shared,
+    ))
 }
 
 #[cfg(test)]

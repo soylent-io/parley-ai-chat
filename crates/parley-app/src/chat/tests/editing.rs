@@ -7,6 +7,7 @@ use parley_core::store::{AttachmentInfo, AttachmentSource};
 
 use super::pane::with_messages;
 use super::*;
+use crate::models::Pick;
 use crate::ui::confirm::DialogKey;
 
 /// With this many questions "q0", "q1"… and their answers "a0", "a1"…
@@ -39,7 +40,7 @@ impl Fixture {
 
     /// What the last request asked, as "role: text".
     fn asked(&self) -> Vec<String> {
-        let count = self.provider.0.lock().unwrap().len();
+        let count = self.provider.sent.lock().unwrap().len();
         let messages = self.request(count - 1).messages;
         messages
             .iter()
@@ -56,7 +57,7 @@ impl Fixture {
         self.app.chat().is_replying(self.open().id)
     }
 
-    async fn finish_reply(&mut self, text: &str) {
+    pub async fn finish_reply(&mut self, text: &str) {
         self.answer_text(text);
         self.answer_done();
         self.until(|f| *f.status() == MessageStatus::Complete).await;
@@ -296,15 +297,7 @@ async fn regenerate_replaces_the_reply() {
 #[tokio::test]
 async fn regenerate_uses_the_current_model() {
     let mut f = with_exchanges(1).await;
-    let settings = SessionSettings {
-        endpoint_id: Some("a".into()),
-        model: Some("a-2".into()),
-        ..SessionSettings::default()
-    };
-    let id = f.open().id;
-    f.store.update_session_settings(id, settings).await.unwrap();
-    f.send(Message::SessionOpened(Some(id)));
-    f.loaded().await;
+    f.act(Action::Pick(Pick::Model("a-2".into())));
     f.act(Action::Retry);
     f.requested().await;
     assert_eq!(f.request(0).model, "a-2");
@@ -397,4 +390,15 @@ async fn wheel_over_the_editor() {
         let is_chat = |m: &Message| matches!(m, Message::ChatEvent(Event::Scrolled(_)));
         assert_eq!(messages.iter().any(is_chat), !scrolls_text);
     }
+}
+
+#[tokio::test]
+async fn picking_a_model_keeps_the_focus_in_the_editor() {
+    let mut f = with_exchanges(1).await;
+    f.act(Action::EditMessage(f.id_at(0)));
+    f.take_effects();
+    f.act(Action::Pick(Pick::Model("a-2".into())));
+    let effects = f.take_effects();
+    assert!(effects.contains(&Effect::FocusEditor), "{effects:?}");
+    assert!(!effects.contains(&Effect::FocusComposer), "{effects:?}");
 }

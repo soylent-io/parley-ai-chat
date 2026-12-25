@@ -1,7 +1,7 @@
 //! Settings → Providers: the endpoint list, the preset choice and the form.
 
 use iced::widget::{
-    Column, Row, button, checkbox, column, combo_box, container, row, rule, text, text_input,
+    Column, Row, button, column, combo_box, container, row, rule, text, text_input,
 };
 use iced::{Alignment, Element, Length, Theme};
 use parley_core::Redacted;
@@ -14,6 +14,7 @@ use crate::app;
 use crate::providers::form::{Busy, Form, FormError};
 use crate::providers::{FormMessage, Message, Providers, Status};
 use crate::ui::map_events::without_shortcuts;
+use crate::ui::models::free_only_checkbox;
 use crate::ui::style::{body, small};
 
 /// Wide enough for a base URL.
@@ -302,8 +303,7 @@ fn model_view(form: &Form, idle: bool) -> Element<'_, Message> {
         without_shortcuts(picker.size(STYLE.text_size).menu_height(240.0))
     });
     let free_only = form.has_free_models().then(|| {
-        checkbox(form.free_only)
-            .label("Free models only")
+        free_only_checkbox(form.free_only)
             .text_size(STYLE.text_size)
             .on_toggle(|on| Message::Form(FormMessage::FreeOnly(on)))
     });

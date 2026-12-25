@@ -1,13 +1,12 @@
 //! What the app needs from the outside world: keys, providers, links, files and
 //! the clipboard.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use parley_core::endpoint::{Endpoint, EndpointId};
-use parley_core::llm::{ApiKey, ChatProtocol};
+use parley_core::endpoint::Endpoint;
+use parley_core::llm::{ApiKey, ChatProtocol, ModelInfo};
 use parley_platform::clipboard::{Clip, Clipboard, SystemClipboard};
 use parley_platform::dialogs::{FileDialog, SystemFileDialog};
 use parley_platform::opener::{Opener, SystemOpener};
@@ -24,22 +23,19 @@ pub struct Services {
     pub opener: Arc<dyn Opener>,
     pub dialogs: Arc<dyn FileDialog>,
     pub clipboard: Arc<dyn Clipboard>,
-    protocols: Arc<Mutex<HashMap<EndpointId, Connected>>>,
     /// Read-locked by each running change of a key.
     changes: Arc<RwLock<()>>,
 }
 
-/// A protocol remembers what the models of its endpoint accept, so it is kept while
-/// endpoint and key stay the same.
-struct Connected {
-    endpoint: Endpoint,
-    key: Option<ApiKey>,
-    protocol: Arc<dyn ChatProtocol>,
-}
-
 /// Network access; faked in tests.
 pub trait Backend: Send + Sync {
-    fn protocol(&self, endpoint: &Endpoint, key: Option<ApiKey>) -> Arc<dyn ChatProtocol>;
+    /// `listed`: see [`protocol_for`].
+    fn protocol(
+        &self,
+        endpoint: &Endpoint,
+        key: Option<ApiKey>,
+        listed: Option<Vec<ModelInfo>>,
+    ) -> Arc<dyn ChatProtocol>;
     /// Signs in with `OpenRouter` in the browser. Ends after
     /// [`SignInEvent::Finished`]; dropping the stream cancels.
     fn sign_in(&self) -> BoxStream<'static, SignInEvent>;
@@ -66,7 +62,6 @@ impl Services {
             opener,
             dialogs: Arc::new(SystemFileDialog),
             clipboard: Arc::new(SystemClipboard),
-            protocols: Arc::default(),
             changes: Arc::default(),
         }
     }
@@ -90,10 +85,11 @@ impl Services {
     }
 
     /// The protocol for `endpoint` with its stored key. Without the key,
-    /// requests fail with an authentication error.
+    /// requests fail with an authentication error. See [`Backend::protocol`].
     pub async fn protocol(
         &self,
         endpoint: &Endpoint,
+        listed: Option<Vec<ModelInfo>>,
     ) -> Result<Arc<dyn ChatProtocol>, SecretError> {
         let key = if endpoint.needs_key {
             let id = endpoint.id.clone();
@@ -101,24 +97,7 @@ impl Services {
         } else {
             None
         };
-        let mut protocols = self
-            .protocols
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(connected) = protocols.get(&endpoint.id)
-            && connected.endpoint == *endpoint
-            && connected.key == key
-        {
-            return Ok(connected.protocol.clone());
-        }
-        let protocol = self.backend.protocol(endpoint, key.clone());
-        let connected = Connected {
-            endpoint: endpoint.clone(),
-            key,
-            protocol: protocol.clone(),
-        };
-        protocols.insert(endpoint.id.clone(), connected);
-        Ok(protocol)
+        Ok(self.backend.protocol(endpoint, key, listed))
     }
 
     /// The files or the image to paste, if there are any.
@@ -172,8 +151,13 @@ struct Online {
 }
 
 impl Backend for Online {
-    fn protocol(&self, endpoint: &Endpoint, key: Option<ApiKey>) -> Arc<dyn ChatProtocol> {
-        protocol_for(endpoint, key, &self.shared)
+    fn protocol(
+        &self,
+        endpoint: &Endpoint,
+        key: Option<ApiKey>,
+        listed: Option<Vec<ModelInfo>>,
+    ) -> Arc<dyn ChatProtocol> {
+        protocol_for(endpoint, key, listed, &self.shared)
     }
 
     fn sign_in(&self) -> BoxStream<'static, SignInEvent> {

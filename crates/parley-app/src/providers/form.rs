@@ -1,14 +1,14 @@
 //! The form for adding or editing one endpoint.
 
-use std::fmt;
-
 use iced::widget::combo_box;
 use parley_core::Redacted;
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::{ApiKey, ModelInfo};
-use parley_providers::default_model;
 use parley_providers::preset::{self, KeyRequirement, PresetInfo};
+use parley_providers::{default_model, find_model};
 use url::Url;
+
+use crate::models::{ModelChoice, has_free, offered};
 
 /// The form shows what it is doing and accepts only Cancel meanwhile.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,44 +46,13 @@ impl FormError {
     }
 }
 
-/// An entry of the model picker.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelChoice {
-    pub id: String,
-    label: String,
-}
-
-impl From<&ModelInfo> for ModelChoice {
-    fn from(model: &ModelInfo) -> Self {
-        let ModelInfo {
-            id, display_name, ..
-        } = model;
-        let mut label = if display_name == id {
-            id.clone()
-        } else {
-            format!("{display_name} ({id})")
-        };
-        if model.free {
-            label.push_str(" · Free");
-        }
-        Self {
-            id: id.clone(),
-            label,
-        }
-    }
-}
-
-impl fmt::Display for ModelChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)
-    }
-}
-
 #[expect(clippy::struct_excessive_bools, reason = "independent facts")]
 #[derive(Debug)]
 pub struct Form {
     /// The edited copy.
     pub endpoint: Endpoint,
+    /// A key was stored.
+    pub key_changed: bool,
     pub is_new: bool,
     /// Typed, not stored yet.
     pub key: Redacted<String>,
@@ -108,6 +77,7 @@ pub struct Form {
 impl Form {
     pub fn new(endpoint: Endpoint, is_new: bool, key_stored: bool) -> Self {
         Self {
+            key_changed: false,
             endpoint,
             is_new,
             free_only: true,
@@ -134,12 +104,17 @@ impl Form {
         (!key.is_empty()).then(|| Redacted::new(key.to_owned()))
     }
 
+    /// Those of the last check; empties the form's list.
+    pub fn take_models(&mut self) -> Vec<ModelInfo> {
+        std::mem::take(&mut self.models)
+    }
+
     pub fn has_models(&self) -> bool {
         !self.models.is_empty()
     }
 
     pub fn has_free_models(&self) -> bool {
-        self.models.iter().any(|m| m.free)
+        has_free(&self.models)
     }
 
     /// While the keychain changes, what happens to the key is not known.
@@ -183,10 +158,7 @@ impl Form {
     }
 
     fn lists(&self, id: &str) -> bool {
-        let id = id.trim();
-        // Ollama's default tag may be left out.
-        let is = |listed: &str| listed == id || listed.strip_suffix(":latest") == Some(id);
-        self.models.iter().any(|m| is(&m.id))
+        find_model(&self.models, id.trim()).is_some()
     }
 
     pub fn set_free_only(&mut self, free_only: bool) {
@@ -210,9 +182,8 @@ impl Form {
     }
 
     fn update_choices(&mut self) {
-        let free_only = self.free_only && self.has_free_models();
-        let shown = self.models.iter().filter(|m| m.free || !free_only);
-        self.choices = combo_box::State::new(shown.map(ModelChoice::from).collect());
+        let offered = offered(&self.models, self.free_only);
+        self.choices = combo_box::State::new(offered.map(ModelChoice::from).collect());
     }
 
     /// The endpoint as it will be saved, or what the user has to correct.

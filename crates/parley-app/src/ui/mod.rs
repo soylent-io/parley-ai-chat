@@ -8,6 +8,8 @@ pub mod confirm;
 pub mod fonts;
 pub mod format;
 mod map_events;
+mod models;
+mod params;
 pub mod settings;
 mod sidebar;
 pub mod style;
@@ -20,6 +22,7 @@ use parley_core::settings::Settings;
 
 use crate::app::Message;
 use crate::chat::Chat;
+use crate::models::Models;
 use crate::providers::Providers;
 use crate::sidebar::Sidebar;
 use confirm::Confirm;
@@ -40,6 +43,7 @@ pub struct MainView<'a> {
     pub settings_open: bool,
     pub settings: &'a Settings,
     pub providers: &'a Providers,
+    pub models: &'a Models,
     pub log_dir: &'a Path,
     pub save_error: Option<&'a str>,
     pub window_section: settings::WindowSection,
@@ -49,7 +53,7 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let pane = if view.settings_open {
         settings::view(view)
     } else {
-        chat::view(view.chat, view.settings, &view.theme)
+        chat::view(view.chat, view.settings, view.models, &view.theme)
     };
     let window = row![sidebar::view(view.sidebar), rule::vertical(1), pane]
         .width(Length::Fill)

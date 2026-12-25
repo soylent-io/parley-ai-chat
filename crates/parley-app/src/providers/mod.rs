@@ -81,6 +81,11 @@ pub enum Effect {
     /// failure is only logged.
     DeleteKey(EndpointId, Option<String>),
     SignIn(u64),
+    /// The endpoint was saved and has these models. Performed by the app.
+    ModelsListed(EndpointId, Vec<ModelInfo>),
+    /// The endpoint was saved with another URL or key, whose models are not
+    /// known. Performed by the app.
+    ConnectionChanged(EndpointId),
     OpenUrl(String),
     Copy(String),
 }
@@ -217,6 +222,18 @@ impl Providers {
             }
         }
         vec![]
+    }
+
+    /// Its default model was chosen elsewhere. An open form would save the old
+    /// one again.
+    pub fn default_model_changed(&mut self, endpoint: &Endpoint) {
+        let form = self.form.as_mut();
+        if let Some(form) = form.filter(|form| form.endpoint.id == endpoint.id) {
+            form.set_model(endpoint.default_model.as_deref().unwrap_or_default());
+            if let Some(before) = &mut form.before_key {
+                before.default_model.clone_from(&endpoint.default_model);
+            }
+        }
     }
 
     fn remove(&mut self, settings: &mut Settings) -> Vec<Effect> {
@@ -402,9 +419,17 @@ impl Providers {
             Some(status) => self.statuses.insert(endpoint.id.clone(), status),
             None => self.statuses.remove(&endpoint.id),
         };
+        let id = endpoint.id.clone();
+        let effect = if form.verified {
+            Some(Effect::ModelsListed(id, form.take_models()))
+        } else {
+            let old = settings.endpoint(&id);
+            let is_other = old.is_none_or(|old| old.base_url != endpoint.base_url);
+            (is_other || form.key_changed).then_some(Effect::ConnectionChanged(id))
+        };
         self.form = None;
         settings.save_endpoint(endpoint);
-        vec![]
+        effect.into_iter().collect()
     }
 
     fn form_result(&mut self, result: FormResult, settings: &mut Settings) -> Vec<Effect> {
@@ -424,13 +449,18 @@ impl Providers {
             FormResult::KeyStored(Ok(())) => {
                 form.key = Redacted::default();
                 form.key_stored = true;
+                form.key_changed = true;
+                let id = form.endpoint.id.clone();
                 self.statuses
                     .insert(form.endpoint.id.clone(), Status::KeyStored);
                 if busy == Some(Busy::StoringKey { then_save: true }) {
                     // Everything else was checked before the key was stored.
                     return self.save(true, settings);
                 }
-                return self.check(false);
+                // The form may be cancelled.
+                let mut effects = vec![Effect::ConnectionChanged(id)];
+                effects.extend(self.check(false));
+                return effects;
             }
             FormResult::KeyRemoved(Ok(())) => {
                 form.key_stored = false;
@@ -443,6 +473,7 @@ impl Providers {
                     } else {
                         self.statuses.insert(saved.id.clone(), Status::KeyMissing);
                     }
+                    return vec![Effect::ConnectionChanged(saved.id.clone())];
                 }
             }
             FormResult::KeyStored(Err(error)) => {
@@ -516,7 +547,7 @@ async fn run_once(effect: Effect, services: Services) -> Option<Message> {
             Message::StatusRead(id, check, status)
         }
         Effect::Verify(check, endpoint) => {
-            let status = match services.protocol(&endpoint).await {
+            let status = match services.protocol(&endpoint, None).await {
                 Ok(protocol) => match protocol.verify().await {
                     Ok(()) => Status::Verified,
                     Err(error) if error.is_missing_key() => Status::KeyMissing,
@@ -554,7 +585,10 @@ async fn run_once(effect: Effect, services: Services) -> Option<Message> {
             Message::Failed(format!("Cannot open {url} in the browser."))
         }
         // Not asynchronous work of a service.
-        Effect::SignIn(_) | Effect::Copy(_) => return None,
+        Effect::SignIn(_)
+        | Effect::Copy(_)
+        | Effect::ModelsListed(..)
+        | Effect::ConnectionChanged(_) => return None,
     })
 }
 
@@ -565,9 +599,9 @@ async fn check(
     key: Option<ApiKey>,
 ) -> Result<Vec<ModelInfo>, FormError> {
     let protocol = if key.is_some() {
-        services.backend.protocol(endpoint, key)
+        services.backend.protocol(endpoint, key, None)
     } else {
-        let stored = services.protocol(endpoint).await;
+        let stored = services.protocol(endpoint, None).await;
         stored.map_err(|e| FormError::new(e.to_string()))?
     };
     let (verified, models) = futures::join!(protocol.verify(), protocol.models());
@@ -575,12 +609,8 @@ async fn check(
 }
 
 fn form_error(error: &ProviderError, endpoint: &Endpoint) -> FormError {
-    let context = EndpointContext {
-        endpoint,
-        model: endpoint.default_model.as_deref().unwrap_or_default(),
-    };
     FormError {
-        text: error.user_message(&context),
+        text: error.user_message(&EndpointContext::of(endpoint)),
         detail: error.provider_message.clone(),
         can_save: !matches!(
             error.kind,

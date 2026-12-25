@@ -239,6 +239,13 @@ pub(crate) fn gemini_version(model: &str) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
+/// Gemini 3 and later work best at their default temperature, at Google and
+/// `OpenRouter` alike.
+pub fn prefers_default_temperature(model: &str) -> bool {
+    let model = model.strip_prefix("google/").unwrap_or(model);
+    gemini_version(model).is_some_and(|version| version >= (3, 0))
+}
+
 /// Efforts genai can express: a thinking level for Gemini 3+ and Gemma 4 (which
 /// cannot be turned off), a token budget for Gemini 2.5. None for ids without a
 /// version (`gemini-flash-latest`): which of the two applies is unknown.
@@ -330,6 +337,19 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(gemma, [Low, Medium, High]);
+    }
+
+    #[test]
+    fn gemini_3_prefers_its_temperature() {
+        for (model, expected) in [
+            ("gemini-3.8-flash", true),
+            ("google/gemini-3-pro", true),
+            ("gemini-2.5-flash", false),
+            ("gemini-flash-latest", false),
+            ("gemma-4-31b-it", false),
+        ] {
+            assert_eq!(prefers_default_temperature(model), expected, "{model}");
+        }
     }
 
     #[test]

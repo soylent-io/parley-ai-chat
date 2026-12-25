@@ -20,7 +20,7 @@ struct Reply {
 
 fn protocol(preset: PresetId, key: Option<String>) -> Arc<dyn ChatProtocol> {
     let endpoint = preset::info(preset).endpoint();
-    protocol_for(&endpoint, key.map(Redacted::new), &Shared::default())
+    protocol_for(&endpoint, key.map(Redacted::new), None, &Shared::default())
 }
 
 fn question(model: &str, reasoning: Option<ReasoningEffort>) -> ChatRequest {
@@ -147,7 +147,7 @@ async fn ollama() {
         base_url,
         ..preset::info(PresetId::Ollama).endpoint()
     };
-    let protocol = protocol_for(&endpoint, None, &Shared::default());
+    let protocol = protocol_for(&endpoint, None, None, &Shared::default());
     protocol.verify().await.unwrap();
     let models = protocol.models().await.unwrap();
     let Some(model) = default_model(PresetId::Ollama, &models) else {

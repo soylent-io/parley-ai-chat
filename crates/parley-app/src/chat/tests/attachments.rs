@@ -30,7 +30,7 @@ impl Fixture {
         self.until(|f| all_stored(&f.open().chips)).await;
     }
 
-    async fn attach(&mut self, name: &str, contents: impl AsRef<[u8]>) {
+    pub async fn attach(&mut self, name: &str, contents: impl AsRef<[u8]>) {
         let path = self.file(name, contents);
         self.drop_file(&path);
         self.read().await;
@@ -43,13 +43,13 @@ impl Fixture {
         self.read().await;
     }
 
-    fn chips(&self) -> Vec<&str> {
+    pub fn chips(&self) -> Vec<&str> {
         let chips = self.open().chips.iter();
         chips.map(|chip| chip.name.as_str()).collect()
     }
 
     fn accept(&self, images: bool, pdf: bool) {
-        *self.provider.1.lock().unwrap() = Capabilities {
+        *self.provider.unlisted.lock().unwrap() = Capabilities {
             images,
             pdf,
             ..Capabilities::default()
@@ -334,7 +334,7 @@ async fn unsupported_attachments_block_the_message() {
     assert!(f.finds(&error));
     assert_eq!(f.open().composer.text(), "Look");
     assert_eq!(f.chips(), ["a.png", "b.pdf"]);
-    assert!(f.texts().is_empty() && f.provider.0.lock().unwrap().is_empty());
+    assert!(f.texts().is_empty() && f.provider.sent.lock().unwrap().is_empty());
     f.assert_stored().await;
 
     // Without them it works.

@@ -46,7 +46,12 @@ impl ChatProtocol for FakeProtocol {
 }
 
 impl Backend for Fake {
-    fn protocol(&self, endpoint: &Endpoint, key: Option<ApiKey>) -> Arc<dyn ChatProtocol> {
+    fn protocol(
+        &self,
+        endpoint: &Endpoint,
+        key: Option<ApiKey>,
+        _listed: Option<Vec<ModelInfo>>,
+    ) -> Arc<dyn ChatProtocol> {
         let key = key.map(|k| k.expose().clone());
         let no_key = endpoint.needs_key && key.is_none();
         self.connected.lock().unwrap().push((endpoint.clone(), key));
@@ -90,6 +95,8 @@ struct Harness {
     fake: Arc<Fake>,
     secrets: Arc<MemorySecretStore>,
     runtime: tokio::runtime::Runtime,
+    /// `ModelsListed` and `ConnectionChanged`, which the app performs.
+    lists: Vec<Effect>,
 }
 
 impl Harness {
@@ -113,6 +120,7 @@ impl Harness {
                 .enable_all()
                 .build()
                 .unwrap(),
+            lists: vec![],
         }
     }
 
@@ -127,6 +135,13 @@ impl Harness {
 
     fn run(&mut self, effects: Vec<Effect>) {
         for effect in effects {
+            if matches!(
+                effect,
+                Effect::ModelsListed(..) | Effect::ConnectionChanged(_)
+            ) {
+                self.lists.push(effect);
+                continue;
+            }
             let results = run(effect, self.providers.services.clone()).collect::<Vec<_>>();
             for message in self.runtime.block_on(results) {
                 self.send(message);
@@ -391,6 +406,37 @@ fn unreachable_server_can_be_saved_anyway() {
 }
 
 #[test]
+fn saving_passes_on_the_model_list() {
+    let mut h = Harness::new(fake());
+    let id = h.save(PresetId::Groq, "sk-1");
+    let listed = || Effect::ModelsListed(id.clone(), vec![model("m-1"), model("m-2")]);
+    let changed = || Effect::ConnectionChanged(id.clone());
+    assert_eq!(std::mem::take(&mut h.lists), [listed()]);
+
+    // Another name does not change the models.
+    h.send(Message::Edit(id.clone()));
+    h.form(FormMessage::Name("Other".into()));
+    h.form(FormMessage::SaveAnyway);
+    assert_eq!(h.settings.endpoints[0].name, "Other");
+    assert_eq!(h.lists, []);
+
+    h.send(Message::Edit(id.clone()));
+    h.form(FormMessage::Url("http://localhost:1".into()));
+    h.form(FormMessage::SaveAnyway);
+    assert_eq!(std::mem::take(&mut h.lists), [changed()]);
+
+    h.send(Message::Edit(id.clone()));
+    h.form(FormMessage::Key(Redacted::new("sk-2".to_owned())));
+    h.form(FormMessage::Save);
+    assert_eq!(std::mem::take(&mut h.lists), [listed()]);
+
+    // At once: the form may be cancelled.
+    h.send(Message::Edit(id.clone()));
+    h.form(FormMessage::RemoveKey);
+    assert_eq!(h.lists, [changed()]);
+}
+
+#[test]
 fn openrouter_needs_a_chosen_model_and_filters_free_ones() {
     let free = "meta-llama/llama-3.3-70b-instruct:free";
     let mut h = Harness::new(Fake {
@@ -592,6 +638,8 @@ fn sign_in_stores_the_key_and_verifies() {
     assert_eq!(h.stored(&id).as_deref(), Some("sk-1"));
     let connected = h.fake.connected.lock().unwrap().clone();
     assert_eq!(connected.last().unwrap().1.as_deref(), Some("sk-1"));
+    let changed = Effect::ConnectionChanged(id.clone());
+    assert_eq!(h.lists, [changed]);
     // A quit now keeps the endpoint of the key.
     assert!(h.settings.endpoint(&id).unwrap().needs_key);
 

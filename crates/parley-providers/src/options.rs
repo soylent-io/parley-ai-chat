@@ -15,7 +15,7 @@ use parley_core::domain::AttachmentKind;
 use parley_core::endpoint::{PresetId, Protocol};
 use parley_core::llm::{
     ApiKey, Capabilities, ChatRequest, ErrorKind, Part, ProviderError, ReasoningEffort,
-    ResolvedAttachment, Role,
+    ResolvedAttachment, Role, effective_params,
 };
 use serde_json::{Map, Value, json};
 
@@ -64,21 +64,17 @@ pub(crate) fn chat_options(
         .with_capture_usage(true)
         .with_stream_header_timeout(header_timeout)
         .with_stream_read_timeout(read_timeout);
-    let params = &request.params;
-    if let Some(temperature) = params.temperature.filter(|_| capabilities.temperature) {
-        let max = capabilities.max_temperature.unwrap_or(f32::MAX);
+    let params = effective_params(&request.params, capabilities);
+    if let Some(temperature) = params.temperature {
         // Rounded so that 0.7 is not sent as 0.699999988079071.
-        let temperature = (f64::from(temperature.min(max)) * 1000.0).round() / 1000.0;
+        let temperature = (f64::from(temperature) * 1000.0).round() / 1000.0;
         options = options.with_temperature(temperature);
     }
     if let Some(tokens) = params.max_tokens {
-        let max = capabilities.max_output_tokens.unwrap_or(u32::MAX);
-        options = options.with_max_tokens(tokens.min(max));
+        options = options.with_max_tokens(tokens);
     }
 
-    let effort = params
-        .reasoning
-        .and_then(|effort| clamp_effort(effort, &capabilities.reasoning));
+    let effort = params.reasoning;
     // Requests thought summaries, which Gemini rejects if the model does not
     // think. The other adapters return thinking anyway and would only copy it.
     // 2.5 Flash-Lite thinks only if asked to; an alias may name it.
@@ -133,20 +129,6 @@ fn keep_model_id(model: &str, has_effort: bool) -> Map<String, Value> {
         extra.insert("model".into(), model.into());
     }
     extra
-}
-
-/// The nearest supported effort: the highest one not above `effort`, else the
-/// lowest. Thinking is never turned on or off instead.
-fn clamp_effort(
-    effort: ReasoningEffort,
-    supported: &BTreeSet<ReasoningEffort>,
-) -> Option<ReasoningEffort> {
-    if effort == ReasoningEffort::Off {
-        return supported.contains(&effort).then_some(effort);
-    }
-    let lowest = ReasoningEffort::Low;
-    let below = supported.range(lowest..=effort).next_back();
-    below.or_else(|| supported.range(lowest..).next()).copied()
 }
 
 fn genai_effort(effort: ReasoningEffort) -> GenaiEffort {
@@ -354,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn temperature_and_tokens_are_clamped() {
+    fn options_have_the_effective_params() {
         let params = Params {
             temperature: Some(0.7),
             max_tokens: Some(9000),
@@ -371,37 +353,11 @@ mod tests {
                 Some(0.5),
                 Some(8192),
             ),
-            (
-                Capabilities {
-                    temperature: false,
-                    ..Capabilities::default()
-                },
-                None,
-                Some(9000),
-            ),
         ] {
             let options = chat_options(&request("m", params), &capabilities, info(PresetId::Groq));
             assert_eq!(options.temperature, temperature);
             assert_eq!(options.max_tokens, tokens);
         }
-    }
-
-    #[test]
-    fn effort_is_clamped_to_the_supported_ones() {
-        let supported = [Off, Low, High].into();
-        for (effort, expected) in [
-            (Off, Some(Off)),
-            (Low, Some(Low)),
-            (Medium, Some(Low)),
-            (High, Some(High)),
-            (Max, Some(High)),
-        ] {
-            assert_eq!(clamp_effort(effort, &supported), expected, "{effort:?}");
-        }
-        assert_eq!(clamp_effort(Low, &[Medium, High].into()), Some(Medium));
-        assert_eq!(clamp_effort(Off, &[Medium].into()), None);
-        assert_eq!(clamp_effort(Low, &[Off].into()), None);
-        assert_eq!(clamp_effort(Low, &[].into()), None);
     }
 
     #[test]

@@ -70,6 +70,24 @@ pub fn default_model(preset: PresetId, models: &[ModelInfo]) -> Option<&str> {
     model.map(|m| m.id.as_str())
 }
 
+/// The model with this id in an endpoint's list.
+pub fn find_model<'a>(models: &'a [ModelInfo], id: &str) -> Option<&'a ModelInfo> {
+    let exact = models.iter().find(|m| m.id == id);
+    exact.or_else(|| {
+        // Ollama's default tag may be left out.
+        let is_default = |m: &&ModelInfo| m.id.strip_suffix(":latest") == Some(id);
+        models.iter().find(is_default)
+    })
+}
+
+/// What `model` supports according to the endpoint's list, else to built-in
+/// knowledge.
+pub fn capabilities(preset: PresetId, models: &[ModelInfo], model: &str) -> Capabilities {
+    find_model(models, model)
+        .and_then(|listed| listed.capabilities.clone())
+        .unwrap_or_else(|| known_capabilities(preset, model))
+}
+
 /// The version of `gemini-<version>-flash-lite`, without any suffix.
 fn stable_flash_lite(model: &str) -> Option<(u32, u32)> {
     let version = gemini_version(model)?;
@@ -314,15 +332,19 @@ async fn ollama(api: &Api<'_>) -> Result<Vec<ModelInfo>, Failure> {
 }
 
 fn ollama_model(id: &str, details: Option<&Value>) -> Option<ModelInfo> {
-    let mut capabilities = Capabilities::default();
+    // Unknown without details: a guess would be cached and refuse images.
+    let mut known = None;
     if let Some(details) = details.filter(|d| d.get("capabilities").is_some()) {
         let can = |what| contains(details, "/capabilities", what);
         // An embedding model.
         if !can("completion") {
             return None;
         }
-        capabilities.images = can("vision");
-        capabilities.thinking_output = can("thinking");
+        let mut capabilities = Capabilities {
+            images: can("vision"),
+            thinking_output: can("thinking"),
+            ..Capabilities::default()
+        };
         if can("thinking") {
             capabilities.reasoning = ollama_reasoning(details);
         }
@@ -333,12 +355,13 @@ fn ollama_model(id: &str, details: Option<&Value>) -> Option<ModelInfo> {
                 &format!("/model_info/{architecture}.context_length"),
             )
         });
+        known = Some(capabilities);
     }
     Some(ModelInfo {
         id: id.to_owned(),
         display_name: id.to_owned(),
         free: false,
-        capabilities: Some(capabilities),
+        capabilities: known,
     })
 }
 
@@ -389,6 +412,29 @@ mod tests {
                 ..ModelInfo::default()
             })
             .collect()
+    }
+
+    #[test]
+    fn listed_capabilities_come_first() {
+        let mut list = models(&["a:latest", "a:7b", "gemini-3.8-flash"]);
+        for model in &mut list[..2] {
+            model.capabilities = Some(Capabilities {
+                pdf: model.id == "a:7b",
+                images: true,
+                ..Capabilities::default()
+            });
+        }
+        assert_eq!(find_model(&list, "a"), Some(&list[0]));
+        assert_eq!(find_model(&list, "a:7b"), Some(&list[1]));
+        assert_eq!(find_model(&list, "b"), None);
+        assert!(capabilities(PresetId::Ollama, &list, "a").images);
+        assert!(capabilities(PresetId::Ollama, &list, "a:7b").pdf);
+        assert_eq!(
+            capabilities(PresetId::Ollama, &list, "b"),
+            Capabilities::default()
+        );
+        // The list does not say.
+        assert!(capabilities(PresetId::Gemini, &list, "gemini-3.8-flash").images);
     }
 
     #[test]
@@ -451,7 +497,7 @@ mod tests {
     #[test]
     fn ollama_details() {
         let capabilities =
-            |details: Value| ollama_model("m", Some(&details)).map(|m| m.capabilities.unwrap());
+            |details: Value| ollama_model("m", Some(&details)).and_then(|m| m.capabilities);
         let gpt_oss = capabilities(json!({
             "capabilities": ["completion", "thinking"],
             "model_info": {"general.architecture": "gptoss", "gptoss.context_length": 131_072},
@@ -477,8 +523,10 @@ mod tests {
             assert_eq!(efforts, expected, "{values}");
         }
 
-        assert_eq!(capabilities(json!({"capabilities": ["embedding"]})), None);
-        assert_eq!(capabilities(json!({})), Some(Capabilities::default()));
-        assert!(ollama_model("m", None).is_some());
+        let embedding = json!({"capabilities": ["embedding"]});
+        assert!(ollama_model("m", Some(&embedding)).is_none());
+        for details in [None, Some(&json!({}))] {
+            assert_eq!(ollama_model("m", details).unwrap().capabilities, None);
+        }
     }
 }

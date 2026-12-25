@@ -12,7 +12,8 @@ use crate::domain::{
 };
 use crate::endpoint::{Endpoint, EndpointId};
 use crate::llm::{
-    ChatEvent, ChatMessage, ChatRequest, EndpointContext, Params, Part, ProviderError,
+    Capabilities, ChatEvent, ChatMessage, ChatRequest, EndpointContext, Part, ProviderError,
+    effective_params,
 };
 use crate::settings::Settings;
 
@@ -59,11 +60,15 @@ pub fn resolve_target<'a>(
     })
 }
 
-/// The settings of a new chat: the default endpoint and its default model.
+/// The settings of a new chat: the default endpoint, its default model and the
+/// default parameters. Later changes of the defaults do not affect the chat.
 pub fn new_session_settings(settings: &Settings) -> SessionSettings {
-    let session = SessionSettings::default();
+    let session = SessionSettings {
+        params: settings.new_session,
+        ..SessionSettings::default()
+    };
     match resolve_target(settings, &session) {
-        Some(target) => target.applied_to(SessionSettings::default()),
+        Some(target) => target.applied_to(session.clone()),
         None => session,
     }
 }
@@ -72,10 +77,11 @@ pub fn new_session_settings(settings: &Settings) -> SessionSettings {
 /// each attachment, before the text of its message. Replies without text (failed,
 /// or stopped before any arrived) are left out; a partial text is what the user
 /// saw, so it is included. Thinking is passed on unchanged: the protocol decides
-/// whether to send it.
+/// whether to send it. Of the parameters only those the model supports are sent.
 pub fn build_request<'a>(
     model: &str,
     session: &SessionSettings,
+    capabilities: &Capabilities,
     history: impl IntoIterator<Item = &'a Message>,
     attachments: &BTreeMap<AttachmentId, Part>,
 ) -> ChatRequest {
@@ -95,7 +101,7 @@ pub fn build_request<'a>(
         model: model.to_owned(),
         system: session.system_prompt.clone(),
         messages: messages.collect(),
-        params: Params::default(),
+        params: effective_params(&session.params, capabilities),
     }
 }
 
@@ -182,7 +188,7 @@ mod tests {
     use super::*;
     use crate::domain::{MessageId, SessionId};
     use crate::endpoint::{PresetId, Protocol};
-    use crate::llm::{ErrorKind, StopReason, Usage};
+    use crate::llm::{ErrorKind, Params, ReasoningEffort, StopReason, Usage};
 
     fn endpoint(id: &str, model: Option<&str>) -> Endpoint {
         Endpoint {
@@ -241,12 +247,41 @@ mod tests {
         let settings = Settings {
             endpoints: vec![endpoint("a", None), endpoint("b", Some("b-1"))],
             default_endpoint: Some("b".into()),
+            new_session: HIGH,
             ..Settings::default()
         };
         assert_eq!(
             new_session_settings(&settings),
-            session(Some("b"), Some("b-1"))
+            SessionSettings {
+                params: HIGH,
+                ..session(Some("b"), Some("b-1"))
+            }
         );
+    }
+
+    const HIGH: Params = Params {
+        temperature: Some(0.3),
+        max_tokens: None,
+        reasoning: Some(ReasoningEffort::High),
+    };
+
+    #[test]
+    fn request_has_only_supported_params() {
+        let settings = SessionSettings {
+            params: HIGH,
+            ..SessionSettings::default()
+        };
+        let capabilities = Capabilities {
+            temperature: false,
+            reasoning: [ReasoningEffort::Low].into(),
+            ..Capabilities::default()
+        };
+        let request = build_request("m", &settings, &capabilities, [], &BTreeMap::new());
+        let expected = Params {
+            reasoning: Some(ReasoningEffort::Low),
+            ..Params::default()
+        };
+        assert_eq!(request.params, expected);
     }
 
     pub(super) fn message(role: Role, status: MessageStatus, parts: Vec<MessagePart>) -> Message {
@@ -330,7 +365,13 @@ mod tests {
                 ..SessionSettings::default()
             };
             assert_eq!(
-                build_request("m-1", &settings, &history, &BTreeMap::new()),
+                build_request(
+                    "m-1",
+                    &settings,
+                    &Capabilities::default(),
+                    &history,
+                    &BTreeMap::new()
+                ),
                 ChatRequest {
                     model: "m-1".into(),
                     system: Some("Be brief.".into()),
@@ -350,7 +391,8 @@ mod tests {
         let part = |name: &str| Part::Text(name.into());
         // The second is unknown.
         let parts = [(ids[2], part("c")), (ids[0], part("a"))].into();
-        let request = build_request("m", &SessionSettings::default(), [&question], &parts);
+        let (settings, capabilities) = <(SessionSettings, Capabilities)>::default();
+        let request = build_request("m", &settings, &capabilities, [&question], &parts);
         assert_eq!(
             request.messages[0].parts,
             [part("a"), part("c"), part("hi")]

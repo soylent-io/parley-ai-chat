@@ -10,6 +10,7 @@ use parley_core::attachment::{
 };
 use parley_core::domain::{Attachment, AttachmentId, AttachmentKind, SessionId};
 use parley_core::endpoint::Endpoint;
+use parley_core::llm::ModelInfo;
 use parley_core::store::Store;
 use parley_platform::clipboard::Clip;
 
@@ -291,10 +292,16 @@ impl Check {
         })
     }
 
-    /// Why the message cannot be sent, if so.
-    pub(super) async fn refusal(&self, services: &Services) -> Option<String> {
+    /// Why the message cannot be sent, if so. `listed`: see [`Models::known`].
+    ///
+    /// [`Models::known`]: crate::models::Models::known
+    pub(super) async fn refusal(
+        &self,
+        listed: Option<Vec<ModelInfo>>,
+        services: &Services,
+    ) -> Option<String> {
         // Without its key the request itself fails and says why.
-        let protocol = services.protocol(&self.endpoint).await.ok()?;
+        let protocol = services.protocol(&self.endpoint, listed).await.ok()?;
         let capabilities = protocol.attachment_support(&self.model).await;
         attachment::refusals(&self.model, &capabilities, &self.attachments)
     }

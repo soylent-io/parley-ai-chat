@@ -24,6 +24,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::background::{InFlight, ShutdownHooks};
 use crate::chat::{self, Chat};
+use crate::models::{self, Models, Pick, Place};
+use crate::new_chats;
 use crate::providers::{self, Providers};
 use crate::services::Services;
 use crate::shortcut::Shortcut;
@@ -68,6 +70,8 @@ pub enum Message {
     ThemeChanged(ThemePreference),
     KeepRunningChanged(bool),
     Providers(providers::Message),
+    Models(models::Message),
+    NewChats(Pick),
     Quit,
     /// Answer to [`Effect::RunShutdownHooks`].
     ShutdownHooksDone,
@@ -150,6 +154,7 @@ pub enum Effect {
     /// Deliver [`Message::CreateTray`] once the event loop runs.
     CreateTray,
     Providers(providers::Effect),
+    Models(models::Effect),
     Chat(chat::Effect),
 }
 
@@ -381,6 +386,7 @@ pub struct App {
     /// The tray's Settings… cancels it.
     dialog: Option<Confirm>,
     providers: Providers,
+    models: Models,
     services: Services,
 }
 
@@ -413,6 +419,7 @@ impl App {
             in_flight: InFlight::default(),
             shutdown_hooks: deps.shutdown_hooks,
             chat: Chat::new(deps.clock.clone()),
+            models: Models::new(deps.clock.clone(), deps.time_zone),
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
             dialog: None,
             providers: Providers::new(deps.services.clone()),
@@ -453,6 +460,10 @@ impl App {
         &self.chat
     }
 
+    pub fn models(&self) -> &Models {
+        &self.models
+    }
+
     /// `None` lets iced follow the system theme.
     pub fn theme(&self) -> Option<Theme> {
         theme::resolve(self.settings.theme, self.os_theme.clone())
@@ -472,11 +483,23 @@ impl App {
         tracing::debug!(message = %message.name(), "update");
         let was_shown = self.is_chat_shown();
         let mut effects = self.handle(message);
+        self.show_models();
         if !was_shown && self.is_chat_shown() {
             let shown = self.chat.shown();
             effects.extend(self.chat_effects(shown));
         }
         effects
+    }
+
+    /// The pickers offer the models of the endpoints that are chosen now.
+    fn show_models(&mut self) {
+        let open = self.chat.open_chat();
+        // While a chat loads, the picker keeps what it has.
+        if let Some(target) = open.and_then(|open| open.target(&self.settings)) {
+            self.models.show(Place::Chat, Some(&target.endpoint.id));
+        }
+        let default = self.settings.default_endpoint();
+        self.models.show(Place::NewChats, default.map(|e| &e.id));
     }
 
     fn is_chat_shown(&self) -> bool {
@@ -542,6 +565,10 @@ impl App {
                 vec![]
             }
             Message::Providers(message) => self.update_providers(message),
+            Message::Models(message) => {
+                model_effects(self.models.update(message, &self.settings)).collect()
+            }
+            Message::NewChats(pick) => self.change_new_chats(pick),
             Message::Quit => self.quit(),
             Message::QuitTimedOut => self.quit_timed_out(),
             Message::ShutdownHooksDone => self.quit_step_done(|pending| pending.hooks = false),
@@ -560,20 +587,8 @@ impl App {
             }
             // Nothing reaches the pane under a dialog.
             Message::Chat(_) if self.dialog.is_some() => vec![],
-            Message::Chat(action) => {
-                let effects = self.chat.act(action, &self.settings);
-                self.chat_effects(effects)
-            }
-            Message::Drag(id, action) => {
-                let is_over_chat =
-                    self.is_main(id) && self.is_chat_shown() && self.dialog.is_none();
-                let action = if is_over_chat {
-                    action
-                } else {
-                    chat::Action::DragOver(false)
-                };
-                self.handle(Message::Chat(action))
-            }
+            Message::Chat(action) => self.on_chat_action(action),
+            Message::Drag(id, action) => self.on_drag(id, action),
             Message::ChatEvent(event) => {
                 let effects = self.chat.on_event(event, &self.settings);
                 self.chat_effects(effects)
@@ -714,10 +729,65 @@ impl App {
         effects
     }
 
+    fn on_drag(&mut self, id: window::Id, action: chat::Action) -> Vec<Effect> {
+        let is_over_chat = self.is_main(id) && self.is_chat_shown() && self.dialog.is_none();
+        let action = if is_over_chat {
+            action
+        } else {
+            chat::Action::DragOver(false)
+        };
+        self.handle(Message::Chat(action))
+    }
+
+    fn on_chat_action(&mut self, action: chat::Action) -> Vec<Effect> {
+        use chat::Action;
+        let shows_models = match &action {
+            Action::Pick(pick) => self.picked(Place::Chat, pick),
+            Action::ToggleParams => !self.chat.params_open,
+            _ => false,
+        };
+        let effects = self.chat.act(action, &self.settings);
+        let mut effects = self.chat_effects(effects);
+        let open = self.chat.open_chat().filter(|_| shows_models);
+        if let Some(target) = open.and_then(|open| open.target(&self.settings)) {
+            effects.extend(model_effects(self.models.refresh_if_old(target.endpoint)));
+        }
+        effects
+    }
+
+    fn change_new_chats(&mut self, pick: Pick) -> Vec<Effect> {
+        let shows_models = self.picked(Place::NewChats, &pick);
+        let before = self.settings.clone();
+        new_chats::apply(pick, &mut self.settings);
+        if let Some(endpoint) = self.settings.default_endpoint() {
+            let old = before.endpoint(&endpoint.id);
+            if old.is_some_and(|old| old.default_model != endpoint.default_model) {
+                self.providers.default_model_changed(endpoint);
+            }
+        }
+        if before != self.settings {
+            self.save(SaveScope::Settings);
+        }
+        match self.settings.default_endpoint().filter(|_| shows_models) {
+            Some(endpoint) => model_effects(self.models.refresh_if_old(endpoint)).collect(),
+            None => vec![],
+        }
+    }
+
+    /// Whether the picker shows the models of another endpoint now.
+    fn picked(&mut self, place: Place, pick: &Pick) -> bool {
+        if matches!(pick, Pick::Model(_)) {
+            self.models.close(place);
+        }
+        matches!(pick, Pick::Endpoint(_))
+    }
+
     fn chat_effects(&mut self, effects: Vec<chat::Effect>) -> Vec<Effect> {
         // What is typed belongs to the dialog or the title.
         let is_elsewhere =
             self.dialog.is_some() || self.sidebar.renaming().is_some() || self.chat.is_covered();
+        // The next message then knows what the model supports now.
+        let starts = effects.iter().any(|e| matches!(e, chat::Effect::Start(..)));
         let effects = effects.into_iter().filter_map(|effect| match effect {
             chat::Effect::FocusComposer | chat::Effect::FocusEditor if is_elsewhere => None,
             chat::Effect::AskResend { edited, deleted } => {
@@ -733,7 +803,14 @@ impl App {
             }
             effect => Some(Effect::Chat(effect)),
         });
-        effects.collect()
+        let mut effects: Vec<_> = effects.collect();
+        if starts {
+            let open = self.chat.open_chat();
+            if let Some(target) = open.and_then(|open| open.target(&self.settings)) {
+                effects.extend(model_effects(self.models.refresh_if_old(target.endpoint)));
+            }
+        }
+        effects
     }
 
     fn sidebar_effects(&mut self, effects: Vec<sidebar::Effect>) -> Vec<Effect> {
@@ -794,7 +871,9 @@ impl App {
                     .register(move || pending.close().map(drop).boxed());
                 self.chats = Chats::Open(store);
                 let effects = self.sidebar.start();
-                self.sidebar_effects(effects)
+                let mut effects = self.sidebar_effects(effects);
+                effects.push(Effect::Models(models::Effect::Load));
+                effects
             }
             Err(error) => {
                 tracing::error!(
@@ -814,7 +893,30 @@ impl App {
         if before != self.settings {
             self.save(SaveScope::Settings);
         }
-        provider_effects(effects).collect()
+        let mut performed = Vec::new();
+        // First: an effect below may bring the new list.
+        for old in before.endpoints {
+            let new = self.settings.endpoint(&old.id);
+            // Also while a new key is being stored, before the form is done.
+            if new.is_none_or(|new| new.base_url != old.base_url) {
+                performed.push(Effect::Models(self.models.forget(&old.id)));
+            }
+        }
+        for effect in effects {
+            let changes = match effect {
+                providers::Effect::ModelsListed(id, models) => vec![self.models.set(id, models)],
+                providers::Effect::ConnectionChanged(id) => match self.settings.endpoint(&id) {
+                    Some(endpoint) => self.models.connection_changed(endpoint),
+                    None => vec![],
+                },
+                effect => {
+                    performed.push(Effect::Providers(effect));
+                    continue;
+                }
+            };
+            performed.extend(model_effects(changes));
+        }
+        performed
     }
 
     fn is_main(&self, id: window::Id) -> bool {
@@ -1183,6 +1285,13 @@ impl App {
             },
             Effect::Chat(effect) => self.perform_chat(effect),
             Effect::CreateTray => Task::done(Message::CreateTray),
+            Effect::Models(effect) => {
+                let store = match &self.chats {
+                    Chats::Open(store) => Some(store),
+                    _ => None,
+                };
+                models::perform(effect, store, &self.services).map(Message::Models)
+            }
             Effect::Providers(effect) => self.providers.perform(effect).map(Message::Providers),
             Effect::ScheduleGeometrySave => {
                 let (task, timer) = Task::perform(tokio::time::sleep(GEOMETRY_SAVE_DELAY), |()| {
@@ -1202,7 +1311,9 @@ impl App {
         match effect {
             chat::Effect::Stream(step) => {
                 let session = step.session();
-                let stream = chat::stream_reply(*step, self.services.clone(), store.clone());
+                let listed = self.models.known(&step.endpoint().id, step.model());
+                let (services, store) = (self.services.clone(), store.clone());
+                let stream = chat::stream_reply(*step, listed, services, store);
                 let (task, handle) = Task::stream(stream).abortable();
                 let id = self.in_flight.insert(handle);
                 self.chat.streaming_as(session, id);
@@ -1218,7 +1329,7 @@ impl App {
                 WindowState::Open(id) => chat::pick_files(session, id, &self.services),
                 _ => Task::none(),
             },
-            effect => chat::perform(effect, store, &self.services),
+            effect => chat::perform(effect, store, &self.services, &self.models),
         }
     }
 
@@ -1279,6 +1390,7 @@ impl App {
             settings_open: self.settings_open,
             settings: &self.settings,
             providers: &self.providers,
+            models: &self.models,
             log_dir: &self.log_dir,
             save_error: self.save_error.as_deref(),
             window_section: self.window_section(),
@@ -1291,6 +1403,10 @@ async fn open_chats(open: OpenChats) -> Result<Store, String> {
         Ok(result) => result.map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+fn model_effects(effects: Vec<models::Effect>) -> impl Iterator<Item = Effect> {
+    effects.into_iter().map(Effect::Models)
 }
 
 fn provider_effects(effects: Vec<providers::Effect>) -> impl Iterator<Item = Effect> {
