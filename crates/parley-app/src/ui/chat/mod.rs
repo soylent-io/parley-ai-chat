@@ -40,7 +40,7 @@ fn message_list<'a>(
     settings: &'a Settings,
     theme: &Theme,
 ) -> Element<'a, Message> {
-    let messages = messages::view(open, chat.can_retry(open, settings), theme);
+    let messages = messages::view(chat, open, settings, theme);
     let content = container(messages.max_width(MAX_WIDTH))
         .center_x(Length::Fill)
         .padding(STYLE.padding);

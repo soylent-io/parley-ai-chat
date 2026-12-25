@@ -697,14 +697,25 @@ impl App {
         effects
     }
 
-    fn chat_effects(&self, effects: Vec<chat::Effect>) -> Vec<Effect> {
+    fn chat_effects(&mut self, effects: Vec<chat::Effect>) -> Vec<Effect> {
         // What is typed belongs to the dialog or the title.
         let is_typing = self.dialog.is_some() || self.sidebar.renaming().is_some();
-        effects
-            .into_iter()
-            .filter(|effect| !is_typing || *effect != chat::Effect::FocusComposer)
-            .map(Effect::Chat)
-            .collect()
+        let effects = effects.into_iter().filter_map(|effect| match effect {
+            chat::Effect::FocusComposer | chat::Effect::FocusEditor if is_typing => None,
+            chat::Effect::AskResend { edited, deleted } => {
+                let messages = if deleted == 1 { "message" } else { "messages" };
+                self.dialog = Some(Confirm {
+                    question: format!("Delete {deleted} later {messages} and resend?"),
+                    details: "What is deleted cannot be brought back.",
+                    confirm: "Delete and resend",
+                    focused: Choice::Cancel,
+                    on_confirm: Message::Chat(chat::Action::ConfirmEdit(edited)),
+                });
+                Some(Effect::Unfocus)
+            }
+            effect => Some(Effect::Chat(effect)),
+        });
+        effects.collect()
     }
 
     fn sidebar_effects(&mut self, effects: Vec<sidebar::Effect>) -> Vec<Effect> {
@@ -744,6 +755,14 @@ impl App {
     fn close_dialog(&mut self, choice: Choice) -> Vec<Effect> {
         match (self.dialog.take(), choice) {
             (Some(dialog), Choice::Confirm) => self.update(dialog.on_confirm),
+            // Back to the message being edited.
+            (
+                Some(Confirm {
+                    on_confirm: Message::Chat(chat::Action::ConfirmEdit(_)),
+                    ..
+                }),
+                Choice::Cancel,
+            ) => self.chat_effects(vec![chat::Effect::FocusEditor]),
             _ => vec![],
         }
     }

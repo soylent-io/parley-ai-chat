@@ -1,5 +1,6 @@
 //! The chat in the app, with a real store and a fake provider.
 
+mod editing;
 mod pane;
 
 use std::sync::Mutex;
@@ -291,7 +292,7 @@ impl Fixture {
 
     /// The store has what is shown.
     async fn assert_stored(&self) {
-        let shown = self.open().messages.iter().map(|view| &view.message);
+        let shown = self.open().stored();
         let stored = self.stored(self.open().id).await;
         assert_eq!(shown.cloned().collect::<Vec<_>>(), stored);
     }
@@ -456,8 +457,6 @@ async fn failed_reply_can_be_retried() {
     f.until(|f| *f.status() == MessageStatus::Complete).await;
     f.assert_stored().await;
     assert_eq!(f.provider.0.lock().unwrap().len(), 2);
-    f.act(Action::Retry);
-    assert!(!f.app.chat().is_replying(f.open().id), "it did not fail");
 }
 
 #[tokio::test]

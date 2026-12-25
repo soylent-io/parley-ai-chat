@@ -4,6 +4,7 @@
 //! performs them ([`perform`], [`stream_reply`]). Replies are independent of the
 //! open session: they continue while another one or none is shown.
 
+mod editor;
 mod highlight;
 mod message_view;
 mod scroll;
@@ -20,12 +21,15 @@ use iced::widget::{operation, text_editor};
 use parley_core::chat::{self, Batch};
 use parley_core::clock::{Clock, UnixMillis};
 use parley_core::domain::{
-    Message as ChatMessage, MessageId, MessageStatus, Role, Session, SessionId, SessionSettings,
+    AttachmentId, Message as ChatMessage, MessageId, MessageStatus, Role, Session, SessionId,
+    SessionSettings,
 };
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::{ChatEvent, EndpointContext};
 use parley_core::settings::Settings;
-use parley_core::store::{BegunTurn, MessageUpdate, NewMessage, NewTurn, Store, StoreError};
+use parley_core::store::{
+    BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
+};
 use parley_platform::opener;
 use parley_platform::secrets::SecretError;
 
@@ -33,6 +37,7 @@ use crate::app::Message;
 use crate::background::WorkId;
 use crate::services::Services;
 
+pub use editor::Editor;
 pub use highlight::HighlightCache;
 pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
@@ -42,6 +47,7 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(3);
 
 pub const MESSAGES_ID: &str = "chat-messages";
 pub const COMPOSER_ID: &str = "composer";
+pub const EDITOR_ID: &str = "message-editor";
 
 /// What the user does.
 #[derive(Debug, Clone)]
@@ -49,8 +55,17 @@ pub enum Action {
     Edit(text_editor::Action),
     Send,
     Stop,
-    /// Replace the failed reply at the end.
+    /// Replace the reply at the end, failed or not.
     Retry,
+    /// Open the editor on this message.
+    EditMessage(MessageId),
+    EditorInput(text_editor::Action),
+    RemoveAttachment(AttachmentId),
+    CancelEdit,
+    /// May ask first ([`Effect::AskResend`]).
+    SaveEdit,
+    /// Go ahead with the edit of this message.
+    ConfirmEdit(MessageId),
     ToggleThinking(MessageId),
     Copy(String),
     OpenLink(String),
@@ -97,6 +112,12 @@ pub enum Effect {
     ScrollToEnd,
     ScrollTo(f32),
     FocusComposer,
+    FocusEditor,
+    /// Ask whether to delete this many messages after the edited one.
+    AskResend {
+        edited: MessageId,
+        deleted: usize,
+    },
 }
 
 /// What a new turn begins with.
@@ -106,6 +127,7 @@ struct Turn {
     title: Option<String>,
     /// Removes this message and those after it.
     delete_from: Option<MessageId>,
+    edit: Option<MessageEdit>,
     /// The user's.
     text: Option<String>,
 }
@@ -152,6 +174,8 @@ enum State {
         history: Vec<ChatMessage>,
         /// Goes back to the composer if that fails.
         text: Option<String>,
+        /// Goes back to the editor.
+        edit: Option<MessageEdit>,
         /// Stop was pressed.
         stopped: bool,
     },
@@ -203,6 +227,10 @@ pub struct OpenChat {
 }
 
 impl OpenChat {
+    fn stored(&self) -> impl DoubleEndedIterator<Item = &ChatMessage> {
+        self.messages.iter().map(|view| &view.message)
+    }
+
     fn view_mut(&mut self, id: MessageId) -> Option<&mut MessageView> {
         // The one that changes is the last.
         self.messages.iter_mut().rev().find(|m| m.message.id == id)
@@ -224,9 +252,7 @@ impl OpenChat {
 
     /// There is something to send.
     pub fn has_text(&self) -> bool {
-        self.composer
-            .lines()
-            .any(|line| !line.text.trim().is_empty())
+        has_text(&self.composer)
     }
 
     /// Adds the message unless it was loaded with the others.
@@ -268,6 +294,8 @@ pub struct Chat {
     replies: HashMap<SessionId, ActiveReply>,
     /// Unsent texts of the other sessions.
     drafts: HashMap<SessionId, String>,
+    /// Messages being edited, at most one per session.
+    editors: HashMap<SessionId, Editor>,
     loads: u64,
 }
 
@@ -278,6 +306,7 @@ impl Chat {
             open: None,
             replies: HashMap::new(),
             drafts: HashMap::new(),
+            editors: HashMap::new(),
             loads: 0,
         }
     }
@@ -291,11 +320,20 @@ impl Chat {
         self.replies.contains_key(&session)
     }
 
-    /// The failed reply at the end can be replaced.
+    /// A turn can begin.
+    fn can_start(&self, open: &OpenChat, settings: &Settings) -> bool {
+        !self.is_replying(open.id) && open.readiness(settings) == Readiness::Ready
+    }
+
+    /// The reply at the end can be replaced.
     pub fn can_retry(&self, open: &OpenChat, settings: &Settings) -> bool {
-        !self.is_replying(open.id)
-            && open.readiness(settings) == Readiness::Ready
-            && open.messages.last().is_some_and(MessageView::has_failed)
+        self.reply_to_replace(open, settings).is_some()
+    }
+
+    /// Its first message.
+    fn reply_to_replace(&self, open: &OpenChat, settings: &Settings) -> Option<MessageId> {
+        let can_start = self.can_start(open, settings);
+        can_start.then(|| chat::plan_regenerate(open.stored()))?
     }
 
     /// Shows this session; also called when the open one changed in the store.
@@ -326,6 +364,8 @@ impl Chat {
             scroll,
         });
         let mut effects = self.load();
+        // An editor is drawn only once the messages are loaded, perhaps out of
+        // view.
         effects.push(Effect::FocusComposer);
         effects
     }
@@ -355,12 +395,18 @@ impl Chat {
             Some(offset) => Effect::ScrollTo(offset),
             None => Effect::ScrollToEnd,
         };
-        vec![scroll, Effect::FocusComposer]
+        let focus = if self.editors.contains_key(&open.id) {
+            Effect::FocusEditor
+        } else {
+            Effect::FocusComposer
+        };
+        vec![scroll, focus]
     }
 
     /// The session was deleted.
     pub fn forget(&mut self, session: SessionId) -> Vec<Effect> {
         self.drafts.remove(&session);
+        self.editors.remove(&session);
         self.open.take_if(|open| open.id == session);
         match self.replies.remove(&session) {
             Some(ActiveReply {
@@ -404,6 +450,26 @@ impl Chat {
             }
             Action::Send => self.send(settings),
             Action::Retry => self.retry(settings),
+            Action::EditMessage(message) => self.edit_message(message),
+            Action::EditorInput(action) => {
+                if let Some(editor) = self.editors.get_mut(&id) {
+                    editor.text.perform(action);
+                }
+                vec![]
+            }
+            Action::RemoveAttachment(attachment) => {
+                if let Some(editor) = self.editors.get_mut(&id) {
+                    editor.attachments.retain(|kept| *kept != attachment);
+                }
+                // The button took the focus.
+                vec![Effect::FocusEditor]
+            }
+            Action::CancelEdit => {
+                self.editors.remove(&id);
+                vec![Effect::FocusComposer]
+            }
+            Action::SaveEdit => self.save_edit(settings, None),
+            Action::ConfirmEdit(message) => self.save_edit(settings, Some(message)),
             Action::Stop => {
                 let mut effects = self.stop(id);
                 // The button took the focus.
@@ -441,11 +507,11 @@ impl Chat {
 
     fn retry(&mut self, settings: &Settings) -> Vec<Effect> {
         let open = self.open.as_ref();
-        let Some(open) = open.filter(|open| self.can_retry(open, settings)) else {
+        let Some(first) = open.and_then(|open| self.reply_to_replace(open, settings)) else {
             return vec![];
         };
         let turn = Turn {
-            delete_from: open.messages.last().map(|view| view.message.id),
+            delete_from: Some(first),
             ..Turn::default()
         };
         self.start_turn(settings, turn)
@@ -473,6 +539,12 @@ impl Chat {
         if let Some(first) = open.messages.iter().position(deleted) {
             open.messages.truncate(first);
         }
+        if let Some(edit) = &turn.edit
+            && let Some(view) = open.view_mut(edit.id)
+        {
+            view.message.parts = edit.parts();
+            view.message.attachments.clone_from(&edit.attachments);
+        }
         if turn.text.is_some() {
             open.composer = text_editor::Content::new();
         }
@@ -481,6 +553,7 @@ impl Chat {
             settings: (resolved != session).then(|| resolved.clone()),
             title: turn.title,
             delete_from: turn.delete_from,
+            edit: turn.edit.clone(),
             user: user.map(|text| NewMessage::text(Role::User, text)),
             model: model.clone(),
         };
@@ -489,8 +562,9 @@ impl Chat {
             model,
             settings: resolved.clone(),
             state: State::Starting {
-                history: open.messages.iter().map(|v| v.message.clone()).collect(),
+                history: open.stored().cloned().collect(),
                 text: turn.text,
+                edit: turn.edit,
                 stopped: false,
             },
         });
@@ -668,13 +742,16 @@ impl Chat {
 
     fn not_started(&mut self, session: SessionId, error: String) -> Vec<Effect> {
         let Some(ActiveReply {
-            state: State::Starting { text, .. },
+            state: State::Starting { text, edit, .. },
             ..
         }) = self.replies.remove(&session)
         else {
             // Deleted.
             return vec![];
         };
+        if let Some(edit) = edit {
+            self.editors.insert(session, Editor::new(edit));
+        }
         let Some(open) = self.open_as(session) else {
             if let Some(text) = text {
                 let draft = self.drafts.remove(&session).unwrap_or_default();
@@ -768,6 +845,10 @@ impl Chat {
     }
 }
 
+fn has_text(content: &text_editor::Content) -> bool {
+    content.lines().any(|line| !line.text.trim().is_empty())
+}
+
 /// The cursor is at the end.
 fn typed(text: &str) -> text_editor::Content {
     let mut content = text_editor::Content::with_text(text);
@@ -830,8 +911,9 @@ pub fn perform(effect: Effect, store: &Store, services: &Services) -> Task<Messa
             operation::scroll_to(MESSAGES_ID, operation::AbsoluteOffset { x: 0.0, y })
         }
         Effect::FocusComposer => operation::focus(COMPOSER_ID),
-        // Handled by the app, which owns the running tasks.
-        Effect::Stream(_) | Effect::EndStream(_) => Task::none(),
+        Effect::FocusEditor => operation::focus(EDITOR_ID),
+        // Handled by the app, which owns the running tasks and the dialog.
+        Effect::Stream(_) | Effect::EndStream(_) | Effect::AskResend { .. } => Task::none(),
     }
 }
 

@@ -6,21 +6,27 @@ use iced::widget::{Column, button, column, container, keyed_column, row, text};
 use iced::{Alignment, Element, Length, Theme, border};
 use parley_core::chat::split_error;
 use parley_core::domain::{MessageId, MessageStatus, Role, Usage};
+use parley_core::settings::Settings;
 
+use super::composer;
 use super::markdown::{self, ReplyStyle};
 use crate::app::Message;
-use crate::chat::{Action, MessageView, OpenChat};
+use crate::chat::{Action, Chat, EDITOR_ID, Editor, MessageView, OpenChat};
+use crate::ui::map_events::without_shortcuts;
 use crate::ui::style::{STYLE, body, small};
 
 /// Leaves room beside the user's messages, so the sides differ.
 const USER_INDENT: f32 = 60.0;
 
-/// `can_retry`: the last message failed and can be replaced.
 pub fn view<'a>(
+    chat: &'a Chat,
     open: &'a OpenChat,
-    can_retry: bool,
+    settings: &Settings,
     theme: &Theme,
 ) -> iced::widget::keyed::Column<'a, MessageId, Message> {
+    let can_retry = chat.can_retry(open, settings);
+    let can_edit = !chat.is_replying(open.id);
+    let editor = chat.editor(open);
     let last = open.messages.len().saturating_sub(1);
     let messages = open.messages.iter().enumerate();
     let style = ReplyStyle::new(theme);
@@ -28,7 +34,11 @@ pub fn view<'a>(
     keyed_column(messages.map(|(index, view)| {
         let element = match view.message.role {
             Role::Assistant => reply(view, can_retry && index == last, &style),
-            Role::User | Role::Tool => user(view),
+            Role::User => match editor.filter(|editor| editor.message == view.message.id) {
+                Some(editor) => edited(editor, chat.can_save(open, editor, settings)),
+                None => user(view, can_edit),
+            },
+            Role::Tool => user(view, false),
         };
         (view.message.id, element)
     }))
@@ -36,7 +46,7 @@ pub fn view<'a>(
     .width(Length::Fill)
 }
 
-fn user(view: &MessageView) -> Element<'_, Message> {
+fn user(view: &MessageView, can_edit: bool) -> Element<'_, Message> {
     let bubble = container(body(view.message.text()))
         .padding([8.0, 12.0])
         .style(|theme: &Theme| {
@@ -45,12 +55,57 @@ fn user(view: &MessageView) -> Element<'_, Message> {
                 .color(weak.text)
                 .border(border::rounded(10))
         });
+    let edit = can_edit.then(|| {
+        small_button("Edit")
+            .style(button::text)
+            .on_press(Message::Chat(Action::EditMessage(view.message.id)))
+    });
     container(
-        column![bubble, copy_button(view)]
+        column![bubble, row![edit, copy_button(view)]]
             .align_x(Alignment::End)
             .spacing(2.0),
     )
     .align_right(Length::Fill)
+    .padding(iced::Padding::ZERO.left(USER_INDENT))
+    .into()
+}
+
+/// The user's message while it is edited.
+fn edited(editor: &Editor, can_save: bool) -> Element<'_, Message> {
+    let field = composer::field(
+        &editor.text,
+        EDITOR_ID,
+        Action::SaveEdit,
+        Some(Action::CancelEdit),
+    )
+    .on_action(|action| Message::Chat(Action::EditorInput(action)));
+    // A field with a limit keeps the wheel from scrolling the chat.
+    let field = if composer::is_long(&editor.text) {
+        field.max_height(composer::MAX_HEIGHT)
+    } else {
+        field
+    };
+    let attachments = editor.attachments.iter().enumerate().map(|(index, &id)| {
+        small_button(format!("Attachment {} ✕", index + 1))
+            .style(button::secondary)
+            .on_press(Message::Chat(Action::RemoveAttachment(id)))
+            .into()
+    });
+    let attachments =
+        (!editor.attachments.is_empty()).then(|| row(attachments).spacing(STYLE.spacing).wrap());
+    let buttons = row![
+        small_button("Cancel")
+            .style(button::secondary)
+            .on_press(Message::Chat(Action::CancelEdit)),
+        small_button("Save & send")
+            .on_press_maybe(can_save.then_some(Message::Chat(Action::SaveEdit))),
+    ]
+    .spacing(STYLE.spacing);
+    container(
+        column![without_shortcuts(field), attachments, buttons]
+            .align_x(Alignment::End)
+            .spacing(STYLE.spacing),
+    )
     .padding(iced::Padding::ZERO.left(USER_INDENT))
     .into()
 }
@@ -67,7 +122,12 @@ fn reply<'a>(view: &'a MessageView, can_retry: bool, style: &ReplyStyle) -> Elem
         }
     });
     let retry = can_retry.then(|| {
-        small_button("Retry")
+        let label = if view.has_failed() {
+            "Retry"
+        } else {
+            "Regenerate"
+        };
+        small_button(label)
             .style(button::secondary)
             .on_press(Message::Chat(Action::Retry))
     });

@@ -12,7 +12,7 @@ use crate::ui::style::STYLE;
 const CODE: &str = "fn main() {\n    println!(\"hi\");\n\n}";
 
 impl Fixture {
-    fn ui(&self) -> Simulator<'_, Message> {
+    pub fn ui(&self) -> Simulator<'_, Message> {
         Simulator::with_size(
             iced::Settings::default(),
             DEFAULT_SIZE,
@@ -20,21 +20,36 @@ impl Fixture {
         )
     }
 
-    fn finds(&self, text: &str) -> bool {
+    pub fn finds(&self, text: &str) -> bool {
         self.ui().find(text).is_ok()
     }
 
     /// The messages of a click.
-    fn click(&self, text: &str) -> Vec<Message> {
+    pub fn click(&self, text: &str) -> Vec<Message> {
         let mut ui = self.ui();
         ui.click(text).unwrap_or_else(|e| panic!("{text}: {e}"));
         ui.into_messages().collect()
     }
 
-    /// The messages of a key pressed in the composer, and whether it used it.
+    pub fn press_button(&mut self, text: &str) {
+        for message in self.click(text) {
+            self.send(message);
+        }
+    }
+
     fn press(&self, key: Named, modifiers: Modifiers) -> (Vec<Message>, bool) {
+        self.press_in(COMPOSER_ID, key, modifiers)
+    }
+
+    /// The messages of a key pressed in the field, and whether it used it.
+    pub fn press_in(
+        &self,
+        field: &'static str,
+        key: Named,
+        modifiers: Modifiers,
+    ) -> (Vec<Message>, bool) {
         let mut ui = self.ui();
-        ui.click(iced_test::selector::id(COMPOSER_ID)).unwrap();
+        ui.click(iced_test::selector::id(field)).unwrap();
         let mut event = iced_test::simulator::press_key(key, None);
         if let iced::Event::Keyboard(keyboard::Event::KeyPressed { modifiers: m, .. }) = &mut event
         {
@@ -47,7 +62,7 @@ impl Fixture {
     }
 }
 
-async fn with_messages(messages: Vec<NewMessage>) -> Fixture {
+pub async fn with_messages(messages: Vec<NewMessage>) -> Fixture {
     Fixture::new(with_endpoints(&["a"]), async |store| {
         add_session(store, messages).await;
     })
@@ -124,13 +139,9 @@ async fn thinking_expands() {
     thought.parts.insert(0, thinking);
     let mut f = with_messages(vec![thought]).await;
     assert!(!f.finds("a plan"));
-    for message in f.click("▸ Thought") {
-        f.send(message);
-    }
+    f.press_button("▸ Thought");
     assert!(f.finds("a plan"));
-    for message in f.click("▾ Thought") {
-        f.send(message);
-    }
+    f.press_button("▾ Thought");
     assert!(!f.finds("a plan"));
 }
 
