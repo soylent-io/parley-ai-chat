@@ -19,10 +19,10 @@ const USAGE: &str =
 
 Builds the release binary, launches it in the background with a throwaway
 profile, and reports against the targets in footprint-targets.md:
-  binary size; RSS after the window has been open for --settle-secs (default 10);
-  idle CPU over --cpu-secs (default 60) with the window open; RSS --settle-secs
-  after the window was closed. Missed targets are warnings; exits 0 unless the
-  measurement itself fails.";
+  RSS after the window has been open for --settle-secs (default 10); idle CPU
+  over --cpu-secs (default 60) with the window open; RSS --settle-secs after the
+  window was closed. Missed targets are warnings; exits 0 unless the measurement
+  itself fails.";
 
 struct Options {
     build: bool,
@@ -108,14 +108,10 @@ fn footprint(opts: &Options) -> Result<(), String> {
             .join("release")
             .join(format!("parley{}", std::env::consts::EXE_SUFFIX))
     });
-    let binary_bytes = std::fs::metadata(&bin)
-        .map_err(|e| format!("{}: {e}", bin.display()))?
-        .len();
     println!("binary: {}", bin.display());
 
     let run = measure_process(&bin, opts)?;
     let checks = targets.check(&Measurements {
-        binary_bytes,
         rss_window_open_bytes: run.rss_open,
         rss_window_closed_bytes: run.rss_closed,
         idle_cpu_percent: run.cpu_percent,

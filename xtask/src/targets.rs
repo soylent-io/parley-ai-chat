@@ -1,5 +1,5 @@
 //! Footprint targets, parsed from `footprint-targets.md`
-//! (e.g. `release binary ~20 MB`, `RSS ~50 MB with no window open`).
+//! (e.g. `RSS ~50 MB with no window open`).
 //! Targets are desired values, not limits: a miss is a warning.
 
 pub const MB: u64 = 1024 * 1024;
@@ -10,14 +10,12 @@ pub const IDLE_CPU_PERCENT: f64 = 0.5;
 /// Target sizes in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Targets {
-    pub binary: u64,
     pub rss_window_open: u64,
     pub rss_window_closed: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Measurements {
-    pub binary_bytes: u64,
     pub rss_window_open_bytes: u64,
     pub rss_window_closed_bytes: u64,
     pub idle_cpu_percent: f64,
@@ -35,15 +33,13 @@ impl Targets {
     pub fn parse(config: &str) -> Result<Self, String> {
         let text = config.split_whitespace().collect::<Vec<_>>().join(" ");
         Ok(Self {
-            binary: mb_after(&text, "release binary")?,
             rss_window_closed: mb_before(&text, "MB with no window open")?,
             rss_window_open: mb_before(&text, "MB with the main window open")?,
         })
     }
 
-    pub fn check(&self, m: &Measurements) -> [Check; 4] {
+    pub fn check(&self, m: &Measurements) -> [Check; 3] {
         [
-            check_bytes("binary size", m.binary_bytes, self.binary),
             check_bytes(
                 "RSS, window open",
                 m.rss_window_open_bytes,
@@ -78,28 +74,7 @@ pub fn fmt_mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / MB as f64)
 }
 
-fn parse_mb(number: &str) -> Result<u64, String> {
-    number
-        .parse::<u64>()
-        .map(|n| n * MB)
-        .map_err(|e| format!("bad target number {number:?}: {e}"))
-}
-
-/// First number after `prefix`, e.g. `release binary ~20 MB`.
-fn mb_after(text: &str, prefix: &str) -> Result<u64, String> {
-    let start = text
-        .find(prefix)
-        .ok_or_else(|| format!("target {prefix:?} not found"))?
-        + prefix.len();
-    let digits: String = text[start..]
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit())
-        .take_while(char::is_ascii_digit)
-        .collect();
-    parse_mb(&digits)
-}
-
-/// Number right before `suffix`, e.g. `~100 MB with the main window open`.
+/// Number right before `suffix`, e.g. `~80 MB with the main window open`.
 fn mb_before(text: &str, suffix: &str) -> Result<u64, String> {
     let end = text
         .find(suffix)
@@ -108,7 +83,11 @@ fn mb_before(text: &str, suffix: &str) -> Result<u64, String> {
     let start = head
         .rfind(|c: char| !c.is_ascii_digit())
         .map_or(0, |i| i + 1);
-    parse_mb(&head[start..])
+    let number = &head[start..];
+    number
+        .parse::<u64>()
+        .map(|n| n * MB)
+        .map_err(|e| format!("bad target number {number:?}: {e}"))
 }
 
 #[cfg(test)]
@@ -123,7 +102,6 @@ mod tests {
 
     fn within() -> Measurements {
         Measurements {
-            binary_bytes: 20 * MB,
             rss_window_open_bytes: 60 * MB,
             rss_window_closed_bytes: 30 * MB,
             idle_cpu_percent: 0.1,
@@ -135,19 +113,10 @@ mod tests {
         assert_eq!(
             targets(),
             Targets {
-                binary: 20 * MB,
-                rss_window_open: 100 * MB,
+                rss_window_open: 80 * MB,
                 rss_window_closed: 50 * MB,
             }
         );
-    }
-
-    #[test]
-    fn parses_old_budget_wording() {
-        let old = "release binary <= 20 MB, installer <= 25 MB, RSS <= 40 MB with no window open,\n<= 100 MB with the main window open";
-        let targets = Targets::parse(old).unwrap();
-        assert_eq!(targets.binary, 20 * MB);
-        assert_eq!(targets.rss_window_closed, 40 * MB);
     }
 
     #[test]
@@ -163,11 +132,11 @@ mod tests {
     #[test]
     fn misses_are_reported_per_check() {
         let checks = targets().check(&Measurements {
-            binary_bytes: 20 * MB + 1,
+            rss_window_open_bytes: 80 * MB + 1,
             idle_cpu_percent: 0.5,
             ..within()
         });
         let missed: Vec<_> = checks.iter().filter(|c| !c.met).map(|c| c.name).collect();
-        assert_eq!(missed, ["binary size", "idle CPU"]);
+        assert_eq!(missed, ["RSS, window open", "idle CPU"]);
     }
 }
