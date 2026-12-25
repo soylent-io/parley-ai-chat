@@ -15,10 +15,11 @@ use parley_platform::display;
 use parley_platform::single_instance::InstanceHandle;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::background::{InFlight, ShutdownHooks};
 use crate::shortcut::Shortcut;
 use crate::{geometry, theme, ui};
 
-/// How long Quit waits for the core worker before exiting anyway.
+/// How long Quit waits for the core worker and the shutdown hooks before exiting anyway.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Moving or resizing the main window is saved this long after its last change.
 const GEOMETRY_SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -51,6 +52,8 @@ pub enum Message {
     ThemeChanged(ThemePreference),
     KeepInDockChanged(bool),
     Quit,
+    /// Answer to [`Effect::RunShutdownHooks`].
+    ShutdownHooksDone,
     QuitTimedOut,
     /// Open or focus a window (About button, tests).
     ShowWindow(WindowKind),
@@ -92,7 +95,8 @@ pub enum Effect {
     /// Background launch: give focus back to the previously active app.
     ReturnFocus,
     StartQuitTimer,
-    /// End the process (event loop exit).
+    RunShutdownHooks,
+    /// End the process.
     Exit,
     /// macOS: allow the pending `applicationShouldTerminate:`.
     ReplyTerminate,
@@ -175,8 +179,15 @@ impl Windows {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lifecycle {
     Running,
-    Quitting,
+    Quitting(Pending),
     Done,
+}
+
+/// What Quit still waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pending {
+    core: bool,
+    hooks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +216,7 @@ pub struct Deps {
     pub background: bool,
     /// Released on Quit so a relaunch during shutdown starts a fresh instance.
     pub instance: Option<InstanceHandle>,
+    pub shutdown_hooks: ShutdownHooks,
 }
 
 impl Deps {
@@ -217,6 +229,7 @@ impl Deps {
             log_dir: dirs.log_dir(),
             background: false,
             instance: None,
+            shutdown_hooks: ShutdownHooks::default(),
         }
     }
 }
@@ -251,6 +264,9 @@ pub struct App {
     os_theme: Option<Theme>,
     background: bool,
     instance: Option<InstanceHandle>,
+    /// Not tied to a window: replies keep streaming while none is open.
+    in_flight: InFlight,
+    shutdown_hooks: ShutdownHooks,
 }
 
 impl App {
@@ -275,6 +291,8 @@ impl App {
             os_theme: None,
             background: deps.background,
             instance: deps.instance,
+            in_flight: InFlight::default(),
+            shutdown_hooks: deps.shutdown_hooks,
         }
     }
 
@@ -388,12 +406,8 @@ impl App {
                 vec![]
             }
             Message::Quit | Message::Shortcut(_, Shortcut::Quit) => self.quit(),
-            Message::QuitTimedOut => {
-                if self.lifecycle == Lifecycle::Quitting {
-                    tracing::warn!("core worker did not stop in time; exiting anyway");
-                }
-                self.finish_quit()
-            }
+            Message::QuitTimedOut => self.quit_timed_out(),
+            Message::ShutdownHooksDone => self.quit_step_done(|pending| pending.hooks = false),
             Message::ShowWindow(kind) => self.show(kind),
             Message::OpenSettings | Message::Shortcut(_, Shortcut::Settings) => {
                 self.settings_open = true;
@@ -519,7 +533,7 @@ impl App {
             worker::Event::Ready(tx) => {
                 self.core = Some(tx);
                 self.retry_save();
-                if self.lifecycle == Lifecycle::Quitting {
+                if matches!(self.lifecycle, Lifecycle::Quitting(_)) {
                     return self.stop_core();
                 }
                 vec![]
@@ -535,7 +549,7 @@ impl App {
             }
             worker::Event::Stopped => {
                 self.core = None;
-                self.finish_quit()
+                self.quit_step_done(|pending| pending.core = false)
             }
         }
     }
@@ -611,7 +625,9 @@ impl App {
         if self.lifecycle != Lifecycle::Running {
             return vec![];
         }
-        self.lifecycle = Lifecycle::Quitting;
+        let hooks = !self.shutdown_hooks.is_empty();
+        self.lifecycle = Lifecycle::Quitting(Pending { core: true, hooks });
+        self.in_flight.abort_all();
         if let Some(instance) = &self.instance {
             instance.release();
         }
@@ -623,6 +639,9 @@ impl App {
         }
         self.retry_save();
         effects.push(Effect::StartQuitTimer);
+        if hooks {
+            effects.push(Effect::RunShutdownHooks);
+        }
         // Without a core yet, `Ready` stops it.
         if self.core.is_some() {
             effects.extend(self.stop_core());
@@ -639,14 +658,31 @@ impl App {
         {
             vec![]
         } else {
-            self.finish_quit()
+            self.quit_step_done(|pending| pending.core = false)
         }
     }
 
-    fn finish_quit(&mut self) -> Vec<Effect> {
-        if self.lifecycle != Lifecycle::Quitting {
+    /// Updates what Quit waits for and exits once nothing is left.
+    fn quit_step_done(&mut self, done: impl FnOnce(&mut Pending)) -> Vec<Effect> {
+        let Lifecycle::Quitting(pending) = &mut self.lifecycle else {
+            return vec![];
+        };
+        done(pending);
+        if pending.core || pending.hooks {
             return vec![];
         }
+        self.finish_quit()
+    }
+
+    fn quit_timed_out(&mut self) -> Vec<Effect> {
+        let Lifecycle::Quitting(pending) = self.lifecycle else {
+            return vec![];
+        };
+        tracing::warn!(?pending, "shutdown did not finish in time; exiting anyway");
+        self.finish_quit()
+    }
+
+    fn finish_quit(&mut self) -> Vec<Effect> {
         self.lifecycle = Lifecycle::Done;
         if self.terminate_pending {
             vec![Effect::ReplyTerminate]
@@ -710,9 +746,18 @@ impl App {
             Effect::StartQuitTimer => {
                 Task::perform(tokio::time::sleep(QUIT_TIMEOUT), |()| Message::QuitTimedOut)
             }
-            Effect::Exit => iced::exit(),
+            Effect::RunShutdownHooks => Task::perform(self.shutdown_hooks.clone().run(), |()| {
+                Message::ShutdownHooksDone
+            }),
+            // Not `iced::exit`: leaving the event loop waits without limit for
+            // blocking calls, which may hang.
+            Effect::Exit => {
+                tracing::info!("exiting");
+                crate::logging::flush();
+                std::process::exit(0)
+            }
             Effect::ReplyTerminate => {
-                // AppKit exits the process inside this call; `run` never returns.
+                // AppKit exits the process inside this call.
                 tracing::info!("exiting");
                 crate::logging::flush();
                 #[cfg(target_os = "macos")]
@@ -816,6 +861,7 @@ mod tests {
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
+    use crate::background::endless_work;
 
     fn deps(dir: &tempfile::TempDir) -> Deps {
         Deps::new(&AppDirs::in_profile(dir.path()))
@@ -828,6 +874,14 @@ mod tests {
     fn app_on(os: Os) -> (App, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         (App::new(Deps { os, ..deps(&dir) }), dir)
+    }
+
+    fn app_with_hook(os: Os) -> (App, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deps = Deps { os, ..deps(&dir) };
+        deps.shutdown_hooks
+            .register(|| Box::pin(std::future::ready(())));
+        (App::new(deps), dir)
     }
 
     /// Opens the main window and returns its id.
@@ -975,6 +1029,24 @@ mod tests {
     }
 
     #[test]
+    fn work_continues_without_a_window() {
+        let (mut app, _dir) = app_with_hook(Os::MacOs);
+        let work = endless_work();
+        app.in_flight.insert(work.clone());
+        let id = open(&mut app);
+        assert_eq!(
+            app.update(Message::CloseRequested(id)),
+            [Effect::CloseWindow(id)]
+        );
+        assert!(!work.is_aborted());
+        assert!(!app.in_flight.is_empty());
+        // Its messages still update the state.
+        let state = AppState { pings: 1 };
+        app.update(Message::Core(worker::Event::State(state.clone())));
+        assert_eq!(app.core_state(), &state);
+    }
+
+    #[test]
     fn close_request_in_dock_mode_keeps_running() {
         let (mut app, _dir) = app_on(Os::MacOs);
         let id = open(&mut app);
@@ -1072,6 +1144,55 @@ mod tests {
     }
 
     #[test]
+    fn quit_aborts_work_and_waits_for_core_and_hooks() {
+        let stopped = Message::Core(worker::Event::Stopped);
+        for [first, second] in [
+            [stopped.clone(), Message::ShutdownHooksDone],
+            [Message::ShutdownHooksDone, stopped],
+        ] {
+            for (quit, exit) in [
+                (Message::Quit, Effect::Exit),
+                (Message::TerminateRequested, Effect::ReplyTerminate),
+            ] {
+                let (mut app, _dir) = app_with_hook(Os::current());
+                let _rx = with_core(&mut app);
+                let work = endless_work();
+                app.in_flight.insert(work.clone());
+                assert_eq!(
+                    app.update(quit),
+                    [Effect::StartQuitTimer, Effect::RunShutdownHooks]
+                );
+                assert!(work.is_aborted());
+                assert_eq!(app.update(first.clone()), []);
+                assert_eq!(app.update(second.clone()), [exit]);
+            }
+        }
+    }
+
+    #[test]
+    fn quit_timeout_exits_whatever_is_pending() {
+        for (quit, exit) in [
+            (Message::Quit, Effect::Exit),
+            (Message::TerminateRequested, Effect::ReplyTerminate),
+        ] {
+            for finished in [
+                Message::Core(worker::Event::Stopped),
+                Message::ShutdownHooksDone,
+            ] {
+                let (mut app, _dir) = app_with_hook(Os::current());
+                let _rx = with_core(&mut app);
+                app.update(quit.clone());
+                assert_eq!(app.update(finished), []);
+                assert_eq!(
+                    app.update(Message::QuitTimedOut),
+                    std::slice::from_ref(&exit)
+                );
+                assert_eq!(app.update(Message::ShutdownHooksDone), []);
+            }
+        }
+    }
+
+    #[test]
     fn quit_releases_single_instance() {
         let dir = tempfile::tempdir().unwrap();
         let instance = InstanceHandle::default();
@@ -1133,28 +1254,6 @@ mod tests {
         assert_eq!(
             app.update(Message::Quit),
             [Effect::StartQuitTimer, Effect::Exit]
-        );
-    }
-
-    #[test]
-    fn quit_timeout_exits() {
-        let (mut app, _dir) = app();
-        let _rx = with_core(&mut app);
-        app.update(Message::Quit);
-        assert_eq!(app.update(Message::QuitTimedOut), [Effect::Exit]);
-    }
-
-    #[test]
-    fn macos_terminate_replies_instead_of_exit() {
-        let (mut app, _dir) = app();
-        let _rx = with_core(&mut app);
-        assert_eq!(
-            app.update(Message::TerminateRequested),
-            [Effect::StartQuitTimer]
-        );
-        assert_eq!(
-            app.update(Message::Core(worker::Event::Stopped)),
-            [Effect::ReplyTerminate]
         );
     }
 

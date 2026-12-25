@@ -1,6 +1,7 @@
 //! Parley desktop app: startup, lifecycle and UI.
 
 pub mod app;
+pub mod background;
 pub mod geometry;
 pub mod logging;
 pub mod shortcut;
@@ -18,6 +19,7 @@ use parley_core::settings::SettingsStore;
 use parley_platform::single_instance::{self, Instance, InstanceKey, Request};
 
 use crate::app::{App, Deps, Message};
+use crate::background::ShutdownHooks;
 
 pub fn run() -> ExitCode {
     let launch = LaunchOptions::from_env();
@@ -88,6 +90,7 @@ pub fn run() -> ExitCode {
                 background: launch.background,
                 instance: instance.clone(),
                 os: Os::current(),
+                shutdown_hooks: ShutdownHooks::default(),
             });
             let events = os_events.lock().ok().and_then(|mut rx| rx.take());
             let task = Task::batch(
@@ -109,10 +112,7 @@ pub fn run() -> ExitCode {
     .run();
 
     let code = match result {
-        Ok(()) => {
-            tracing::info!("exiting");
-            ExitCode::SUCCESS
-        }
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!(error = %e, "UI failed");
             eprintln!("UI failed: {e}");
