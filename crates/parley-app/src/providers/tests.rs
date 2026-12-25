@@ -1,22 +1,21 @@
-use std::io;
 use std::sync::{Arc, Mutex};
 
 use parley_core::endpoint::Protocol;
 use parley_core::llm::{Capabilities, ChatEvent, ChatProtocol, ChatRequest, NetworkError, Quota};
 use parley_core::settings::SettingsStore;
+use parley_platform::opener::RecordingOpener;
 use parley_platform::secrets::{MemorySecretStore, SecretError, SecretStore};
 
 use super::*;
+use crate::services::Backend;
 
-/// Answers for the fake provider, browser and sign-in.
+/// Answers for the fake provider and sign-in.
 struct Fake {
     verify: Result<(), ProviderError>,
     models: Result<Vec<ModelInfo>, ProviderError>,
     sign_in: Vec<SignInEvent>,
-    browser_works: bool,
     /// Endpoint and key of each created protocol.
     connected: Mutex<Vec<(Endpoint, Option<String>)>>,
-    opened: Mutex<Vec<String>>,
 }
 
 struct FakeProtocol {
@@ -64,15 +63,6 @@ impl Backend for Fake {
     fn sign_in(&self) -> BoxStream<'static, SignInEvent> {
         stream::iter(self.sign_in.clone()).boxed()
     }
-
-    fn open_url(&self, url: &str) -> io::Result<()> {
-        self.opened.lock().unwrap().push(url.to_owned());
-        if self.browser_works {
-            Ok(())
-        } else {
-            Err(io::ErrorKind::NotFound.into())
-        }
-    }
 }
 
 fn model(id: &str) -> ModelInfo {
@@ -89,9 +79,7 @@ fn fake() -> Fake {
         verify: Ok(()),
         models: Ok(vec![model("m-1"), model("m-2")]),
         sign_in: vec![],
-        browser_works: true,
         connected: Mutex::default(),
-        opened: Mutex::default(),
     }
 }
 
@@ -113,7 +101,11 @@ impl Harness {
         let fake = Arc::new(fake);
         let secrets = Arc::new(secrets);
         Self {
-            providers: Providers::new(Services::new(secrets.clone(), fake.clone())),
+            providers: Providers::new(Services::new(
+                secrets.clone(),
+                fake.clone(),
+                Arc::new(RecordingOpener::default()),
+            )),
             settings: Settings::default(),
             fake,
             secrets,
@@ -785,11 +777,13 @@ fn failed_key_deletion_is_reported_if_there_was_a_key() {
 
 #[test]
 fn links_open_in_the_browser() {
-    let mut h = Harness::new(Fake {
-        browser_works: false,
-        ..fake()
+    let mut h = Harness::new(fake());
+    let opener = Arc::new(RecordingOpener {
+        fails: true,
+        ..RecordingOpener::default()
     });
+    h.providers.services.opener = opener.clone();
     h.send(Message::OpenUrl("https://example.com".into()));
-    assert_eq!(*h.fake.opened.lock().unwrap(), ["https://example.com"]);
+    assert_eq!(*opener.opened.lock().unwrap(), ["https://example.com"]);
     assert!(h.providers.error.unwrap().contains("https://example.com"));
 }

@@ -1,13 +1,12 @@
-//! What provider settings and chats need from the outside world.
+//! What the app needs from the outside world: keys, providers and links.
 
-use std::io;
 use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::{ApiKey, ChatProtocol};
-use parley_platform::opener;
+use parley_platform::opener::{Opener, SystemOpener};
 use parley_platform::secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
 use parley_providers::openrouter_auth::SignIn;
 use parley_providers::{Shared, protocol_for};
@@ -18,18 +17,17 @@ use tokio::sync::RwLock;
 pub struct Services {
     pub secrets: Arc<dyn SecretStore>,
     pub backend: Arc<dyn Backend>,
+    pub opener: Arc<dyn Opener>,
     /// Read-locked by each running change of a key.
     changes: Arc<RwLock<()>>,
 }
 
-/// Network and browser access; faked in tests.
+/// Network access; faked in tests.
 pub trait Backend: Send + Sync {
     fn protocol(&self, endpoint: &Endpoint, key: Option<ApiKey>) -> Arc<dyn ChatProtocol>;
     /// Signs in with `OpenRouter` in the browser. Ends after
     /// [`SignInEvent::Finished`]; dropping the stream cancels.
     fn sign_in(&self) -> BoxStream<'static, SignInEvent>;
-    /// Blocking.
-    fn open_url(&self, url: &str) -> io::Result<()>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,10 +40,15 @@ pub enum SignInEvent {
 }
 
 impl Services {
-    pub fn new(secrets: Arc<dyn SecretStore>, backend: Arc<dyn Backend>) -> Self {
+    pub fn new(
+        secrets: Arc<dyn SecretStore>,
+        backend: Arc<dyn Backend>,
+        opener: Arc<dyn Opener>,
+    ) -> Self {
         Self {
             secrets,
             backend,
+            opener,
             changes: Arc::default(),
         }
     }
@@ -55,6 +58,7 @@ impl Services {
         Self::new(
             Arc::new(KeyringStore::default()),
             Arc::new(Online::default()),
+            Arc::new(SystemOpener),
         )
     }
 
@@ -63,6 +67,7 @@ impl Services {
         Self::new(
             Arc::new(MemorySecretStore::default()),
             Arc::new(Online::default()),
+            Arc::new(SystemOpener),
         )
     }
 
@@ -79,6 +84,13 @@ impl Services {
             None
         };
         Ok(self.backend.protocol(endpoint, key))
+    }
+
+    /// Opens a link in the default app. False if it reported an error.
+    pub async fn open_url(&self, url: &str) -> bool {
+        let (opener, url) = (self.opener.clone(), url.to_owned());
+        let result = tokio::task::spawn_blocking(move || opener.open_url(&url));
+        matches!(result.await, Ok(Ok(())))
     }
 
     /// Runs `f` where it may block.
@@ -131,7 +143,7 @@ impl Backend for Online {
                     yield SignInEvent::Waiting(url.clone());
                     // Not awaited: it may block until the browser exits.
                     tokio::task::spawn_blocking(move || {
-                        if let Err(error) = opener::open_url(&url) {
+                        if let Err(error) = SystemOpener.open_url(&url) {
                             tracing::warn!(%error, "cannot open the browser");
                         }
                     });
@@ -142,10 +154,6 @@ impl Backend for Online {
             yield SignInEvent::Finished(result.map_err(|e| e.to_string()));
         }
         .boxed()
-    }
-
-    fn open_url(&self, url: &str) -> io::Result<()> {
-        opener::open_url(url)
     }
 }
 

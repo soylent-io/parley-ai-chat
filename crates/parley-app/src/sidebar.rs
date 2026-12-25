@@ -9,9 +9,11 @@ use std::sync::Arc;
 use iced::Task;
 use iced::widget::operation::{self, AbsoluteOffset};
 use jiff::tz::TimeZone;
+use parley_core::chat::new_session_settings;
 use parley_core::clock::Clock;
-use parley_core::domain::{SessionId, SessionSettings};
+use parley_core::domain::SessionId;
 use parley_core::session_list::{Days, Item, grouped, next_selection};
+use parley_core::settings::Settings;
 use parley_core::store::{Cursor, SessionFilter, SessionPage, SessionSummary, Store, StoreError};
 
 use crate::app::Message;
@@ -494,9 +496,9 @@ impl Sidebar {
         self.place(session);
         self.shown = SessionFilter::Active;
         self.active.scroll = 0.0;
-        let mut effects = self.select(id);
-        effects.push(Effect::ScrollTo(0.0));
-        effects
+        self.selected = Some(id);
+        // Even if it is open: a reused chat has new settings.
+        vec![Effect::Open(Some(id)), Effect::ScrollTo(0.0)]
     }
 
     fn fail(&mut self, what: &'static str, error: &str) {
@@ -761,7 +763,7 @@ fn items_above(items: &[Item], y: f32) -> usize {
 }
 
 /// Turns an effect into a task. Store calls are made here, in order.
-pub fn perform(effect: Effect, store: &Store) -> Task<Message> {
+pub fn perform(effect: Effect, store: &Store, settings: &Settings) -> Task<Message> {
     fn answer<T: Send + 'static>(
         what: &'static str,
         reply: impl Future<Output = parley_core::store::Result<T>> + Send + 'static,
@@ -790,7 +792,7 @@ pub fn perform(effect: Effect, store: &Store) -> Task<Message> {
         ),
         Effect::Create => answer(
             "create a chat",
-            store.empty_session(SessionSettings::default()),
+            store.empty_session(new_session_settings(settings)),
             Event::Created,
         ),
         Effect::Rename { id, title } => {

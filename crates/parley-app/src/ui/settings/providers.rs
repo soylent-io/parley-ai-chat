@@ -14,6 +14,7 @@ use crate::app;
 use crate::providers::form::{Busy, Form, FormError};
 use crate::providers::{FormMessage, Message, Providers, Status};
 use crate::ui::map_events::without_shortcuts;
+use crate::ui::style::{body, small};
 
 /// Wide enough for a base URL.
 const FORM_WIDTH: f32 = 480.0;
@@ -31,16 +32,6 @@ pub fn view<'a>(providers: &'a Providers, settings: &'a Settings) -> Element<'a,
     section("Providers")
         .push(content.map(app::Message::Providers))
         .into()
-}
-
-fn body<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(content).size(STYLE.text_size)
-}
-
-fn small<'a>(content: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(content)
-        .size(STYLE.small_text_size)
-        .wrapping(text::Wrapping::WordOrGlyph)
 }
 
 fn action(label: &str, message: impl Into<Option<Message>>) -> button::Button<'_, Message> {
@@ -361,7 +352,7 @@ mod tests {
     use iced_test::simulator;
 
     use super::*;
-    use crate::providers::Services;
+    use crate::services::Services;
 
     fn providers() -> Providers {
         Providers::new(Services::in_memory())

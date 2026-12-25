@@ -3,7 +3,6 @@
 //! [`Providers::update`] is pure and returns [`Effect`]s; [`Providers::perform`] runs them.
 
 pub mod form;
-mod services;
 
 use std::collections::HashMap;
 
@@ -16,8 +15,8 @@ use parley_core::llm::{ApiKey, EndpointContext, ErrorKind, ModelInfo, ProviderEr
 use parley_core::settings::Settings;
 use parley_providers::preset::{self, KeyRequirement};
 
+use crate::services::{Services, SignInEvent};
 use form::{Busy, Form, FormError};
-pub use services::{Backend, Services, SignInEvent};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -549,9 +548,7 @@ async fn run_once(effect: Effect, services: Services) -> Option<Message> {
             Message::Failed(format!("The API key of {name} was not deleted. {error}"))
         }
         Effect::OpenUrl(url) => {
-            let link = url.clone();
-            let open = move || services.backend.open_url(&link);
-            if let Ok(Ok(())) = tokio::task::spawn_blocking(open).await {
+            if services.open_url(&url).await {
                 return None;
             }
             Message::Failed(format!("Cannot open {url} in the browser."))

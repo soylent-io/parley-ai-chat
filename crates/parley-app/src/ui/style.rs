@@ -1,5 +1,7 @@
 //! Spacing and font sizes per OS, close to each platform's defaults.
 
+use iced::widget::text;
+use iced::widget::text::{IntoFragment, Text, Wrapping};
 use parley_core::os::Os;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,3 +48,15 @@ pub const fn for_os(os: Os) -> Style {
 }
 
 pub const STYLE: Style = for_os(Os::current());
+
+pub fn body<'a>(content: impl IntoFragment<'a>) -> Text<'a> {
+    text(content)
+        .size(STYLE.text_size)
+        .wrapping(Wrapping::WordOrGlyph)
+}
+
+pub fn small<'a>(content: impl IntoFragment<'a>) -> Text<'a> {
+    text(content)
+        .size(STYLE.small_text_size)
+        .wrapping(Wrapping::WordOrGlyph)
+}

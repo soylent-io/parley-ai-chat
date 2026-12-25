@@ -6,11 +6,14 @@
 
 use std::time::{Duration, Instant};
 
+use iced::advanced::renderer::Headless;
 use iced::{Size, Theme};
+use iced_test::runtime::user_interface::{self, UserInterface};
 use parley_app::app::{App, Deps, Effect, Message, WindowKind};
-use parley_app::{geometry, sidebar};
+use parley_app::{chat, geometry, sidebar};
 use parley_core::dirs::AppDirs;
 use parley_core::domain::SessionSettings;
+use parley_core::samples::add_long_chat;
 use parley_core::store::Store;
 
 #[test]
@@ -88,6 +91,69 @@ async fn long_session_list() {
     println!("RSS after scrolling: {}", rss());
     report("update and layout", updates);
     report("frame @2x", frames);
+}
+
+/// Opens and draws a chat with 200 messages.
+#[tokio::test]
+#[ignore = "manual benchmark"]
+async fn long_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let session = add_long_chat(&store).await.unwrap();
+    let messages = store.list_messages(session).await.unwrap();
+    let session = store.session(session).await.unwrap();
+    let mut app = App::new(Deps::new(&AppDirs::in_profile(dir.path())));
+    let id = iced::window::Id::unique();
+    app.update(Message::WindowOpened(WindowKind::Main, id));
+    app.update(Message::ChatsOpened(Ok(store)));
+    let effects = app.update(Message::SessionOpened(Some(session.id)));
+    let load = effects.iter().find_map(|effect| match effect {
+        Effect::Chat(chat::Effect::Load(load, _)) => Some(*load),
+        _ => None,
+    });
+    let loaded = chat::Event::Loaded(load.unwrap(), Ok((session, messages)));
+    println!("RSS before opening: {}", rss());
+    let start = Instant::now();
+    app.update(Message::ChatEvent(loaded));
+    report("parse", vec![start.elapsed()]);
+
+    let ui = |app| {
+        iced_test::Simulator::<Message>::with_size(
+            iced::Settings::default(),
+            geometry::DEFAULT_SIZE,
+            app,
+        )
+    };
+    let start = Instant::now();
+    ui(app.view(id)).snapshot(&Theme::Light).unwrap();
+    report("first view, layout and frame @2x", vec![start.elapsed()]);
+    // As after each message: the widgets keep their state.
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::default(),
+        iced::Pixels(14.0),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut cache = user_interface::Cache::new();
+    let mut times = Vec::new();
+    for _ in 0..20 {
+        let start = Instant::now();
+        let view = app.view(id);
+        let ui = UserInterface::build(view, geometry::DEFAULT_SIZE, cache, &mut renderer);
+        times.push(start.elapsed());
+        cache = ui.into_cache();
+    }
+    report("first view and layout", vec![times.remove(0)]);
+    report("view and layout", times);
+    let mut ui = ui(app.view(id));
+    let times = (0..20).map(|_| {
+        let start = Instant::now();
+        ui.snapshot(&Theme::Light).unwrap();
+        start.elapsed()
+    });
+    report("frame @2x", times.collect());
+    println!("RSS: {}", rss());
 }
 
 fn report(label: &str, mut times: Vec<Duration>) {

@@ -11,7 +11,7 @@ use parley_core::session_list::{Group, Item};
 use parley_core::store::{SessionFilter, SessionSummary};
 
 use super::map_events::{with_ctrl_click, without_shortcuts};
-use super::style::STYLE;
+use super::style::{STYLE, small};
 use crate::app::Message;
 use crate::sidebar::{
     Action, Event, HEADER_HEIGHT, LIST_ID, RENAME_ID, ROW_HEIGHT, Rename, Sidebar, items_height,
@@ -76,12 +76,9 @@ pub fn view(sidebar: &Sidebar) -> Element<'_, Message> {
         Os::Windows | Os::Linux => list.into(),
     };
 
-    let error = sidebar.error().map(|error| {
-        text(error)
-            .size(STYLE.small_text_size)
-            .style(text::danger)
-            .wrapping(text::Wrapping::WordOrGlyph)
-    });
+    let error = sidebar
+        .error()
+        .map(|error| small(error).style(text::danger));
     let footer = |label, message| {
         button(text(label).size(STYLE.text_size))
             .style(button::text)

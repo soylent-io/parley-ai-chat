@@ -11,6 +11,8 @@ use parley_core::os::Os;
 use parley_core::session_list::Group;
 use parley_core::store::NewMessage;
 
+use parley_core::domain::SessionSettings;
+
 use super::*;
 use crate::app::{self, App, Deps, WindowKind};
 

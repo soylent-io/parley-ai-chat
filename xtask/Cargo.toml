@@ -8,8 +8,9 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+futures.workspace = true
 sysinfo.workspace = true
-parley-core.workspace = true
+parley-core = { workspace = true, features = ["test-support"] }
 parley-platform.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

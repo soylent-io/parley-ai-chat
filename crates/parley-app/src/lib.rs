@@ -2,9 +2,11 @@
 
 pub mod app;
 pub mod background;
+pub mod chat;
 pub mod geometry;
 pub mod logging;
 pub mod providers;
+pub mod services;
 pub mod shortcut;
 pub mod sidebar;
 pub mod theme;
@@ -25,7 +27,7 @@ use parley_platform::single_instance::{self, Instance, InstanceKey, Request};
 
 use crate::app::{App, Deps, Message};
 use crate::background::ShutdownHooks;
-use crate::providers::Services;
+use crate::services::Services;
 
 pub fn run() -> ExitCode {
     let launch = LaunchOptions::from_env();
@@ -89,6 +91,8 @@ pub fn run() -> ExitCode {
     shutdown_hooks.register(move || key_changes.clone().changes_finished().boxed());
     let os_events = Arc::new(Mutex::new(Some(rx)));
 
+    #[cfg(target_os = "macos")]
+    ui::fonts::add_bold();
     let result = iced::daemon(
         move || {
             #[cfg(target_os = "macos")]

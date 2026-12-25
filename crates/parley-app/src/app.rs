@@ -23,7 +23,9 @@ use parley_platform::tray::{Recorder, Tray, TrayEvent, Unavailable};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::background::{InFlight, ShutdownHooks};
-use crate::providers::{self, Providers, Services};
+use crate::chat::{self, Chat};
+use crate::providers::{self, Providers};
+use crate::services::Services;
 use crate::shortcut::Shortcut;
 use crate::sidebar::{self, Sidebar};
 use crate::tray::{self, MenuAction};
@@ -83,6 +85,8 @@ pub enum Message {
     /// This session got a message, a title or another change made elsewhere:
     /// updates its row in the sidebar.
     SessionChanged(SessionId),
+    Chat(chat::Action),
+    ChatEvent(chat::Event),
     /// A button of the dialog.
     DialogChoice(Choice),
     DialogKey(window::Id, DialogKey),
@@ -144,6 +148,7 @@ pub enum Effect {
     /// Deliver [`Message::CreateTray`] once the event loop runs.
     CreateTray,
     Providers(providers::Effect),
+    Chat(chat::Effect),
 }
 
 /// The app's windows, at most one of each.
@@ -369,10 +374,12 @@ pub struct App {
     in_flight: InFlight,
     shutdown_hooks: ShutdownHooks,
     sidebar: Sidebar,
+    chat: Chat,
     /// While it is open, only it, the tray, Quit and closing the window react.
     /// The tray's Settings… cancels it.
     dialog: Option<Confirm>,
     providers: Providers,
+    services: Services,
 }
 
 impl App {
@@ -403,9 +410,11 @@ impl App {
             tray: TrayState::Pending(deps.tray),
             in_flight: InFlight::default(),
             shutdown_hooks: deps.shutdown_hooks,
+            chat: Chat::new(deps.clock.clone()),
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
             dialog: None,
-            providers: Providers::new(deps.services),
+            providers: Providers::new(deps.services.clone()),
+            services: deps.services,
         }
     }
 
@@ -438,6 +447,10 @@ impl App {
         &self.sidebar
     }
 
+    pub fn chat(&self) -> &Chat {
+        &self.chat
+    }
+
     /// `None` lets iced follow the system theme.
     pub fn theme(&self) -> Option<Theme> {
         theme::resolve(self.settings.theme, self.os_theme.clone())
@@ -455,6 +468,21 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         tracing::debug!(message = %message.name(), "update");
+        let was_shown = self.is_chat_shown();
+        let mut effects = self.handle(message);
+        if !was_shown && self.is_chat_shown() {
+            let shown = self.chat.shown();
+            effects.extend(self.chat_effects(shown));
+        }
+        effects
+    }
+
+    fn is_chat_shown(&self) -> bool {
+        let is_open = matches!(self.windows.get(WindowKind::Main), WindowState::Open(_));
+        is_open && !self.settings_open
+    }
+
+    fn handle(&mut self, message: Message) -> Vec<Effect> {
         match message {
             Message::Core(event) => self.on_core_event(event),
             Message::ChatsOpened(result) => self.chats_opened(result),
@@ -470,22 +498,7 @@ impl App {
             Message::WindowOpened(_, id) if self.lifecycle != Lifecycle::Running => {
                 vec![Effect::CloseWindow(id)]
             }
-            Message::WindowOpened(kind, id) => {
-                self.windows.set(kind, WindowState::Open(id));
-                let mut effects = vec![Effect::SetWindowIcon(id)];
-                effects.extend(self.detect_theme());
-                if kind == WindowKind::Main {
-                    effects.push(Effect::ReadGeometry(id));
-                }
-                // macOS does not activate the app for a new window: opened while
-                // another app is active, it would sit behind that app.
-                effects.push(if self.background {
-                    Effect::ReturnFocus
-                } else {
-                    Effect::FocusWindow(id)
-                });
-                effects
-            }
+            Message::WindowOpened(kind, id) => self.window_opened(kind, id),
             Message::CloseRequested(id) => self.close_requested(id),
             Message::CloseWindow(kind) => match self.windows.get(kind) {
                 WindowState::Open(id) => self.close_window(id),
@@ -538,12 +551,21 @@ impl App {
             }
             Message::Shortcut(id, shortcut) => self.on_shortcut(id, shortcut),
             Message::Sidebar(action) => self.on_sidebar_action(&action),
-            Message::SidebarEvent(event) => {
-                let effects = self.sidebar.on_event(event);
-                self.sidebar_effects(effects)
+            Message::SidebarEvent(event) => self.on_sidebar_event(event),
+            Message::SessionOpened(id) => {
+                let effects = self.chat.open(id);
+                self.chat_effects(effects)
             }
-            // The chat pane shows the sidebar's selected session.
-            Message::SessionOpened(_) => vec![],
+            // Nothing reaches the pane under a dialog.
+            Message::Chat(_) if self.dialog.is_some() => vec![],
+            Message::Chat(action) => {
+                let effects = self.chat.act(action, &self.settings);
+                self.chat_effects(effects)
+            }
+            Message::ChatEvent(event) => {
+                let effects = self.chat.on_event(event);
+                self.chat_effects(effects)
+            }
             Message::SessionChanged(id) => vec![Effect::Sidebar(sidebar::Effect::Reread(id))],
             Message::DialogChoice(choice) => self.close_dialog(choice),
             Message::DialogKey(id, key) => self.on_dialog_key(id, key),
@@ -553,6 +575,23 @@ impl App {
             }
             Message::Tray(event) => self.on_tray(&event),
         }
+    }
+
+    fn window_opened(&mut self, kind: WindowKind, id: window::Id) -> Vec<Effect> {
+        self.windows.set(kind, WindowState::Open(id));
+        let mut effects = vec![Effect::SetWindowIcon(id)];
+        effects.extend(self.detect_theme());
+        if kind == WindowKind::Main {
+            effects.push(Effect::ReadGeometry(id));
+        }
+        // macOS does not activate the app for a new window: opened while
+        // another app is active, it would sit behind that app.
+        effects.push(if self.background {
+            Effect::ReturnFocus
+        } else {
+            Effect::FocusWindow(id)
+        });
+        effects
     }
 
     fn create_tray(&mut self) {
@@ -645,6 +684,27 @@ impl App {
         }
         let effects = self.sidebar.act(action);
         self.sidebar_effects(effects)
+    }
+
+    fn on_sidebar_event(&mut self, event: sidebar::Event) -> Vec<Effect> {
+        let deleted = match event {
+            sidebar::Event::Deleted(id) => self.chat.forget(id),
+            _ => vec![],
+        };
+        let mut effects = self.chat_effects(deleted);
+        let changes = self.sidebar.on_event(event);
+        effects.extend(self.sidebar_effects(changes));
+        effects
+    }
+
+    fn chat_effects(&self, effects: Vec<chat::Effect>) -> Vec<Effect> {
+        // What is typed belongs to the dialog or the title.
+        let is_typing = self.dialog.is_some() || self.sidebar.renaming().is_some();
+        effects
+            .into_iter()
+            .filter(|effect| !is_typing || *effect != chat::Effect::FocusComposer)
+            .map(Effect::Chat)
+            .collect()
     }
 
     fn sidebar_effects(&mut self, effects: Vec<sidebar::Effect>) -> Vec<Effect> {
@@ -930,6 +990,7 @@ impl App {
         }
         let hooks = !self.shutdown_hooks.is_empty();
         self.lifecycle = Lifecycle::Quitting(Pending { core: true, hooks });
+        let unsaved = self.chat.quit();
         self.in_flight.abort_all();
         self.providers.stop();
         if let Some(instance) = &self.instance {
@@ -937,7 +998,8 @@ impl App {
         }
         // Before the process exits, or Windows keeps showing a dead icon.
         self.tray = TrayState::Absent;
-        let mut effects = Vec::new();
+        // Before the hook that waits for the store.
+        let mut effects = self.chat_effects(unsaved);
         for kind in WindowKind::ALL {
             if let WindowState::Open(id) = self.windows.get(kind) {
                 effects.extend(self.close_window(id));
@@ -1079,9 +1141,10 @@ impl App {
             // Focusing a widget that does not exist leaves none focused.
             Effect::Unfocus => iced::widget::operation::focus(iced::widget::Id::unique()),
             Effect::Sidebar(effect) => match &self.chats {
-                Chats::Open(store) => sidebar::perform(effect, store),
+                Chats::Open(store) => sidebar::perform(effect, store, &self.settings),
                 _ => Task::none(),
             },
+            Effect::Chat(effect) => self.perform_chat(effect),
             Effect::CreateTray => Task::done(Message::CreateTray),
             Effect::Providers(effect) => self.providers.perform(effect).map(Message::Providers),
             Effect::ScheduleGeometrySave => {
@@ -1093,6 +1156,29 @@ impl App {
                 task
             }
         }))
+    }
+
+    fn perform_chat(&mut self, effect: chat::Effect) -> Task<Message> {
+        match effect {
+            chat::Effect::Stream(step) => {
+                let session = step.session();
+                let stream = chat::stream_reply(*step, self.services.clone());
+                let (task, handle) = Task::stream(stream).abortable();
+                let id = self.in_flight.insert(handle);
+                self.chat.streaming_as(session, id);
+                task
+            }
+            chat::Effect::EndStream(id) => {
+                if let Some(handle) = self.in_flight.remove(id) {
+                    handle.abort();
+                }
+                Task::none()
+            }
+            effect => match &self.chats {
+                Chats::Open(store) => chat::perform(effect, store, &self.services),
+                _ => Task::none(),
+            },
+        }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -1146,6 +1232,8 @@ impl App {
         }
         ui::main_window(&ui::MainView {
             sidebar: &self.sidebar,
+            chat: &self.chat,
+            theme: self.theme().unwrap_or(Theme::Light),
             dialog: self.dialog.as_ref(),
             settings_open: self.settings_open,
             settings: &self.settings,

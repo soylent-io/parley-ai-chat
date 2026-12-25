@@ -25,6 +25,7 @@ async-stream.workspace = true
 dark-light.workspace = true
 futures.workspace = true
 iced.workspace = true
+iced_highlighter.workspace = true
 jiff.workspace = true
 tokio.workspace = true
 tracing.workspace = true

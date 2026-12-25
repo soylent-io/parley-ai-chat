@@ -1,8 +1,11 @@
 //! Views.
 
 pub mod about;
+mod chat;
 pub mod chats_error;
 pub mod confirm;
+#[cfg(target_os = "macos")]
+pub mod fonts;
 mod map_events;
 pub mod settings;
 mod sidebar;
@@ -10,15 +13,15 @@ pub mod style;
 
 use std::path::Path;
 
-use iced::widget::{Stack, center, row, rule, text};
-use iced::{Element, Length};
+use iced::widget::{Stack, row, rule};
+use iced::{Element, Length, Theme};
 use parley_core::settings::Settings;
 
 use crate::app::Message;
+use crate::chat::Chat;
 use crate::providers::Providers;
-use crate::sidebar::{Sidebar, title};
+use crate::sidebar::Sidebar;
 use confirm::Confirm;
-use style::STYLE;
 
 /// Full app name: main window title, About window.
 pub const APP_NAME: &str = "Parley - AI Chat";
@@ -28,6 +31,9 @@ pub const SHORT_NAME: &str = "parley";
 /// What the main window shows.
 pub struct MainView<'a> {
     pub sidebar: &'a Sidebar,
+    pub chat: &'a Chat,
+    /// Colours the Markdown.
+    pub theme: Theme,
     /// Covers everything else.
     pub dialog: Option<&'a Confirm>,
     pub settings_open: bool,
@@ -42,8 +48,7 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let pane = if view.settings_open {
         settings::view(view)
     } else {
-        let label = view.sidebar.selected().map_or("No chat selected", title);
-        center(text(label).size(STYLE.text_size)).into()
+        chat::view(view.chat, view.settings, &view.theme)
     };
     let window = row![sidebar::view(view.sidebar), rule::vertical(1), pane]
         .width(Length::Fill)
