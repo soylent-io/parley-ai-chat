@@ -13,6 +13,16 @@ A small, native AI chat app for macOS, Windows and Linux, built with Rust and [i
 - Per-chat model switching, system prompts, edit and regenerate, search
 - API keys stored in the OS keychain; chats stay on this computer
 
+## Closing and quitting
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Close the main window | Keeps running in the Dock, replies continue; a click on the Dock icon or a second launch reopens the window | Quits | Quits |
+| Close shortcut | Cmd-W | Alt-F4 | That of the desktop |
+| Quit | Cmd-Q, app menu, Dock menu, logout | Close the main window, Ctrl-Q | Close the main window, Ctrl-Q |
+
+On macOS, turn off Settings → Window → "Keep running in the Dock when the window is closed" to quit on close. Quitting stops replies in progress and everything the app started; it takes at most 5 seconds.
+
 ## Supported providers
 
 First release (free tiers):
