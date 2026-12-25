@@ -54,14 +54,14 @@ The release build's footprint (resident memory, idle CPU) SHALL be measurable on
 ## ADDED Requirements
 
 ### Requirement: Window geometry persists
-The application SHALL restore the main window's last size and, where the platform lets clients position windows, its last position. A saved position that is not on any connected monitor SHALL be ignored and the window centered. The size SHALL never be below 720×480 logical pixels.
+The application SHALL restore the main window's last size and, where the platform lets clients position windows, its last position. On macOS and Windows a saved position that is not on any connected monitor SHALL be ignored and the window centered; on Linux X11 the window manager places such a window. The size SHALL never be below 720×480 logical pixels.
 
 #### Scenario: Restore after restart
 - **WHEN** the user resizes and moves the window, quits and launches again on macOS, Windows or Linux X11
 - **THEN** the window opens with the previous size and position
 
 #### Scenario: Monitor removed
-- **WHEN** the saved position lies on a monitor that is no longer connected
+- **WHEN** the saved position lies on a monitor that is no longer connected, on macOS or Windows
 - **THEN** the window opens centered with the saved size
 
 #### Scenario: Wayland

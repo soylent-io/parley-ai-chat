@@ -29,7 +29,7 @@ None.
 
 - `parley-app`: `ui/` (sidebar, chat pane, settings view), `app.rs` (view routing, geometry tracking, shortcuts), autostart wiring removed.
 - `parley-core`: `Settings` gains `window` geometry, loses `start_at_login`; `Redacted<T>`.
-- `parley-platform`: `autostart.rs` removed; Windows focus restore and monitor check (`windows-sys`).
+- `parley-platform`: `autostart.rs` removed; Windows focus restore (`windows-sys`); monitor check on macOS and Windows.
 - Dependencies: `auto-launch` removed; `windows-sys` added (Windows only).
 - `footprint-targets.md`, `docs/footprint.md`, `docs/troubleshooting.md`, `README.md`.
 - No new crates: `parley-providers` and `parley-mcp` are created by changes 5 and 18.
