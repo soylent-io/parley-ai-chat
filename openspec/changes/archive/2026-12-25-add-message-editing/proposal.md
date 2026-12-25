@@ -20,6 +20,6 @@ A typo or a vague question in an earlier message currently means starting a new 
 
 ## Impact
 
-- `parley-core`: `chat::truncate_after` planning (which messages and attachment references go), store call deleting messages after a given one in one transaction (attachment GC from change 4).
+- `parley-core`: `chat::plan_edit` and `chat::plan_regenerate` (which messages go), `NewTurn::edit` in the store's `begin_turn` transaction (attachment GC from change 4).
 - `parley-app`: inline editor on user messages, Regenerate button on the last assistant message, confirmation overlay.
 - Reuses sending/streaming from change 8 and attachment checks from change 9. No new dependencies.
