@@ -29,10 +29,6 @@ tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 
-# The window icon.
-[target.'cfg(windows)'.dependencies]
-png = "0.18"
-
 # Embeds the app icon and version info in parley.exe (Start-menu and Explorer icons).
 # Not host-gated: scripts/dist.sh cross-builds the Windows exe on Linux (cargo xwin).
 [build-dependencies]

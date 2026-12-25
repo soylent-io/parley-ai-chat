@@ -8,23 +8,17 @@ use crate::app::Message;
 /// [`crate::app::Effect::SetWindowIcon`] runs.
 #[cfg(windows)]
 pub fn at_creation() -> Option<window::Icon> {
-    decode(include_bytes!(
-        "../../../packaging/icons/hicolor/32x32/apps/io.soylent.parley.png"
-    ))
-    .inspect_err(|e| tracing::warn!("window icon: {e}"))
-    .ok()
-}
-
-#[cfg(windows)]
-fn decode(png: &[u8]) -> Result<window::Icon, String> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
-    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
-    let size = reader.output_buffer_size().ok_or("icon too large")?;
-    let mut pixels = vec![0; size];
-    let info = reader.next_frame(&mut pixels).map_err(|e| e.to_string())?;
-    pixels.truncate(info.buffer_size());
-    window::icon::from_rgba(pixels, info.width, info.height).map_err(|e| e.to_string())
+    let asset = parley_platform::tray::icons::Asset {
+        png: include_bytes!("../../../packaging/icons/hicolor/32x32/apps/io.soylent.parley.png"),
+        template: false,
+    };
+    asset
+        .decode()
+        .and_then(|rgba| {
+            window::icon::from_rgba(rgba.pixels, rgba.width, rgba.height).map_err(|e| e.to_string())
+        })
+        .inspect_err(|e| tracing::warn!("window icon: {e}"))
+        .ok()
 }
 
 /// Gives window `id` the exe's embedded icon (see
