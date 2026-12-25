@@ -65,9 +65,10 @@ Dependency direction: `parley-app` → everything; `parley-providers` → `parle
 
 ## Domain model (parley-core)
 
-- `Session` — id (UUID), title, `created_at`, `updated_at`, `archived_at` (`None` = active), `endpoint_id`, `model`, optional system prompt.
+- `Session` — id (UUID), title, `created_at`, `updated_at`, `archived_at` (`None` = active), `endpoint_id`, `model`, `params` (`llm::Params`; unset = the provider's default), optional system prompt.
 - `Message` — id, `session_id`, `role` (`User`, `Assistant`, `Tool`), `parts` (text; thinking with signature; `ToolUse{id, name, input}` on assistant messages; `ToolResult{tool_use_id, content, is_error}` on tool messages), `attachments` (ids), `created_at`, `status` (`Complete`, `Streaming`, `Stopped`, `Failed{error}`), token usage (optional), model that produced it.
 - `Attachment` — id, `sha256`, file name, media type, byte size, `kind` (`Image`, `Text`, `Pdf`, `Other`).
+- `ModelList` — an endpoint's models with their capabilities and when they were fetched; cached in the store, refreshed after 24 hours.
 - `Endpoint` — one configured provider connection: id, display name, `protocol` (`Ollama` | `Gemini` | `OpenAiCompatible`; `Anthropic` from change 6), base URL, preset id, default model, `needs_key`; the key is in the keychain under the endpoint id.
 - `McpServer` — id, name, transport (`Stdio{command, args, env, cwd}` | `Http{url, headers, auth: None | OAuth}`), start policy (on first use | on app start), enabled, per-tool settings (enabled, approval: `Ask` | `Always allow`); secret env values, headers and OAuth tokens are in the keychain.
 - `Session` additionally holds the set of enabled MCP servers/tools for that chat (defaults from settings).

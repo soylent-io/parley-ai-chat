@@ -2,7 +2,7 @@
 
 Settings → Providers adds, verifies, edits and removes connections to model providers ("endpoints"). Pick a provider, enter what its form asks for, and Save: Parley checks the connection first and then lists the models to choose a default from. If the check fails for a reason other than the key, permission or quota, "Save anyway" keeps the endpoint (e.g. Ollama is not started yet).
 
-The first endpoint becomes the default for new chats; "Make default" changes that. Several endpoints of the same provider may exist.
+The first endpoint becomes the default for new chats; "Make default" changes that, as does Settings → New chats (see [models.md](models.md)). Several endpoints of the same provider may exist.
 
 ## Ollama
 

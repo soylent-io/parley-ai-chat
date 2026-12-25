@@ -1,6 +1,6 @@
 # Chatting
 
-Choose a chat in the sidebar or press **+ New chat**, type at the bottom and press Enter. New chats use the default provider and its default model (Settings → Providers, see [providers.md](providers.md)). If a chat's provider was removed, the default one answers and stays with the chat.
+Choose a chat in the sidebar or press **+ New chat**, type at the bottom and press Enter. The provider, model and parameters are above the messages, see [models.md](models.md). If a chat's provider was removed, the default one answers and stays with the chat.
 
 | In the message field | |
 |---|---|

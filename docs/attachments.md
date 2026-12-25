@@ -36,7 +36,7 @@ Text files work with every model. For images and PDFs it depends on the provider
 | Ollama | Models with vision | No |
 | Custom | Sent; the server decides | No |
 
-If the model does not accept a new attachment, nothing is sent. The message above the field names the files; remove them or use another model. If the model does not accept an attachment of an *earlier* message, for example because the provider changed, it gets a note instead of the file, and Parley says so above the message field.
+If the model does not accept a new attachment, nothing is sent. The message above the field names the files; remove them or use another model. If the model does not accept an attachment of an *earlier* message, for example because you chose another one, it gets a note instead of the file, and Parley says so above the message field.
 
 ## In the chat
 
