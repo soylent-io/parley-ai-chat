@@ -22,7 +22,7 @@ After change 8 every session uses the default endpoint and its default model, wi
 
 ## Impact
 
-- `parley-core`: `SessionParams` on `Session`; `chat::build_request` passes them into `ChatRequest.params`; settings `[new_session]` defaults.
+- `parley-core`: `Params` on `Session`; `chat::build_request` passes them into `ChatRequest.params`; settings `[new_session]` defaults.
 - Store (change 4): migration adding `sessions.params` (JSON) and table `model_cache`.
 - `parley-providers`: protocols accept cached `ModelInfo` so `capabilities()` works before the first network call.
 - `parley-app`: `src/ui/chat/header.rs` (picker, parameters panel), Settings section "New chats".
