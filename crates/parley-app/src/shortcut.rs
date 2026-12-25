@@ -16,6 +16,8 @@ pub enum Shortcut {
     Escape,
     /// Cmd-N or Ctrl-N.
     NewChat,
+    /// Cmd-K or Ctrl-K.
+    Search,
     /// Cmd-Option-Up or Ctrl-Alt-Up.
     PreviousChat,
     /// Cmd-Option-Down or Ctrl-Alt-Down.
@@ -58,6 +60,7 @@ impl Shortcut {
             'a' if shift => Some(Self::ArchiveChat),
             _ if shift => None,
             'n' => Some(Self::NewChat),
+            'k' => Some(Self::Search),
             'q' if os != Os::MacOs => Some(Self::Quit),
             'w' if os == Os::MacOs => Some(Self::CloseWindow),
             ',' => Some(Self::Settings),
@@ -154,6 +157,9 @@ mod tests {
             let (alt, shift, none) = (Modifiers::ALT, Modifiers::SHIFT, Modifiers::empty());
             assert_eq!(press(os, "n", command), Some(Shortcut::NewChat));
             assert_eq!(press(os, "n", command | shift), None);
+            assert_eq!(press(os, "k", command), Some(Shortcut::Search));
+            assert_eq!(press(os, "k", none), None);
+            assert_eq!(press(os, "k", command | shift), None);
             let archive = Some(Shortcut::ArchiveChat);
             assert_eq!(press(os, "A", command | shift), archive);
             assert_eq!(press(os, "a", command), None, "selects all text");

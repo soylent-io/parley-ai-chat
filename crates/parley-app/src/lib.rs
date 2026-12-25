@@ -8,9 +8,12 @@ pub mod logging;
 pub mod models;
 mod new_chats;
 mod providers;
+mod reveal;
 pub mod services;
 pub mod shortcut;
 pub mod sidebar;
+#[cfg(test)]
+mod testing;
 pub mod theme;
 pub mod tray;
 pub mod ui;

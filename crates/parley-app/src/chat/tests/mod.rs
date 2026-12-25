@@ -3,6 +3,7 @@
 mod attachments;
 mod editing;
 mod header;
+mod matches;
 mod pane;
 
 use std::collections::VecDeque;
@@ -36,6 +37,7 @@ use super::*;
 use crate::app::{self, App, Deps, WindowKind};
 use crate::services::{Backend, SignInEvent};
 use crate::sidebar;
+use crate::testing::first_message;
 use crate::ui::confirm::Choice;
 
 type Answer = Result<ChatEvent, ProviderError>;
@@ -657,23 +659,20 @@ async fn reply_is_saved_while_it_streams() {
     f.assert_stored().await;
 }
 
+fn no_models() -> Models {
+    let clock = Arc::new(parley_core::clock::SystemClock);
+    Models::new(clock, jiff::tz::TimeZone::system)
+}
+
 #[tokio::test(start_paused = true)]
 async fn save_is_due_after_three_seconds() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let (session, reply) = (SessionId::generate(), MessageId::generate());
     let effect = Effect::SaveLater(session, reply);
-    let models = Models::new(
-        Arc::new(parley_core::clock::SystemClock),
-        jiff::tz::TimeZone::system,
-    );
-    let start = tokio::time::Instant::now();
-    let mut actions =
-        into_stream(perform(effect, &store, &Services::in_memory(), &models)).unwrap();
-    let Some(RuntimeAction::Output(message)) = actions.next().await else {
-        panic!("no message");
-    };
-    assert_eq!(start.elapsed().as_secs(), 3);
+    let task = perform(effect, &store, &Services::in_memory(), &no_models());
+    let (message, time) = first_message(task).await;
+    assert_eq!(time.as_secs(), 3);
     assert!(matches!(
         message,
         Message::ChatEvent(Event::SaveDue(s, r)) if (s, r) == (session, reply)

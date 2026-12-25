@@ -584,6 +584,18 @@ async fn preview_opens_and_closes() {
 }
 
 #[tokio::test]
+async fn search_result_closes_the_preview() {
+    let (mut f, session) = with_history().await;
+    f.until(|f| f.thumbnails() == 1).await;
+    let message = &f.open().messages[0].message;
+    let (message, image) = (message.id, message.attachments[0]);
+    f.act(Action::OpenPreview(image));
+    assert!(f.open().preview.is_some());
+    f.send(Message::MatchOpened(session, Some(message)));
+    assert!(f.open().preview.is_none() && f.open().is_highlighted(message));
+}
+
+#[tokio::test]
 async fn paste_shortcut_reaches_the_chat() {
     let f = Fixture::chat().await;
     let key = Key::Character("v".into());

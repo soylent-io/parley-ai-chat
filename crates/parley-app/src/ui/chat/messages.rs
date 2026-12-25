@@ -12,13 +12,15 @@ use super::attachments;
 use super::composer::{self, Keys};
 use super::markdown::{self, ReplyStyle};
 use crate::app::Message;
-use crate::chat::{Action, Chat, EDITOR_ID, Editor, MessageView, OpenChat};
+use crate::chat::{Action, Chat, EDITOR_ID, Editor, MATCH_ID, MessageView, OpenChat};
 use crate::ui::format;
 use crate::ui::map_events::without_shortcuts;
 use crate::ui::style::{STYLE, body, muted};
 
 /// Leaves room beside the user's messages, so the sides differ.
 const USER_INDENT: f32 = 60.0;
+/// Around each message, for the highlight.
+pub const FRAME: f32 = 6.0;
 
 pub fn view<'a>(
     chat: &'a Chat,
@@ -42,10 +44,23 @@ pub fn view<'a>(
             },
             Role::Tool => user(open, view, false),
         };
-        (view.message.id, element)
+        let is_match = open.is_highlighted(view.message.id);
+        (view.message.id, framed(element, is_match))
     }))
-    .spacing(STYLE.padding)
+    .spacing(STYLE.padding - 2.0 * FRAME)
     .width(Length::Fill)
+}
+
+/// The frame is always there, so nothing moves when the highlight ends.
+fn framed(message: Element<'_, Message>, is_match: bool) -> Element<'_, Message> {
+    let mut frame = container(message).padding(FRAME);
+    if is_match {
+        frame = frame.id(MATCH_ID).style(|theme: &Theme| {
+            let accent = theme.extended_palette().primary.base.color;
+            container::Style::default().border(border::rounded(8).color(accent).width(2))
+        });
+    }
+    frame.into()
 }
 
 fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Element<'a, Message> {

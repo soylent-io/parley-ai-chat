@@ -55,9 +55,13 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     } else {
         chat::view(view.chat, view.settings, view.models, &view.theme)
     };
-    let window = row![sidebar::view(view.sidebar), rule::vertical(1), pane]
-        .width(Length::Fill)
-        .height(Length::Fill);
+    let window = row![
+        sidebar::view(view.sidebar, &view.theme),
+        rule::vertical(1),
+        pane
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
     // Always a stack, so opening an overlay keeps the state of the widgets.
     Stack::with_children([window.into()])
         .extend(sidebar::menu(view.sidebar))

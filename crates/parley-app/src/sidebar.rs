@@ -1,23 +1,32 @@
 //! State of the session list. Changes go to the store as [`Effect`]s; its
 //! answers come back as [`Event`]s.
 
+mod search;
+
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use iced::Task;
 use iced::widget::operation::{self, AbsoluteOffset};
 use jiff::tz::TimeZone;
 use parley_core::chat::new_session_settings;
 use parley_core::clock::Clock;
-use parley_core::domain::SessionId;
-use parley_core::session_list::{Days, Item, grouped, next_selection};
+use parley_core::domain::{MessageId, SessionId};
+use parley_core::search::Query;
+use parley_core::session_list::{Days, Item, date_label, grouped, next_selection};
 use parley_core::settings::Settings;
-use parley_core::store::{Cursor, SessionFilter, SessionPage, SessionSummary, Store, StoreError};
+use parley_core::store::{
+    Cursor, SearchHit, SessionFilter, SessionPage, SessionSummary, Store, StoreError,
+};
 
 use crate::app::Message;
+use crate::reveal::{Place, reveal};
 use crate::shortcut::Shortcut;
+
+pub use search::{Results, Search};
 
 /// Sessions loaded at a time.
 const PAGE_SIZE: u32 = 50;
@@ -28,12 +37,20 @@ const OVERSCAN: usize = 10;
 const MAX_TITLE_LENGTH: usize = 200;
 /// As in "Could not …".
 const LOAD: &str = "load the chats";
+const SEARCH: &str = "search the chats";
+/// The search starts when nothing was typed for this long.
+const SEARCH_DELAY: Duration = Duration::from_millis(200);
+const MAX_RESULTS: usize = 50;
 /// Heights are fixed, so positions are known without building every row.
 pub const ROW_HEIGHT: f32 = 30.0;
 pub const HEADER_HEIGHT: f32 = 28.0;
 
 pub const LIST_ID: &str = "session-list";
 pub const RENAME_ID: &str = "rename-session";
+pub const SEARCH_ID: &str = "search";
+pub const RESULTS_ID: &str = "search-results";
+/// The highlighted result.
+pub const RESULT_ID: &str = "search-result";
 
 /// What the user does.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +72,14 @@ pub enum Action {
     Delete(SessionId),
     ConfirmDelete(SessionId),
     Show(SessionFilter),
+    /// Focus the search field and select its text.
+    SelectSearch,
+    SearchInput(String),
+    ClearSearch,
+    /// Highlight another result.
+    StepResult(Direction),
+    OpenResult(SessionId),
+    OpenHighlighted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +104,9 @@ pub enum Event {
     Reread(SessionSummary),
     /// What could not be done, and why.
     Failed(&'static str, String),
+    /// [`SEARCH_DELAY`] is over for this text.
+    SearchDue(u64),
+    Found(u64, Result<Vec<SearchHit>, String>),
     Scrolled(f32),
     /// The list's height changed.
     Resized(f32),
@@ -104,8 +132,18 @@ pub enum Effect {
     Reread(SessionId),
     /// Sends [`Message::SessionOpened`].
     Open(Option<SessionId>),
+    /// Sends [`Message::MatchOpened`].
+    OpenMatch(SessionId, Option<MessageId>),
     ScrollTo(f32),
     FocusRename,
+    FocusSearch,
+    /// Also selects the text.
+    SelectSearch,
+    /// Sends [`Event::SearchDue`].
+    SearchLater(u64),
+    Search(u64, Query),
+    /// Scroll to the highlighted result.
+    RevealResult,
     /// Sends [`Action::RenameSubmit`] if the title field lost the focus.
     CheckRenameFocus,
 }
@@ -198,6 +236,7 @@ pub struct Sidebar {
     selected: Option<SessionId>,
     renaming: Option<Rename>,
     menu: Option<SessionId>,
+    search: Search,
     /// "Next session" was pressed at the end of the loaded rows.
     step_on_load: bool,
     /// Height of the list's viewport.
@@ -220,6 +259,7 @@ impl Sidebar {
             selected: None,
             renaming: None,
             menu: None,
+            search: Search::default(),
             step_on_load: false,
             // Until it is measured.
             height: crate::geometry::DEFAULT_SIZE.height,
@@ -253,6 +293,10 @@ impl Sidebar {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_ref().map(|(_, text)| text.as_str())
+    }
+
+    pub fn search(&self) -> &Search {
+        &self.search
     }
 
     /// The session in the chat pane, active or archived.
@@ -303,6 +347,9 @@ impl Sidebar {
     pub fn action_for(&self, shortcut: Shortcut) -> Option<Action> {
         match shortcut {
             Shortcut::NewChat => Some(Action::NewChat),
+            Shortcut::Search => Some(Action::SelectSearch),
+            // The others are for the list, which is not shown.
+            _ if self.search.is_active() => None,
             Shortcut::PreviousChat => Some(Action::Step(Direction::Previous)),
             Shortcut::NextChat => Some(Action::Step(Direction::Next)),
             Shortcut::RenameChat => self.selected_shown().map(Action::StartRename),
@@ -371,8 +418,20 @@ impl Sidebar {
                 }]
             }
             Action::ConfirmDelete(id) => vec![Effect::Delete(id)],
+            Action::SelectSearch => vec![Effect::SelectSearch],
+            Action::SearchInput(ref text) => self.set_search(text.clone()),
+            Action::ClearSearch => self.set_search(String::new()),
+            Action::StepResult(direction) => {
+                self.search.step(direction);
+                vec![Effect::RevealResult]
+            }
+            Action::OpenResult(id) if self.search.highlight(id) => self.open_highlighted(),
+            Action::OpenHighlighted if self.search.is_done() => self.open_highlighted(),
+            // Not a result for another text. Also tries again if it failed.
+            Action::OpenHighlighted => self.begin_search(self.search.generation()),
             Action::Show(filter) => {
                 self.shown = filter;
+                self.search.end();
                 let mut effects = vec![Effect::ScrollTo(self.list().scroll)];
                 if self.selected.is_none() && filter == SessionFilter::Active {
                     effects.extend(self.select_first());
@@ -381,6 +440,45 @@ impl Sidebar {
             }
             _ => vec![],
         }
+    }
+
+    fn set_search(&mut self, text: String) -> Vec<Effect> {
+        let was_active = self.search.is_active();
+        let generation = self.search.set_text(text);
+        if self.search.is_active() {
+            return vec![Effect::SearchLater(generation)];
+        }
+        if !was_active {
+            return vec![];
+        }
+        // The list is back where it was, unless another session is open now.
+        if self.search.end()
+            && let Some(id) = self.selected
+        {
+            self.reveal(id);
+        }
+        vec![Effect::ScrollTo(self.list().scroll)]
+    }
+
+    fn begin_search(&mut self, generation: u64) -> Vec<Effect> {
+        let query = self.search.begin(generation);
+        let search = query.map(|query| Effect::Search(generation, query));
+        search.into_iter().collect()
+    }
+
+    /// The results stay, so the user can try another one.
+    fn open_highlighted(&mut self) -> Vec<Effect> {
+        let Some((session, message)) = self.search.open() else {
+            return vec![];
+        };
+        let id = session.id;
+        // It may be below the loaded rows.
+        if self.session(id).is_none() {
+            self.place(session);
+        }
+        self.selected = Some(id);
+        // A click took the focus.
+        vec![Effect::OpenMatch(id, message), Effect::FocusSearch]
     }
 
     /// Closes the menu or cancels renaming. False if there is neither.
@@ -414,6 +512,7 @@ impl Sidebar {
             }
             Event::Deleted(id) => {
                 self.deleted.insert(id);
+                self.search.remove(id);
                 let mut effects = vec![Effect::CountArchived];
                 effects.extend(self.take_out(id));
                 effects
@@ -435,16 +534,28 @@ impl Sidebar {
                 self.fail(what, &error);
                 vec![]
             }
+            Event::SearchDue(generation) => self.begin_search(generation),
+            Event::Found(generation, Ok(hits)) => {
+                if self.search.found(generation, hits) {
+                    self.error.take_if(|(what, _)| *what == SEARCH);
+                    vec![Effect::RevealResult]
+                } else {
+                    vec![]
+                }
+            }
+            Event::Found(generation, Err(error)) => {
+                if self.search.failed(generation) {
+                    self.fail(SEARCH, &error);
+                }
+                vec![]
+            }
             Event::Scrolled(offset) => {
                 let list = self.list_mut(self.shown);
                 list.scroll = offset;
                 list.allow_retry();
                 vec![]
             }
-            Event::Resized(height) => {
-                self.height = height;
-                vec![]
-            }
+            Event::Resized(height) => self.keep_in_view(|sidebar| sidebar.height = height),
         };
         effects.extend(self.settle());
         effects
@@ -456,6 +567,7 @@ impl Sidebar {
         result: Result<SessionPage, String>,
     ) -> Vec<Effect> {
         let step = std::mem::take(&mut self.step_on_load);
+        let mut effects = vec![];
         match result {
             Ok(mut page) => {
                 // Read before they were archived, unarchived or deleted.
@@ -466,7 +578,8 @@ impl Sidebar {
                 page.sessions.retain(|row| {
                     other.position(row.id).is_none() && !self.deleted.contains(&row.id)
                 });
-                self.list_mut(filter).append(page);
+                // Rows may come above the selected one.
+                effects = self.keep_in_view(|sidebar| sidebar.list_mut(filter).append(page));
                 self.error.take_if(|(what, _)| *what == LOAD);
             }
             Err(error) => {
@@ -479,12 +592,11 @@ impl Sidebar {
             }
         }
         if self.selected.is_none() && filter == SessionFilter::Active {
-            self.select_first()
+            effects.extend(self.select_first());
         } else if step && filter == self.shown {
-            self.step(Direction::Next)
-        } else {
-            vec![]
+            effects.extend(self.step(Direction::Next));
         }
+        effects
     }
 
     /// Shows the new chat at the top. A reused one is still where it was in the
@@ -495,6 +607,7 @@ impl Sidebar {
         let id = session.id;
         self.place(session);
         self.shown = SessionFilter::Active;
+        self.search.end();
         self.active.scroll = 0.0;
         self.selected = Some(id);
         // Even if it is open: a reused chat has new settings.
@@ -689,10 +802,31 @@ impl Sidebar {
 
     /// Scrolls just enough to show the row, with the header above it.
     fn reveal(&mut self, id: SessionId) -> Vec<Effect> {
-        let items = self.items();
-        let Some(index) = self.item_index(&items, id) else {
+        let Some(Some(to)) = self.offset_for(id) else {
             return vec![];
         };
+        self.list_mut(self.shown).scroll = to;
+        vec![Effect::ScrollTo(to)]
+    }
+
+    /// Makes the change; scrolls if it would move the selected row out of view.
+    fn keep_in_view(&mut self, change: impl FnOnce(&mut Self)) -> Vec<Effect> {
+        let in_view = self
+            .selected
+            .filter(|&id| self.offset_for(id) == Some(None));
+        change(self);
+        match in_view {
+            // The list comes back where it was.
+            Some(id) if !self.search.is_active() => self.reveal(id),
+            _ => vec![],
+        }
+    }
+
+    /// Where to scroll to show the row, or `Some(None)` if it is in view.
+    #[allow(clippy::option_option)]
+    fn offset_for(&self, id: SessionId) -> Option<Option<f32>> {
+        let items = self.items();
+        let index = self.item_index(&items, id)?;
         let first = match index.checked_sub(1) {
             Some(above) if matches!(items[above], Item::Header(_)) => above,
             _ => index,
@@ -703,11 +837,8 @@ impl Sidebar {
         let to = now.max(bottom - self.height).min(top);
         // Exact: unchanged unless moved above.
         #[allow(clippy::float_cmp)]
-        if to == now {
-            return vec![];
-        }
-        self.list_mut(self.shown).scroll = to;
-        vec![Effect::ScrollTo(to)]
+        let is_in_view = to == now;
+        Some((!is_in_view).then_some(to))
     }
 
     /// The row whose menu is open, and its top edge relative to the viewport.
@@ -717,6 +848,11 @@ impl Sidebar {
         let index = self.item_index(&items, id)?;
         let y = items_height(&items[..index]) - self.scroll(&items);
         Some((self.session(id)?, y))
+    }
+
+    /// When the session was last active.
+    pub fn date(&self, session: &SessionSummary) -> String {
+        date_label(session.updated_at, self.clock.now(), &(self.time_zone)())
     }
 
     pub fn height(&self) -> f32 {
@@ -833,8 +969,23 @@ pub fn perform(effect: Effect, store: &Store, settings: &Settings) -> Task<Messa
             }
         }),
         Effect::Open(id) => Task::done(Message::SessionOpened(id)),
+        Effect::OpenMatch(session, message) => Task::done(Message::MatchOpened(session, message)),
         Effect::ScrollTo(y) => operation::scroll_to(LIST_ID, AbsoluteOffset { x: 0.0, y }),
         Effect::FocusRename => operation::focus(RENAME_ID).chain(operation::select_all(RENAME_ID)),
+        Effect::FocusSearch => operation::focus(SEARCH_ID),
+        Effect::SelectSearch => operation::focus(SEARCH_ID).chain(operation::select_all(SEARCH_ID)),
+        Effect::SearchLater(generation) => {
+            Task::perform(tokio::time::sleep(SEARCH_DELAY), move |()| {
+                Message::SidebarEvent(Event::SearchDue(generation))
+            })
+        }
+        Effect::Search(generation, query) => {
+            Task::perform(store.search(query, MAX_RESULTS), move |hits| {
+                let hits = hits.map_err(|e| e.to_string());
+                Message::SidebarEvent(Event::Found(generation, hits))
+            })
+        }
+        Effect::RevealResult => reveal(RESULTS_ID, RESULT_ID, Place::InView),
         Effect::CheckRenameFocus => operation::is_focused(RENAME_ID).then(|focused| {
             if focused {
                 Task::none()

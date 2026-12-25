@@ -1,3 +1,5 @@
+mod search;
+
 use futures::StreamExt;
 use iced::keyboard::{Modifiers, key::Named};
 use iced::mouse;
@@ -1109,12 +1111,8 @@ struct Screen {
 
 impl Screen {
     async fn new() -> Self {
-        use iced::advanced::renderer::Headless;
-        let font = iced::Font::default();
-        let renderer =
-            <iced::Renderer as Headless>::new(font, iced::Pixels(14.0), Some("tiny-skia")).await;
         Self {
-            renderer: renderer.unwrap(),
+            renderer: crate::testing::renderer().await,
             cache: Cache::default(),
         }
     }

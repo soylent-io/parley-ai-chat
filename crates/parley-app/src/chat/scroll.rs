@@ -23,6 +23,9 @@ impl Position {
 pub struct Scroll {
     /// The user scrolled up.
     paused: bool,
+    /// A match is being shown: the end, where it may be, does not mean that the
+    /// user scrolled there.
+    showing: bool,
     /// `None` while everything fits.
     last: Option<Position>,
     list_height: Option<f32>,
@@ -52,7 +55,7 @@ impl Scroll {
 
     /// Once everything fits there is nothing to scroll, and no
     /// [`Self::moved`] that says so.
-    fn check_fit(&mut self) {
+    pub fn check_fit(&mut self) {
         if let (Some(list), Some(content)) = (self.list_height, self.content_height)
             && content <= list
         {
@@ -72,6 +75,17 @@ impl Scroll {
 
     pub fn follow(&mut self) {
         self.paused = false;
+        self.showing = false;
+    }
+
+    /// Stops following to show a match, wherever the list is now.
+    pub fn show_match(&mut self) {
+        self.paused = true;
+        self.showing = true;
+    }
+
+    pub fn match_shown(&mut self) {
+        self.showing = false;
     }
 
     /// Stops following, unless everything fits, and returns the offset to stay
@@ -102,7 +116,7 @@ impl Scroll {
             let down = now.offset > last.offset;
             if up && !at_end {
                 self.paused = true;
-            } else if at_end || (down && now.below() <= END_ZONE) {
+            } else if !self.showing && (at_end || (down && now.below() <= END_ZONE)) {
                 self.paused = false;
             }
         }
@@ -121,6 +135,21 @@ mod tests {
             height: 100.0,
             content_height,
         }
+    }
+
+    #[test]
+    fn match_near_the_end_is_not_scrolled_away() {
+        let mut scroll = Scroll::default();
+        scroll.moved(at(200.0, 300.0));
+        scroll.show_match();
+        // Was on its way.
+        assert!(!scroll.moved(at(250.0, 350.0)));
+        assert!(!scroll.moved(at(240.0, 340.0)));
+        assert!(!scroll.moved(at(240.0, 500.0)));
+        scroll.match_shown();
+        assert!(!scroll.moved(at(240.0, 600.0)));
+        assert!(!scroll.is_following() && scroll.is_away());
+        assert!(scroll.moved(at(500.0, 600.0)), "the user scrolls");
     }
 
     #[test]

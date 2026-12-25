@@ -2,9 +2,11 @@
 
 use std::borrow::Cow;
 
+use iced::advanced::widget::operation::{Outcome, black_box, focusable};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
-use iced::keyboard::{self, Modifiers};
+use iced::keyboard::key::Named;
+use iced::keyboard::{self, Key, Modifiers};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mouse};
 
 /// Wraps a text field: iced's inserts the "n" of Cmd-N on macOS and the comma of
@@ -12,8 +14,19 @@ use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, mou
 pub fn without_shortcuts<'a, Message: 'a>(
     field: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    map_events(field, |event, _| {
-        (!types_with_command(event)).then_some(Cow::Borrowed(event))
+    with_keys(field, |_| None)
+}
+
+/// As [`without_shortcuts`]. These keys, pressed alone while the field has the
+/// focus, send their message instead.
+pub fn with_keys<'a, Message: 'a>(
+    field: impl Into<Element<'a, Message>>,
+    keys: impl Fn(Named) -> Option<Message> + 'a,
+) -> Element<'a, Message> {
+    Element::new(MapEvents {
+        content: field.into(),
+        map: |event, _| (!types_with_command(event)).then_some(Cow::Borrowed(event)),
+        keys: Box::new(keys),
     })
 }
 
@@ -21,34 +34,31 @@ pub fn without_shortcuts<'a, Message: 'a>(
 pub fn with_ctrl_click<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    map_events(content, |event, modifiers| {
-        Some(match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-                if modifiers.control() =>
-            {
-                Cow::Owned(Event::Mouse(mouse::Event::ButtonPressed(
-                    mouse::Button::Right,
-                )))
-            }
-            event => Cow::Borrowed(event),
-        })
+    Element::new(MapEvents {
+        content: content.into(),
+        map: |event, modifiers| {
+            Some(match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                    if modifiers.control() =>
+                {
+                    Cow::Owned(Event::Mouse(mouse::Event::ButtonPressed(
+                        mouse::Button::Right,
+                    )))
+                }
+                event => Cow::Borrowed(event),
+            })
+        },
+        keys: Box::new(|_| None),
     })
 }
 
 /// The event for the widget, if any, given the modifiers that are held.
 type Map = fn(&Event, Modifiers) -> Option<Cow<'_, Event>>;
 
-fn map_events<'a, Message: 'a>(
-    content: impl Into<Element<'a, Message>>,
-    map: Map,
-) -> Element<'a, Message> {
-    let content = content.into();
-    Element::new(MapEvents { content, map })
-}
-
 struct MapEvents<'a, Message> {
     content: Element<'a, Message>,
     map: Map,
+    keys: Box<dyn Fn(Named) -> Option<Message> + 'a>,
 }
 
 /// Whether a text field would insert the key's text although Cmd or Ctrl is held.
@@ -101,6 +111,27 @@ impl<Message> Widget<Message, Theme, Renderer> for MapEvents<'_, Message> {
         let held = tree.state.downcast_mut::<Modifiers>();
         if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
             *held = *modifiers;
+        }
+        if let Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key),
+            modifiers,
+            ..
+        }) = event
+            && modifiers.is_empty()
+            && let Some(message) = (self.keys)(*key)
+        {
+            let mut count = focusable::count();
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut black_box(&mut count),
+            );
+            if matches!(count.finish(), Outcome::Some(count) if count.focused.is_some()) {
+                shell.publish(message);
+                shell.capture_event();
+                return;
+            }
         }
         if let Some(event) = (self.map)(event, *held) {
             self.content.as_widget_mut().update(

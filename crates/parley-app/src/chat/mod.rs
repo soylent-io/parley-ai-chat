@@ -40,6 +40,7 @@ use parley_platform::opener;
 use crate::app::Message;
 use crate::background::WorkId;
 use crate::models::{Models, Pick};
+use crate::reveal::{Place, reveal};
 use crate::services::Services;
 
 pub use attachments::{Check, Chip, ImageSize, Pasted, Preview, SentFile, Source, Thumbnail};
@@ -51,10 +52,16 @@ pub use scroll::{Position, Scroll};
 
 /// How often a reply is saved while it streams.
 const SAVE_INTERVAL: Duration = Duration::from_secs(3);
+/// How long the message found by a search is highlighted.
+const HIGHLIGHT_TIME: Duration = Duration::from_secs(2);
+/// The space above it.
+const MATCH_MARGIN: f32 = 12.0;
 
 pub const MESSAGES_ID: &str = "chat-messages";
 pub const COMPOSER_ID: &str = "composer";
 pub const EDITOR_ID: &str = "message-editor";
+/// The highlighted message.
+pub const MATCH_ID: &str = "matching-message";
 
 /// What the user does.
 #[derive(Debug, Clone)]
@@ -120,6 +127,8 @@ pub enum Event {
     ImageLoaded(SessionId, AttachmentId, ImageSize, Option<Handle>),
     /// The model does not get everything; the text is for the user.
     LeftOut(SessionId, String),
+    /// [`HIGHLIGHT_TIME`] is over for the highlight with this number.
+    HighlightOver(u64),
     /// Something about this session failed; the text is for the user.
     Failed(SessionId, String),
     Scrolled(Position),
@@ -154,6 +163,10 @@ pub enum Effect {
     LoadImage(SessionId, Attachment, ImageSize),
     ScrollToEnd,
     ScrollTo(f32),
+    /// Scroll to the highlighted message.
+    ScrollToMatch,
+    /// Sends [`Event::HighlightOver`].
+    EndHighlightLater(u64),
     FocusComposer,
     FocusEditor,
     /// Ask whether to delete this many messages after the edited one.
@@ -161,6 +174,12 @@ pub enum Effect {
         edited: MessageId,
         deleted: usize,
     },
+}
+
+impl Effect {
+    pub fn takes_focus(&self) -> bool {
+        matches!(self, Self::FocusComposer | Self::FocusEditor)
+    }
 }
 
 /// What the user sent.
@@ -273,6 +292,7 @@ pub struct OpenChat {
     load: u64,
     /// `None` until loaded.
     settings: Option<SessionSettings>,
+    load_failed: bool,
     pub messages: Vec<MessageView>,
     pub composer: text_editor::Content,
     pub chips: Vec<Chip>,
@@ -287,6 +307,10 @@ pub struct OpenChat {
     pub notice: Option<String>,
     pub error: Option<String>,
     pub scroll: Scroll,
+    /// To show once the messages are loaded, with the number for its highlight.
+    match_to_show: Option<(MessageId, u64)>,
+    /// The match being shown and the number of its highlight.
+    highlighted: Option<(MessageId, u64)>,
 }
 
 impl OpenChat {
@@ -319,10 +343,28 @@ impl OpenChat {
         }
     }
 
+    /// Scrolls to the match and highlights it, if it is still there.
+    fn show_match(&mut self) -> Option<Vec<Effect>> {
+        let (message, number) = self.match_to_show.take()?;
+        self.view_mut(message)?;
+        // New text must not move it away.
+        self.scroll.show_match();
+        self.highlighted = Some((message, number));
+        Some(vec![
+            Effect::ScrollToMatch,
+            Effect::EndHighlightLater(number),
+        ])
+    }
+
+    pub fn is_highlighted(&self, message: MessageId) -> bool {
+        self.highlighted.is_some_and(|(id, _)| id == message)
+    }
+
     /// To load it again; what is being written stays.
     fn unloaded(self) -> Self {
         Self {
             settings: None,
+            load_failed: false,
             messages: Vec::new(),
             preview: None,
             error: None,
@@ -476,6 +518,8 @@ pub struct Chat {
     last_chip: u64,
     /// The header shows the parameters, whatever chat is open.
     pub params_open: bool,
+    /// The latest one's number.
+    highlights: u64,
 }
 
 impl Chat {
@@ -490,6 +534,7 @@ impl Chat {
             loads: 0,
             last_chip: 0,
             params_open: false,
+            highlights: 0,
         }
     }
 
@@ -536,6 +581,7 @@ impl Chat {
                 id,
                 load: 0,
                 settings: None,
+                load_failed: false,
                 messages: Vec::new(),
                 composer: typed(&unsent.text),
                 chips: unsent.chips,
@@ -546,12 +592,42 @@ impl Chat {
                 notice: None,
                 error,
                 scroll,
+                match_to_show: None,
+                highlighted: None,
             });
         }
         let mut effects = self.load();
         // An editor is drawn only once the messages are loaded, perhaps out of
         // view.
         effects.push(Effect::FocusComposer);
+        effects
+    }
+
+    /// Opens a search result: shows this message, or the session as usual if there
+    /// is none.
+    pub fn open_match(&mut self, session: SessionId, message: Option<MessageId>) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let open = self.open_as(session);
+        // Loads again if that failed.
+        if open.is_none_or(|open| open.load_failed) {
+            effects = self.open(Some(session));
+        }
+        self.highlights += 1;
+        let Some(open) = &mut self.open else {
+            return effects;
+        };
+        open.preview = None;
+        open.match_to_show = message.map(|message| (message, self.highlights));
+        if open.settings.is_some() {
+            if let Some(shown) = open.show_match() {
+                effects.extend(shown);
+            } else if message.is_some() {
+                open.scroll.follow();
+                effects.push(Effect::ScrollToEnd);
+            }
+            // Otherwise the new messages' height is not known yet.
+            open.scroll.check_fit();
+        }
         effects
     }
 
@@ -924,6 +1000,14 @@ impl Chat {
                 }
                 None => vec![],
             },
+            Event::HighlightOver(number) => {
+                if let Some(open) = &mut self.open
+                    && open.highlighted.take_if(|(_, n)| *n == number).is_some()
+                {
+                    open.scroll.match_shown();
+                }
+                vec![]
+            }
             Event::Picked(session, paths) => {
                 let sources = paths.into_iter().map(Source::File).collect();
                 let mut effects = self.attach(session, sources);
@@ -1001,6 +1085,7 @@ impl Chat {
             Ok(loaded) => loaded,
             Err(error) => {
                 open.error = Some(format!("Could not load the chat: {error}"));
+                open.load_failed = true;
                 return vec![];
             }
         };
@@ -1029,8 +1114,10 @@ impl Chat {
             open.show(&streaming.message, streaming.thinking);
         }
         open.settings = Some(session.settings);
+        open.load_failed = false;
         let mut effects = open.add_files(attachments);
-        effects.extend(open.follow());
+        let end = open.follow();
+        effects.extend(open.show_match().unwrap_or(end));
         effects
     }
 
@@ -1261,9 +1348,7 @@ pub fn perform(
             Task::perform(start, Message::ChatEvent)
         }
         Effect::SaveLater(session, reply) => {
-            Task::perform(tokio::time::sleep(SAVE_INTERVAL), move |()| {
-                Message::ChatEvent(Event::SaveDue(session, reply))
-            })
+            after(SAVE_INTERVAL, move || Event::SaveDue(session, reply))
         }
         Effect::Save(message) => save(*message, store),
         Effect::SaveSettings(session, new) => {
@@ -1317,6 +1402,10 @@ pub fn perform(
         Effect::ScrollTo(y) => {
             operation::scroll_to(MESSAGES_ID, operation::AbsoluteOffset { x: 0.0, y })
         }
+        Effect::ScrollToMatch => reveal(MESSAGES_ID, MATCH_ID, Place::Top(MATCH_MARGIN)),
+        Effect::EndHighlightLater(number) => {
+            after(HIGHLIGHT_TIME, move || Event::HighlightOver(number))
+        }
         Effect::FocusComposer => operation::focus(COMPOSER_ID),
         Effect::FocusEditor => operation::focus(EDITOR_ID),
         // Handled by the app, which owns the running tasks, the dialog and the window.
@@ -1325,6 +1414,10 @@ pub fn perform(
         | Effect::AskResend { .. }
         | Effect::PickFiles(_) => Task::none(),
     }
+}
+
+fn after(time: Duration, event: impl FnOnce() -> Event + Send + 'static) -> Task<Message> {
+    Task::perform(tokio::time::sleep(time), |()| Message::ChatEvent(event()))
 }
 
 /// Lets the user choose files to attach.

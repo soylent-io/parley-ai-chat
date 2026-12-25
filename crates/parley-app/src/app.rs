@@ -12,7 +12,7 @@ use iced::{Element, Point, Rectangle, Size, Subscription, Task, Theme, keyboard,
 use jiff::tz::TimeZone;
 use parley_core::clock::{Clock, SystemClock};
 use parley_core::dirs::AppDirs;
-use parley_core::domain::SessionId;
+use parley_core::domain::{MessageId, SessionId};
 use parley_core::os::Os;
 use parley_core::settings::{Settings, SettingsStore, ThemePreference, WindowGeometry};
 use parley_core::store::{self, Store, StoreError};
@@ -86,6 +86,9 @@ pub enum Message {
     SidebarEvent(sidebar::Event),
     /// This session is now the one in the chat pane; `None` if there is none.
     SessionOpened(Option<SessionId>),
+    /// A search result was opened: show this message of the session, or the
+    /// session as usual if only its title matches.
+    MatchOpened(SessionId, Option<MessageId>),
     /// This session got a message, a title or another change made elsewhere:
     /// updates its row in the sidebar.
     SessionChanged(SessionId),
@@ -485,8 +488,7 @@ impl App {
         let mut effects = self.handle(message);
         self.show_models();
         if !was_shown && self.is_chat_shown() {
-            let shown = self.chat.shown();
-            effects.extend(self.chat_effects(shown));
+            effects.extend(self.show_chat(Chat::shown));
         }
         effects
     }
@@ -581,9 +583,9 @@ impl App {
             Message::Shortcut(id, shortcut) => self.on_shortcut(id, shortcut),
             Message::Sidebar(action) => self.on_sidebar_action(&action),
             Message::SidebarEvent(event) => self.on_sidebar_event(event),
-            Message::SessionOpened(id) => {
-                let effects = self.chat.open(id);
-                self.chat_effects(effects)
+            Message::SessionOpened(id) => self.show_chat(|chat| chat.open(id)),
+            Message::MatchOpened(session, message) => {
+                self.show_chat(|chat| chat.open_match(session, message))
             }
             // Nothing reaches the pane under a dialog.
             Message::Chat(_) if self.dialog.is_some() => vec![],
@@ -690,10 +692,14 @@ impl App {
                 {
                     return self.chat_effects(effects);
                 }
-                if !self.sidebar.dismiss() {
-                    self.settings_open = false;
+                if self.sidebar.dismiss() {
+                    return vec![];
                 }
-                vec![]
+                if self.settings_open {
+                    self.settings_open = false;
+                    return vec![];
+                }
+                self.on_sidebar_action(&sidebar::Action::ClearSearch)
             }
             _ => match self.sidebar.action_for(shortcut) {
                 Some(action) => self.on_sidebar_action(&action),
@@ -782,6 +788,15 @@ impl App {
         matches!(pick, Pick::Endpoint(_))
     }
 
+    /// While searching the focus stays in the search field.
+    fn show_chat(&mut self, show: impl FnOnce(&mut Chat) -> Vec<chat::Effect>) -> Vec<Effect> {
+        let mut effects = show(&mut self.chat);
+        if self.sidebar.search().is_active() {
+            effects.retain(|effect| !effect.takes_focus());
+        }
+        self.chat_effects(effects)
+    }
+
     fn chat_effects(&mut self, effects: Vec<chat::Effect>) -> Vec<Effect> {
         // What is typed belongs to the dialog or the title.
         let is_elsewhere =
@@ -789,7 +804,7 @@ impl App {
         // The next message then knows what the model supports now.
         let starts = effects.iter().any(|e| matches!(e, chat::Effect::Start(..)));
         let effects = effects.into_iter().filter_map(|effect| match effect {
-            chat::Effect::FocusComposer | chat::Effect::FocusEditor if is_elsewhere => None,
+            effect if is_elsewhere && effect.takes_focus() => None,
             chat::Effect::AskResend { edited, deleted } => {
                 let messages = if deleted == 1 { "message" } else { "messages" };
                 self.dialog = Some(Confirm {
@@ -825,7 +840,13 @@ impl App {
                 });
                 Effect::Unfocus
             }
-            effect => Effect::Sidebar(effect),
+            effect => {
+                if matches!(effect, sidebar::Effect::OpenMatch(..)) {
+                    // It covers the chat pane.
+                    self.settings_open = false;
+                }
+                Effect::Sidebar(effect)
+            }
         });
         effects.collect()
     }

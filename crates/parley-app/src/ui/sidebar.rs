@@ -1,21 +1,26 @@
-//! Left sidebar: the session list, its row menu and the Settings button.
+//! Left sidebar: the search field, the session list or what was found, the menu of
+//! a row and the Settings button.
 
 use iced::border::rounded;
+use iced::keyboard::key::Named;
+use iced::theme::palette::Pair;
+use iced::widget::text::Rich;
 use iced::widget::{
-    Column, Stack, button, column, container, hover, mouse_area, opaque, pin, row, scrollable,
-    sensor, space, stack, text, text_input,
+    Column, Stack, button, column, container, hover, mouse_area, opaque, pin, rich_text, row,
+    scrollable, sensor, space, span, stack, text, text_input,
 };
 use iced::{Alignment, Element, Length, Theme, mouse};
 use parley_core::os::Os;
+use parley_core::search::{MIN_WORD, Span};
 use parley_core::session_list::{Group, Item};
-use parley_core::store::{SessionFilter, SessionSummary};
+use parley_core::store::{SearchHit, SessionFilter, SessionSummary};
 
-use super::map_events::{with_ctrl_click, without_shortcuts};
-use super::style::{STYLE, small};
+use super::map_events::{with_ctrl_click, with_keys, without_shortcuts};
+use super::style::{STYLE, body, small};
 use crate::app::Message;
 use crate::sidebar::{
-    Action, Event, HEADER_HEIGHT, LIST_ID, RENAME_ID, ROW_HEIGHT, Rename, Sidebar, items_height,
-    title,
+    Action, Direction, Event, HEADER_HEIGHT, LIST_ID, RENAME_ID, RESULT_ID, RESULTS_ID, ROW_HEIGHT,
+    Rename, Results, SEARCH_ID, Sidebar, items_height, title,
 };
 
 /// Logical pixels.
@@ -23,87 +28,237 @@ const WIDTH: f32 = 260.0;
 const PADDING: f32 = 10.0;
 /// New chat button or the header of the archived view.
 const TOP_HEIGHT: f32 = 32.0;
-const LIST_TOP: f32 = PADDING + TOP_HEIGHT + STYLE.spacing;
+const SEARCH_HEIGHT: f32 = 30.0;
+const LIST_TOP: f32 = PADDING + SEARCH_HEIGHT + STYLE.spacing + TOP_HEIGHT + STYLE.spacing;
+/// Relative to the text size.
+const EXCERPT_LINE: f32 = 1.3;
 /// Keeps the "⋯" buttons clear of the scroll bar.
 const SCROLLBAR: f32 = 8.0;
 const MENU_WIDTH: f32 = 130.0;
 const MENU_ITEM_HEIGHT: f32 = 28.0;
 const MENU_PADDING: f32 = 4.0;
 
-pub fn view(sidebar: &Sidebar) -> Element<'_, Message> {
-    let press = |action| sidebar.is_ready().then_some(Message::Sidebar(action));
-    let (top, empty): (Element<'_, Message>, _) = match sidebar.shown() {
-        SessionFilter::Active => (
-            button(text("+ New chat").size(STYLE.text_size))
-                .width(Length::Fill)
-                .on_press_maybe(press(Action::NewChat))
-                .into(),
-            "No chats yet",
-        ),
-        SessionFilter::Archived => (
-            row![
-                button(text("← Back").size(STYLE.text_size))
-                    .style(button::text)
-                    .on_press(Message::Sidebar(Action::Show(SessionFilter::Active))),
-                text("Archived").size(STYLE.heading_size),
-            ]
-            .spacing(STYLE.spacing)
-            .align_y(Alignment::Center)
-            .into(),
-            "No archived chats",
-        ),
-    };
-    let list = if sidebar.is_empty() {
-        container(text(empty).size(STYLE.text_size))
-            .padding([STYLE.spacing, 0.0])
-            .into()
-    } else {
-        items(sidebar)
-    };
-    let list = scrollable(list)
-        .id(LIST_ID)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(SCROLLBAR - 2.0)
-                .scroller_width(SCROLLBAR - 2.0),
-        ))
-        .on_scroll(|viewport| Message::SidebarEvent(Event::Scrolled(viewport.absolute_offset().y)))
-        .width(Length::Fill)
-        .height(Length::Fill);
-    let list = sensor(list).on_resize(|size| Message::SidebarEvent(Event::Resized(size.height)));
-    let list = match Os::current() {
-        Os::MacOs => with_ctrl_click(list),
-        Os::Windows | Os::Linux => list.into(),
-    };
-
+pub fn view<'a>(sidebar: &'a Sidebar, theme: &Theme) -> Element<'a, Message> {
     let error = sidebar
         .error()
         .map(|error| small(error).style(text::danger));
-    let footer = |label, message| {
-        button(text(label).size(STYLE.text_size))
-            .style(button::text)
-            .on_press_maybe(message)
-    };
-    let archived = (sidebar.shown() == SessionFilter::Active).then(|| {
-        let label = match sidebar.archived_count() {
-            Some(count) => format!("Archived ({count})"),
-            None => "Archived".into(),
+    let settings = footer("⚙ Settings".into(), Some(Message::OpenSettings));
+    let content = if sidebar.search().is_active() {
+        let results = match sidebar.search().results() {
+            Some(results) => results_view(sidebar, results, theme),
+            None => space().height(Length::Fill).into(),
         };
-        footer(label, press(Action::Show(SessionFilter::Archived)))
-    });
-    column![
-        container(top).height(TOP_HEIGHT),
-        list,
-        error,
+        column![results, error, settings]
+    } else {
+        let archived = (sidebar.shown() == SessionFilter::Active).then(|| {
+            let label = match sidebar.archived_count() {
+                Some(count) => format!("Archived ({count})"),
+                None => "Archived".into(),
+            };
+            footer(label, press(sidebar, Action::Show(SessionFilter::Archived)))
+        });
         column![
-            archived,
-            footer("⚙ Settings".into(), Some(Message::OpenSettings)),
-        ],
+            container(top(sidebar)).height(TOP_HEIGHT),
+            list(sidebar),
+            error,
+            column![archived, settings],
+        ]
+    };
+    column![
+        container(search_field(sidebar)).height(SEARCH_HEIGHT),
+        content.spacing(STYLE.spacing),
     ]
     .width(WIDTH)
     .spacing(STYLE.spacing)
     .padding(PADDING)
     .into()
+}
+
+fn press(sidebar: &Sidebar, action: Action) -> Option<Message> {
+    sidebar.is_ready().then_some(Message::Sidebar(action))
+}
+
+fn footer<'a>(label: String, message: Option<Message>) -> Element<'a, Message> {
+    button(text(label).size(STYLE.text_size))
+        .style(button::text)
+        .on_press_maybe(message)
+        .into()
+}
+
+fn search_field(sidebar: &Sidebar) -> Element<'_, Message> {
+    let field = text_input("Search chats", sidebar.search().text())
+        .id(SEARCH_ID)
+        .size(STYLE.text_size)
+        .padding([5.0, 8.0])
+        .on_input_maybe(
+            sidebar
+                .is_ready()
+                .then_some(|text| Message::Sidebar(Action::SearchInput(text))),
+        )
+        .on_submit(Message::Sidebar(Action::OpenHighlighted));
+    let is_empty = sidebar.search().text().is_empty();
+    let has_menu = sidebar.menu().is_some();
+    with_keys(field, move |key| {
+        let action = match key {
+            Named::ArrowUp => Action::StepResult(Direction::Previous),
+            Named::ArrowDown => Action::StepResult(Direction::Next),
+            Named::Escape if has_menu => Action::Dismiss,
+            // Otherwise it leaves the field.
+            Named::Escape if !is_empty => Action::ClearSearch,
+            _ => return None,
+        };
+        Some(Message::Sidebar(action))
+    })
+}
+
+/// The new chat button or the header of the archived view.
+fn top(sidebar: &Sidebar) -> Element<'_, Message> {
+    match sidebar.shown() {
+        SessionFilter::Active => button(text("+ New chat").size(STYLE.text_size))
+            .width(Length::Fill)
+            .on_press_maybe(press(sidebar, Action::NewChat))
+            .into(),
+        SessionFilter::Archived => row![
+            button(text("← Back").size(STYLE.text_size))
+                .style(button::text)
+                .on_press(Message::Sidebar(Action::Show(SessionFilter::Active))),
+            text("Archived").size(STYLE.heading_size),
+        ]
+        .spacing(STYLE.spacing)
+        .align_y(Alignment::Center)
+        .into(),
+    }
+}
+
+fn list(sidebar: &Sidebar) -> Element<'_, Message> {
+    let list = if sidebar.is_empty() {
+        note(match sidebar.shown() {
+            SessionFilter::Active => "No chats yet",
+            SessionFilter::Archived => "No archived chats",
+        })
+    } else {
+        items(sidebar)
+    };
+    let list = scrolled(list, LIST_ID)
+        .on_scroll(|viewport| Message::SidebarEvent(Event::Scrolled(viewport.absolute_offset().y)));
+    let list = sensor(list).on_resize(|size| Message::SidebarEvent(Event::Resized(size.height)));
+    match Os::current() {
+        Os::MacOs => with_ctrl_click(list),
+        Os::Windows | Os::Linux => list.into(),
+    }
+}
+
+/// Fills the sidebar.
+fn scrolled<'a>(
+    content: Element<'a, Message>,
+    id: &'static str,
+) -> scrollable::Scrollable<'a, Message> {
+    scrollable(content)
+        .id(id)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(SCROLLBAR - 2.0)
+                .scroller_width(SCROLLBAR - 2.0),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+}
+
+/// What there is to say instead of rows.
+fn note<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+    container(body(content))
+        .padding([STYLE.spacing, 0.0])
+        .into()
+}
+
+fn results_view<'a>(
+    sidebar: &'a Sidebar,
+    results: &'a Results,
+    theme: &Theme,
+) -> Element<'a, Message> {
+    let hint = results.titles_only.then(|| {
+        let hint = format!(
+            "Searching titles only — type {MIN_WORD} or more characters to search messages"
+        );
+        small(hint).style(text::secondary)
+    });
+    let rows = if results.hits.is_empty() {
+        note(format!("No chats match “{}”", results.text))
+    } else {
+        let rows = results.hits.iter().enumerate().map(|(index, hit)| {
+            let is_highlighted = index == results.highlighted;
+            result_row(hit, sidebar.date(&hit.session), is_highlighted, theme)
+        });
+        Column::with_children(rows).spacing(2.0).into()
+    };
+    column![hint, scrolled(rows, RESULTS_ID)]
+        .spacing(STYLE.spacing)
+        .into()
+}
+
+fn result_row<'a>(
+    hit: &'a SearchHit,
+    date: String,
+    is_highlighted: bool,
+    theme: &Theme,
+) -> Element<'a, Message> {
+    // Only `rich_text` can highlight, but tests find only `text`.
+    let has_match = hit.title.iter().any(|span| span.is_match);
+    let title: Element<'_, _> = if has_match {
+        marked(&hit.title, STYLE.text_size, theme)
+            .wrapping(text::Wrapping::None)
+            .into()
+    } else {
+        text(title(&hit.session))
+            .size(STYLE.text_size)
+            .wrapping(text::Wrapping::None)
+            .into()
+    };
+    let archived = hit.session.archived_at.map(|_| {
+        container(small("Archived"))
+            .padding([0.0, 4.0])
+            .style(|theme: &Theme| highlight(theme.extended_palette().background.strong.color))
+    });
+    let first = row![
+        container(title).width(Length::Fill).clip(true),
+        archived,
+        small(date).wrapping(text::Wrapping::None),
+    ]
+    .spacing(6.0)
+    .align_y(Alignment::Center);
+    let excerpt = hit.message.as_ref().map(|(_, excerpt)| {
+        container(
+            marked(excerpt, STYLE.small_text_size, theme)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .line_height(EXCERPT_LINE),
+        )
+        .max_height(2.0 * EXCERPT_LINE * STYLE.small_text_size)
+        .clip(true)
+    });
+    let mut label = container(column![first, excerpt].spacing(2.0))
+        .width(Length::Fill)
+        .padding([5.0, 8.0]);
+    if is_highlighted {
+        label = label.id(RESULT_ID).style(selected);
+    }
+    let label = mouse_area(label)
+        .interaction(mouse::Interaction::Pointer)
+        .on_press(Message::Sidebar(Action::OpenResult(hit.session.id)));
+    container(label)
+        .padding(iced::Padding::ZERO.right(SCROLLBAR))
+        .into()
+}
+
+/// Text with its matches in a colour.
+fn marked<'a>(spans: &'a [Span], size: f32, theme: &Theme) -> Rich<'a, (), Message> {
+    let colors = theme.extended_palette().warning.weak;
+    let spans = spans.iter().map(|part| {
+        let marked = part.is_match.then_some(colors);
+        span(part.text.as_str())
+            .color_maybe(marked.map(|pair| pair.text))
+            .background_maybe(marked.map(|pair| pair.color))
+    });
+    rich_text(spans.collect::<Vec<_>>()).size(size)
 }
 
 /// Builds only the rows near the viewport; space stands in for the others.
@@ -157,7 +312,7 @@ fn title_field(rename: &Rename) -> Element<'_, Message> {
 
 fn session_row<'a>(sidebar: &'a Sidebar, session: &'a SessionSummary) -> Element<'a, Message> {
     let id = session.id;
-    let selected = sidebar.is_selected(id);
+    let is_selected = sidebar.is_selected(id);
     let menu_open = sidebar.is_menu_open(id);
     let label = container(
         text(title(session))
@@ -169,17 +324,12 @@ fn session_row<'a>(sidebar: &'a Sidebar, session: &'a SessionSummary) -> Element
     .padding([0.0, 8.0])
     .clip(true)
     .style(move |theme: &Theme| {
-        let background = theme.extended_palette().background;
-        let pair = if selected {
-            theme.extended_palette().primary.weak
+        if is_selected {
+            selected(theme)
         } else if menu_open {
-            background.weak
+            highlighted(theme.extended_palette().background.weak)
         } else {
-            return container::Style::default();
-        };
-        container::Style {
-            text_color: Some(pair.text),
-            ..highlight(pair.color)
+            container::Style::default()
         }
     });
     let label = mouse_area(label)
@@ -209,6 +359,17 @@ fn session_row<'a>(sidebar: &'a Sidebar, session: &'a SessionSummary) -> Element
     container(hover(label, actions))
         .padding(iced::Padding::ZERO.right(SCROLLBAR))
         .into()
+}
+
+fn selected(theme: &Theme) -> container::Style {
+    highlighted(theme.extended_palette().primary.weak)
+}
+
+fn highlighted(pair: Pair) -> container::Style {
+    container::Style {
+        text_color: Some(pair.text),
+        ..highlight(pair.color)
+    }
 }
 
 fn highlight(color: iced::Color) -> container::Style {

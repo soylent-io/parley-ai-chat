@@ -59,10 +59,10 @@ fn message_list<'a>(
     settings: &'a Settings,
     theme: &Theme,
 ) -> Element<'a, Message> {
-    let messages = messages::view(chat, open, settings, theme);
-    let content = container(messages.max_width(MAX_WIDTH))
+    let column = messages::view(chat, open, settings, theme);
+    let content = container(column.max_width(MAX_WIDTH + 2.0 * messages::FRAME))
         .center_x(Length::Fill)
-        .padding(STYLE.padding);
+        .padding(STYLE.padding - messages::FRAME);
     // `on_scroll` is silent while everything fits.
     let content =
         sensor(content).on_resize(|size| Message::ChatEvent(Event::ContentResized(size.height)));
