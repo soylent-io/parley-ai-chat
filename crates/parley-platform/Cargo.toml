@@ -18,9 +18,9 @@ objc2-app-kit = { version = "0.2", features = ["libc", "NSApplication", "NSRespo
 objc2-foundation = { version = "0.2", features = ["NSArray", "NSEnumerator", "NSGeometry", "NSThread"] }
 
 [target.'cfg(windows)'.dependencies]
-# Same versions as interprocess, so nothing is built twice.
+# Same version as interprocess, so it is not built twice.
 widestring = "1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 tempfile.workspace = true

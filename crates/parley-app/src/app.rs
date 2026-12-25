@@ -96,6 +96,9 @@ pub enum Effect {
     OpenWindow(WindowKind),
     FocusWindow(window::Id),
     CloseWindow(window::Id),
+    /// Windows: give the window the exe's icon at its current DPI (once open, and
+    /// when its DPI changes).
+    SetWindowIcon(window::Id),
     /// Move, then read the geometry.
     MoveWindow(window::Id, Point),
     DetectTheme,
@@ -150,6 +153,9 @@ impl WindowKind {
                 application_id: parley_core::dirs::APP_ID.to_owned(),
                 ..Default::default()
             },
+            // The small icon from creation on; `Effect::SetWindowIcon` adds the big one.
+            #[cfg(windows)]
+            icon: crate::window_icon::at_creation(),
             ..window::Settings::default()
         }
     }
@@ -391,7 +397,8 @@ impl App {
             }
             Message::WindowOpened(kind, id) => {
                 self.windows.set(kind, WindowState::Open(id));
-                let mut effects = self.detect_theme();
+                let mut effects = vec![Effect::SetWindowIcon(id)];
+                effects.extend(self.detect_theme());
                 if kind == WindowKind::Main {
                     effects.push(Effect::ReadGeometry(id));
                 }
@@ -418,10 +425,11 @@ impl App {
             Message::WindowFocused => self.detect_theme(),
             Message::WindowPlaced(id, placement) => self.on_window_placed(id, &placement),
             Message::WindowRescaled(id, scale) => {
-                let mut effects = self.track_geometry(id, |g| {
+                let mut effects = vec![Effect::SetWindowIcon(id)];
+                effects.extend(self.track_geometry(id, |g| {
                     g.rescaled(position_scale(scale));
                     false
-                });
+                }));
                 // The position reported before this event may use the old scale.
                 if self.geometry.is_some() && self.is_main(id) {
                     effects.push(Effect::ReadGeometry(id));
@@ -796,6 +804,7 @@ impl App {
                 restore.chain(window::gain_focus(id))
             }),
             Effect::CloseWindow(id) => window::close(id),
+            Effect::SetWindowIcon(id) => crate::window_icon::set(id),
             Effect::MoveWindow(id, to) => window::move_to(id, to).chain(self.read_geometry(id)),
             Effect::DetectTheme => Task::perform(
                 async {
@@ -971,6 +980,7 @@ mod tests {
         assert_eq!(
             app.update(Message::WindowOpened(WindowKind::Main, id)),
             [
+                Effect::SetWindowIcon(id),
                 Effect::DetectTheme,
                 Effect::ReadGeometry(id),
                 Effect::FocusWindow(id)
@@ -1042,6 +1052,7 @@ mod tests {
         assert_eq!(
             app.update(Message::WindowOpened(WindowKind::Main, id)),
             [
+                Effect::SetWindowIcon(id),
                 Effect::DetectTheme,
                 Effect::ReadGeometry(id),
                 Effect::ReturnFocus
@@ -1176,7 +1187,11 @@ mod tests {
         let id = window::Id::unique();
         assert_eq!(
             app.update(Message::WindowOpened(WindowKind::Main, id)),
-            [Effect::ReadGeometry(id), Effect::FocusWindow(id)]
+            [
+                Effect::SetWindowIcon(id),
+                Effect::ReadGeometry(id),
+                Effect::FocusWindow(id)
+            ]
         );
     }
 
@@ -1440,14 +1455,17 @@ mod tests {
     }
 
     #[test]
-    fn scale_change_reads_the_geometry_again() {
+    fn scale_change_sets_the_icon_and_reads_the_geometry_again() {
         let (mut app, _dir) = app();
         let id = open(&mut app);
-        assert_eq!(app.update(Message::WindowRescaled(id, 2.0)), []);
+        assert_eq!(
+            app.update(Message::WindowRescaled(id, 2.0)),
+            [Effect::SetWindowIcon(id)]
+        );
         place(&mut app, id, RESIZED, Some(MOVED));
         assert_eq!(
             app.update(Message::WindowRescaled(id, 1.0)),
-            [Effect::ReadGeometry(id)]
+            [Effect::SetWindowIcon(id), Effect::ReadGeometry(id)]
         );
         assert_eq!(
             place(&mut app, id, RESIZED, Some(Point::ORIGIN)),

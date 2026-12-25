@@ -7,6 +7,7 @@ pub mod logging;
 pub mod shortcut;
 pub mod theme;
 pub mod ui;
+mod window_icon;
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
