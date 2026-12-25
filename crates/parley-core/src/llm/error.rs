@@ -104,6 +104,16 @@ pub struct EndpointContext<'a> {
     pub model: &'a str,
 }
 
+impl<'a> EndpointContext<'a> {
+    /// For a request that is not about a particular model.
+    pub fn of(endpoint: &'a Endpoint) -> Self {
+        Self {
+            endpoint,
+            model: endpoint.default_model.as_deref().unwrap_or_default(),
+        }
+    }
+}
+
 impl From<ErrorKind> for ProviderError {
     fn from(kind: ErrorKind) -> Self {
         Self {

@@ -8,6 +8,7 @@ pub mod domain;
 pub mod endpoint;
 pub mod launch;
 pub mod llm;
+pub mod model_list;
 pub mod os;
 mod redacted;
 #[cfg(any(test, feature = "test-support"))]

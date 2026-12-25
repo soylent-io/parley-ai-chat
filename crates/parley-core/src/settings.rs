@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::endpoint::{self, Endpoint, EndpointId};
+use crate::llm::Params;
 
 /// Non-secret user settings. Missing keys take their default; unknown keys are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +27,12 @@ pub struct Settings {
     /// Endpoint for new chats; read it with [`Settings::default_endpoint`].
     #[serde(deserialize_with = "lenient")]
     pub default_endpoint: Option<EndpointId>,
+    /// Parameters for new chats.
+    #[serde(
+        deserialize_with = "lenient",
+        skip_serializing_if = "Params::is_default"
+    )]
+    pub new_session: Params,
     #[serde(
         deserialize_with = "endpoint::lenient_list",
         skip_serializing_if = "Vec::is_empty"
@@ -40,6 +47,7 @@ impl Default for Settings {
             keep_running: true,
             window: None,
             default_endpoint: None,
+            new_session: Params::default(),
             endpoints: Vec::new(),
         }
     }
@@ -338,6 +346,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::ReasoningEffort;
 
     const GEOMETRY: WindowGeometry = WindowGeometry {
         width: 900.0,
@@ -564,6 +573,33 @@ mod tests {
             };
             assert_eq!(store.load(), expected, "{window}");
         }
+    }
+
+    #[test]
+    fn parameters_for_new_chats_round_trip() {
+        let (_dir, store) = store();
+        let settings = Settings {
+            new_session: Params {
+                temperature: Some(0.3),
+                max_tokens: Some(4096),
+                reasoning: Some(ReasoningEffort::High),
+            },
+            ..Settings::default()
+        };
+        store.save(&settings).unwrap();
+        assert_eq!(store.load(), settings);
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        let expected = "[new_session]\ntemperature = 0.3\nmax_tokens = 4096\nreasoning = \"high\"";
+        assert!(text.contains(expected), "{text}");
+
+        write_raw(
+            &store,
+            "theme = \"dark\"\n[new_session]\nmax_tokens = -1\nreasoning = \"low\"",
+        );
+        let settings = store.load();
+        assert_eq!(settings.theme, ThemePreference::Dark);
+        assert_eq!(settings.new_session.max_tokens, None);
+        assert_eq!(settings.new_session.reasoning, Some(ReasoningEffort::Low));
     }
 
     #[test]

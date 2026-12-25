@@ -1,4 +1,5 @@
-//! Durable store for sessions, messages and attachments.
+//! Durable store for sessions, messages and attachments, and a cache of model
+//! lists.
 //!
 //! One SQLite database (`parley.sqlite3`) plus attachment contents as files
 //! named by their SHA-256 in `attachments/`, both in the platform data dir.
@@ -42,6 +43,8 @@ use crate::domain::{
     Attachment, AttachmentId, AttachmentKind, Message, MessageId, MessagePart, MessageStatus, Role,
     Session, SessionId, SessionSettings, Usage,
 };
+use crate::endpoint::EndpointId;
+use crate::model_list::ModelList;
 use files::AttachmentFiles;
 use inner::StoreInner;
 
@@ -447,6 +450,20 @@ impl Store {
     /// The attachments of all messages in the session, in no particular order.
     pub fn list_attachments(&self, session: SessionId) -> Reply<Vec<Attachment>> {
         self.run(move |s| s.list_attachments(session))
+    }
+
+    /// The cached model lists of all endpoints.
+    pub fn model_lists(&self) -> Reply<Vec<(EndpointId, ModelList)>> {
+        self.run(|s| s.model_lists())
+    }
+
+    /// Replaces the endpoint's list.
+    pub fn save_model_list(&self, endpoint: EndpointId, list: ModelList) -> Reply<()> {
+        self.run(move |s| s.save_model_list(&endpoint, &list))
+    }
+
+    pub fn delete_model_list(&self, endpoint: EndpointId) -> Reply<()> {
+        self.run(move |s| s.delete_model_list(&endpoint))
     }
 
     /// The file with the attachment's contents; read-only for callers.

@@ -299,7 +299,7 @@ async fn regenerate_uses_the_current_model() {
     let settings = SessionSettings {
         endpoint_id: Some("a".into()),
         model: Some("a-2".into()),
-        system_prompt: None,
+        ..SessionSettings::default()
     };
     let id = f.open().id;
     f.store.update_session_settings(id, settings).await.unwrap();

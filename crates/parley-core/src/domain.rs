@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::clock::UnixMillis;
+use crate::llm::Params;
 
 macro_rules! id {
     ($name:ident) => {
@@ -39,7 +40,7 @@ id!(MessageId);
 id!(AttachmentId);
 
 /// One chat.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,
     /// `None` = untitled; the UI shows "New chat".
@@ -54,11 +55,14 @@ pub struct Session {
 }
 
 /// What a session sends its messages with.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionSettings {
     pub endpoint_id: Option<String>,
     pub model: Option<String>,
     pub system_prompt: Option<String>,
+    /// As chosen; kept when the model changes, also what it does not support.
+    #[serde(default)]
+    pub params: Params,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -196,6 +200,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::llm::ReasoningEffort;
 
     fn round_trip<T: Serialize + DeserializeOwned + PartialEq + fmt::Debug>(value: &T) {
         let text = serde_json::to_string(value).unwrap();
@@ -227,6 +232,11 @@ mod tests {
                 endpoint_id: Some("e".into()),
                 model: Some("m".into()),
                 system_prompt: Some("p".into()),
+                params: Params {
+                    temperature: Some(0.3),
+                    max_tokens: Some(100),
+                    reasoning: Some(ReasoningEffort::High),
+                },
             },
         ] {
             round_trip(&Session {

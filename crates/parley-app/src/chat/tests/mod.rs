@@ -700,6 +700,7 @@ async fn deleted_endpoint_is_replaced_by_the_default() {
             endpoint_id: Some("gone".into()),
             model: Some("gone-1".into()),
             system_prompt: Some("Be brief.".into()),
+            ..SessionSettings::default()
         };
         store.update_session_settings(id, settings).await.unwrap();
     })
@@ -714,6 +715,7 @@ async fn deleted_endpoint_is_replaced_by_the_default() {
         endpoint_id: Some("a".into()),
         model: Some("a-1".into()),
         system_prompt: Some("Be brief.".into()),
+        ..SessionSettings::default()
     };
     assert_eq!(session.settings, expected);
 }

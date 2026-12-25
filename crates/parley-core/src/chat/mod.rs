@@ -200,7 +200,7 @@ mod tests {
         SessionSettings {
             endpoint_id: endpoint.map(str::to_owned),
             model: model.map(str::to_owned),
-            system_prompt: None,
+            ..SessionSettings::default()
         }
     }
 

@@ -11,7 +11,10 @@ use super::StoreError;
 pub(super) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// In order; released files never change.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_init.sql"),
+    include_str!("migrations/0002_model_selection.sql"),
+];
 
 /// Refuses a database with a newer schema, which stays unchanged.
 pub(super) fn check_version(conn: &Connection) -> Result<(), StoreError> {
@@ -62,20 +65,31 @@ mod tests {
     /// Per migration, rows as an app at that version wrote them, and a query
     /// that is true after the upgrade to the latest version if they were kept.
     /// Every migration adds its entry.
-    const FIXTURES: &[(&str, &str)] = &[(
-        "INSERT INTO sessions VALUES ('s1', 'Title', 1, 2, NULL, 'e', 'm', 'p');
-         INSERT INTO messages VALUES
-             ('m1', 's1', 1, 'user', '[{\"type\":\"text\",\"text\":\"hi\"}]',
-              'complete', NULL, 3, 4, 'm', 2);
-         INSERT INTO attachments VALUES ('a1', 'ff', 'a.txt', 'text/plain', 5, 'text', 2);
-         INSERT INTO message_attachments VALUES ('m1', 'a1', 0);",
-        "SELECT count(*) = 1 FROM sessions s
-         JOIN messages m ON m.session_id = s.id
-         JOIN message_attachments l ON l.message_id = m.id
-         JOIN attachments a ON a.id = l.attachment_id
-         WHERE s.title = 'Title' AND s.updated_at = 2 AND m.output_tokens = 4
-             AND m.parts ->> '$[0].text' = 'hi' AND a.file_name = 'a.txt'",
-    )];
+    const FIXTURES: &[(&str, &str)] = &[
+        (
+            "INSERT INTO sessions VALUES ('s1', 'Title', 1, 2, NULL, 'e', 'm', 'p');
+             INSERT INTO messages VALUES
+                 ('m1', 's1', 1, 'user', '[{\"type\":\"text\",\"text\":\"hi\"}]',
+                  'complete', NULL, 3, 4, 'm', 2);
+             INSERT INTO attachments VALUES ('a1', 'ff', 'a.txt', 'text/plain', 5, 'text', 2);
+             INSERT INTO message_attachments VALUES ('m1', 'a1', 0);",
+            "SELECT count(*) = 1 FROM sessions s
+             JOIN messages m ON m.session_id = s.id
+             JOIN message_attachments l ON l.message_id = m.id
+             JOIN attachments a ON a.id = l.attachment_id
+             WHERE s.title = 'Title' AND s.updated_at = 2 AND m.output_tokens = 4
+                 AND m.parts ->> '$[0].text' = 'hi' AND a.file_name = 'a.txt'
+                 AND s.params IS NULL",
+        ),
+        (
+            "INSERT INTO sessions VALUES
+                 ('s2', NULL, 1, 2, NULL, 'e', 'm', NULL, '{\"max_tokens\":5}');
+             INSERT INTO model_cache VALUES ('e', 7, '[]');",
+            "SELECT count(*) = 1 FROM sessions s
+             JOIN model_cache c ON c.endpoint_id = s.endpoint_id
+             WHERE s.id = 's2' AND s.params ->> 'max_tokens' = 5 AND c.fetched_at = 7",
+        ),
+    ];
 
     fn schema(conn: &Connection) -> Vec<(String, String)> {
         conn.prepare("SELECT name, coalesce(sql, '') FROM sqlite_schema ORDER BY name")
@@ -107,6 +121,7 @@ mod tests {
             "attachments_sha256",
             "message_attachments",
             "message_attachments_attachment",
+            "model_cache",
         ] {
             assert!(names.iter().any(|n| n == name), "{name} missing: {names:?}");
         }

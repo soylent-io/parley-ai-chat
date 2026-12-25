@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::domain::{
     AttachmentId, AttachmentKind, MessageId, MessagePart, MessageStatus, Role, SessionId,
 };
+use crate::llm::Params;
 
 fn invalid(what: impl Into<String>) -> FromSqlError {
     FromSqlError::Other(what.into().into())
@@ -91,14 +92,31 @@ impl FromSql for MessageStatus {
     }
 }
 
+/// The `params` column; `NULL` if all are unset.
+pub(super) fn params_column(params: &Params) -> rusqlite::Result<Option<String>> {
+    if params.is_default() {
+        return Ok(None);
+    }
+    to_json(params).map(Some)
+}
+
+/// Unreadable parameters are unset: the chat matters more.
+pub(super) fn params_from(column: Option<String>) -> Params {
+    column
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn to_json<T: serde::Serialize + ?Sized>(value: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
+}
+
 /// The `parts` column: a JSON array.
 pub(super) struct Parts<T>(pub T);
 
 impl ToSql for Parts<&[MessagePart]> {
     fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
-        serde_json::to_string(self.0)
-            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?
-            .to_sql(target)
+        to_json(self.0)?.to_sql(target)
     }
 }
 

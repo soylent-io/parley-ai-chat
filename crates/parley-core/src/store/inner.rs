@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use uuid::Uuid;
 
 use super::files::{AttachmentFiles, Staged};
-use super::sql::{Parts, status_columns};
+use super::sql::{Parts, params_column, params_from, status_columns, to_json};
 use super::{
     AttachmentInfo, BegunTurn, Cursor, MessageEdit, MessageUpdate, NewMessage, NewTurn, Result,
     SessionFilter, SessionPage, SessionSummary, StoreError, attachments_dir, database_path, lock,
@@ -23,6 +23,8 @@ use crate::domain::{
     Attachment, AttachmentId, Message, MessageId, MessageStatus, Role, Session, SessionId,
     SessionSettings, Usage,
 };
+use crate::endpoint::EndpointId;
+use crate::model_list::ModelList;
 
 /// Attachments added for a message that was never sent are kept this long.
 const UNLINKED_ATTACHMENT_AGE: UnixMillis = 24 * 60 * 60 * 1000;
@@ -143,14 +145,15 @@ impl StoreInner {
             settings,
         };
         self.conn.execute(
-            "INSERT INTO sessions (id, created_at, updated_at, endpoint_id, model, system_prompt)
-             VALUES (?1, ?2, ?2, ?3, ?4, ?5)",
+            "INSERT INTO sessions (id, created_at, updated_at, endpoint_id, model, system_prompt, params)
+             VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6)",
             params![
                 session.id,
                 now,
                 session.settings.endpoint_id,
                 session.settings.model,
                 session.settings.system_prompt,
+                params_column(&session.settings.params)?,
             ],
         )?;
         Ok(session)
@@ -203,6 +206,7 @@ impl StoreInner {
                         endpoint_id: row.get("endpoint_id")?,
                         model: row.get("model")?,
                         system_prompt: row.get("system_prompt")?,
+                        params: params_from(row.get("params")?),
                     },
                 })
             })
@@ -474,6 +478,44 @@ impl StoreInner {
             .collect::<rusqlite::Result<_>>()?;
         Ok(attachments)
     }
+
+    /// Without those that cannot be read, e.g. of a newer version.
+    pub fn model_lists(&self) -> Result<Vec<(EndpointId, ModelList)>> {
+        let rows = self
+            .conn
+            .prepare("SELECT endpoint_id, fetched_at, models FROM model_cache")?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let lists = rows.into_iter().filter_map(|(id, fetched_at, models)| {
+            let models = serde_json::from_str(&models).ok()?;
+            let list = ModelList { fetched_at, models };
+            Some((EndpointId::from(id.as_str()), list))
+        });
+        Ok(lists.collect())
+    }
+
+    pub fn save_model_list(&self, endpoint: &EndpointId, list: &ModelList) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO model_cache (endpoint_id, fetched_at, models)
+             VALUES (?1, ?2, ?3)",
+            params![endpoint.as_str(), list.fetched_at, to_json(&list.models)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_model_list(&self, endpoint: &EndpointId) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM model_cache WHERE endpoint_id = ?1",
+            [endpoint.as_str()],
+        )?;
+        Ok(())
+    }
 }
 
 fn summary(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
@@ -590,12 +632,14 @@ fn seq(tx: &Transaction, session: SessionId, message: MessageId) -> Result<i64> 
 
 fn write_settings(conn: &Connection, id: SessionId, settings: &SessionSettings) -> Result<()> {
     found(conn.execute(
-        "UPDATE sessions SET endpoint_id = ?2, model = ?3, system_prompt = ?4 WHERE id = ?1",
+        "UPDATE sessions SET endpoint_id = ?2, model = ?3, system_prompt = ?4, params = ?5
+         WHERE id = ?1",
         params![
             id,
             settings.endpoint_id,
             settings.model,
-            settings.system_prompt
+            settings.system_prompt,
+            params_column(&settings.params)?,
         ],
     )?)
 }

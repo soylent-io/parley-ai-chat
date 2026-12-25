@@ -380,11 +380,7 @@ mod tests {
                 Some(9000),
             ),
         ] {
-            let options = chat_options(
-                &request("m", params.clone()),
-                &capabilities,
-                info(PresetId::Groq),
-            );
+            let options = chat_options(&request("m", params), &capabilities, info(PresetId::Groq));
             assert_eq!(options.temperature, temperature);
             assert_eq!(options.max_tokens, tokens);
         }

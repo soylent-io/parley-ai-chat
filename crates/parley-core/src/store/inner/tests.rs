@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::clock::FakeClock;
 use crate::domain::{AttachmentKind, MessagePart};
+use crate::llm::{Capabilities, ModelInfo, Params, ReasoningEffort};
 use crate::store::AttachmentSource;
 
 struct Fixture {
@@ -126,6 +127,11 @@ fn restart_keeps_chats() {
         endpoint_id: Some("e".into()),
         model: Some("m".into()),
         system_prompt: Some("p".into()),
+        params: Params {
+            temperature: Some(0.3),
+            max_tokens: Some(100),
+            reasoning: Some(ReasoningEffort::High),
+        },
     };
     let session = f.store.create_session(settings.clone()).unwrap();
     assert_eq!(f.store.session(session.id).unwrap(), session);
@@ -158,6 +164,68 @@ fn restart_keeps_chats() {
     let mut expected = [a, b];
     expected.sort_by_key(|attachment| attachment.id);
     assert_eq!(attachments, expected);
+}
+
+#[test]
+fn params_are_null_unless_set() {
+    let f = Fixture::new();
+    let id = f.session();
+    let column = || -> Option<String> {
+        let sql = "SELECT params FROM sessions";
+        let column = f.store.conn.query_row(sql, [], |row| row.get(0));
+        column.unwrap()
+    };
+    assert_eq!(column(), None);
+    let mut settings = SessionSettings::default();
+    settings.params.max_tokens = Some(5);
+    f.store.update_session_settings(id, &settings).unwrap();
+    assert_eq!(column().as_deref(), Some(r#"{"max_tokens":5}"#));
+    assert_eq!(f.store.session(id).unwrap().settings, settings);
+    f.store
+        .update_session_settings(id, &SessionSettings::default())
+        .unwrap();
+    assert_eq!(column(), None);
+
+    // The chat stays usable.
+    let broken = "UPDATE sessions SET params = '['";
+    f.store.conn.execute(broken, []).unwrap();
+    let settings = f.store.session(id).unwrap().settings;
+    assert_eq!(settings, SessionSettings::default());
+}
+
+#[test]
+fn model_lists_are_cached_per_endpoint() {
+    let f = Fixture::new();
+    assert_eq!(f.store.model_lists().unwrap(), []);
+    let list = |id: &str, fetched_at| ModelList {
+        fetched_at,
+        models: vec![ModelInfo {
+            id: id.into(),
+            display_name: id.to_uppercase(),
+            free: true,
+            capabilities: Some(Capabilities {
+                temperature: false,
+                max_temperature: Some(1.5),
+                reasoning: [ReasoningEffort::Off, ReasoningEffort::XHigh].into(),
+                max_output_tokens: Some(8192),
+                ..Capabilities::default()
+            }),
+        }],
+    };
+    let (a, b) = (EndpointId::from("a"), EndpointId::from("b"));
+    f.store.save_model_list(&a, &list("old", 1)).unwrap();
+    f.store.save_model_list(&a, &list("new", 2)).unwrap();
+    f.store.save_model_list(&b, &list("other", 3)).unwrap();
+    let f = f.reopen();
+    let expected = [(a.clone(), list("new", 2)), (b.clone(), list("other", 3))];
+    assert_eq!(f.store.model_lists().unwrap(), expected);
+
+    let broken = "UPDATE model_cache SET models = '[1]' WHERE endpoint_id = 'b'";
+    f.store.conn.execute(broken, []).unwrap();
+    assert_eq!(f.store.model_lists().unwrap(), expected[..1]);
+    f.store.delete_model_list(&a).unwrap();
+    f.store.delete_model_list(&a).unwrap();
+    assert_eq!(f.store.model_lists().unwrap(), []);
 }
 
 #[test]
