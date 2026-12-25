@@ -27,7 +27,7 @@ First release (free tiers):
 
 Planned later: Anthropic (Claude), OpenAI, DeepSeek, Qwen.
 
-## Development
+## Build from source
 
 Rust 1.100 is pinned in `rust-toolchain.toml`. Install it with [rustup](https://rustup.rs); the pinned toolchain then installs automatically on the first `cargo` command in the repository:
 
@@ -57,7 +57,7 @@ System packages per OS:
 
 - **macOS**: Xcode Command Line Tools (`xcode-select --install`).
 - **Windows**: Visual Studio Build Tools with the "Desktop development with C++" workload.
-- **Linux**: `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev`; CI installs the full list in `.github/actions/linux-deps/action.yml`.
+- **Linux**: `sudo apt install build-essential pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev`; CI installs the full list in `.github/actions/linux-deps/action.yml`.
 
 Build, run and test:
 
@@ -67,6 +67,12 @@ cargo run -p parley-app
 
 ```bash
 cargo test --workspace
+```
+
+Measure memory and idle CPU of the release build against the [targets](footprint-targets.md) (see [docs/footprint.md](docs/footprint.md)):
+
+```bash
+cargo xtask footprint
 ```
 
 ## Contributing

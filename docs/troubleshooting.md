@@ -10,7 +10,9 @@ Daily rolling files named `parley.YYYY-MM-DD.log`; at most 7 are kept.
 | Windows | `%APPDATA%\soylent\parley\data\logs\` |
 | Linux | `$XDG_DATA_HOME/parley/logs/` (default `~/.local/share/parley/logs/`) |
 
-The level defaults to `info`. Override it with `RUST_LOG`, e.g. `RUST_LOG=debug` or `RUST_LOG=info,parley_app=debug` (`debug` on `parley_app` logs every UI message). Logs never contain secrets.
+The level defaults to `info`. Override it with `RUST_LOG`, e.g. `RUST_LOG=debug` or `RUST_LOG=info,parley_app=debug` (`debug` on `parley_app` logs the name of every UI message).
+
+Logging rule: never log message text, prompts, attachment contents, API keys or `Authorization` headers. Log ids, counts, sizes, durations and status codes instead. In code, wrap such values in `parley_core::Redacted`, which prints `<redacted>`.
 
 ## Settings
 
@@ -22,17 +24,11 @@ The level defaults to `info`. Override it with `RUST_LOG`, e.g. `RUST_LOG=debug`
 | Windows | `%APPDATA%\soylent\parley\config\settings.toml` |
 | Linux | `$XDG_CONFIG_HOME/parley/settings.toml` (default `~/.config/parley/settings.toml`) |
 
-Missing keys take their defaults and unknown keys are ignored. A file that cannot be parsed is renamed to `settings.toml.corrupt-<Unix seconds>`, the app starts with defaults and logs a warning. Delete the settings file to reset everything.
+Missing keys take their defaults and unknown keys are ignored, as is an unusable `theme` or `[window]` value. With a file that cannot be read or parsed, the app starts with defaults and logs a warning. A file that cannot be parsed is renamed to `settings.toml.corrupt-<Unix seconds>`; one that cannot be read stays until you change a setting and is renamed then. Delete the settings file to reset everything.
 
-## Start at login
+## Window size and position
 
-The setting is the source of truth: on every start the app re-creates or removes the OS entry to match it.
-
-| OS | Entry |
-|---|---|
-| macOS | `~/Library/LaunchAgents/io.soylent.parley.plist` |
-| Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `io.soylent.parley` |
-| Linux | `~/.config/autostart/io.soylent.parley.desktop` |
+The main window reopens with its last size and position (`[window]` in `settings.toml`, logical pixels), saved 1 s after the last change and when the window closes. It opens centered when no position is saved or, on macOS and Windows, when the saved one is on no connected monitor (on Linux X11 the window manager decides). Under Wayland the compositor places the window. To reset it, quit the app and delete the `[window]` section.
 
 ## Single instance
 
@@ -54,7 +50,7 @@ For tests and measurements only.
 
 | Variable | Effect |
 |---|---|
-| `PARLEY_PROFILE_DIR=<dir>` | Keeps settings (`<dir>/config`), logs (`<dir>/data/logs`) and the single-instance socket (`<dir>/instance.sock`; a pipe named after the dir on Windows) inside `<dir>`, and leaves OS login items untouched. Lets a test instance run next to your real one. |
-| `PARLEY_BACKGROUND=1` | Opens the main window without taking focus: on macOS the app hands focus back to the previously active app once the window is shown. Not supported on Windows and Linux (iced does not expose winit's `active` flag; on Wayland the compositor decides anyway). |
+| `PARLEY_PROFILE_DIR=<dir>` | Keeps settings (`<dir>/config`), logs (`<dir>/data/logs`) and the single-instance socket (`<dir>/instance.sock`; a pipe named after the dir on Windows) inside `<dir>`. Lets a test instance run next to your real one. |
+| `PARLEY_BACKGROUND=1` | Opens windows without keeping focus, also when a second launch activates the app. On macOS and Windows the app hands focus back to the previously active app once a window is shown. On Linux it requests no focus; whether a new window gets it is up to the window manager. |
 
 `cargo xtask footprint` sets both; the integration tests use `PARLEY_PROFILE_DIR`. A running instance also accepts `close-window` on its socket (Unix: `echo close-window | nc -U <socket>`), which `cargo xtask footprint` uses to close the window.

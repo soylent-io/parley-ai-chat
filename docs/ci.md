@@ -20,7 +20,7 @@ Linux system packages come from the composite action `.github/actions/linux-deps
 
 ## Run locally
 
-Tools: see Prerequisites in the README. Then:
+Tools: see "Build from source" in the README. Then:
 
 ```bash
 cargo fmt --all --check
