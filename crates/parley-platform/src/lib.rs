@@ -1,5 +1,7 @@
 //! OS integrations behind small, testable interfaces.
 
+pub mod clipboard;
+pub mod dialogs;
 pub mod display;
 pub mod focus;
 pub mod loopback;
