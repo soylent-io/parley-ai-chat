@@ -9,7 +9,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
 | 1 | ✅ | [add-app-foundation](../changes/archive/2026-12-25-add-app-foundation/proposal.md) | On the imported Lurky foundation: sidebar + chat pane layout, Settings view, window geometry, Windows background launch, Parley footprint targets and log rule; removes Start at login | — |
-| 2 | ✅ | [add-ci-pipeline](../changes/archive/2026-12-25-add-ci-pipeline/proposal.md) | GitHub Actions: fmt, clippy, tests, audit on macOS/Windows/Linux; manual contract tests. Open until the first push: green CI run, JUnit and cache check, manual contract run (after 5), Dependabot check | 1 |
+| 2 | ✅ | [add-ci-pipeline](../changes/archive/2026-12-25-add-ci-pipeline/proposal.md) | GitHub Actions: fmt, clippy, tests, audit on macOS/Windows/Linux; manual contract tests. Open: cache check on a second run, a PR with a formatting error, manual contract run (after 5) | 1 |
 | 3 | ✅ | [add-dock-mode](../changes/archive/2026-12-25-add-dock-mode/proposal.md) | Close quits on Windows/Linux; macOS "Keep running in the Dock" setting and Cmd-W; in-flight work survives close; quit stops it via shutdown hooks | 1 |
 | 4 | ✅ | [add-session-store](../changes/archive/2026-12-25-add-session-store/proposal.md) | SQLite store for sessions, messages, attachments; migrations; archive, delete, attachment GC | 1 |
 | 5 | ⬜ | [add-provider-framework](../changes/add-provider-framework/proposal.md) | `ChatProtocol` on `genai`, keychain, free-tier presets (Ollama, Gemini, OpenRouter with sign-in, Groq, custom), error mapping, endpoint settings UI | 1 |
