@@ -1,0 +1,55 @@
+{
+  "data": [
+    {
+      "id": "openrouter/free",
+      "name": "Free Models Router",
+      "context_length": 131072,
+      "architecture": {
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "output_modalities": [
+          "text"
+        ]
+      },
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "top_provider": {
+        "context_length": 131072,
+        "max_completion_tokens": null
+      },
+      "supported_parameters": [
+        "temperature",
+        "reasoning"
+      ]
+    },
+    {
+      "id": "x/image",
+      "name": "Image only",
+      "context_length": 131072,
+      "architecture": {
+        "input_modalities": [
+          "text"
+        ],
+        "output_modalities": [
+          "image"
+        ]
+      },
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "top_provider": {
+        "context_length": 131072,
+        "max_completion_tokens": null
+      },
+      "supported_parameters": []
+    }
+  ],
+  "links": {
+    "next": null
+  }
+}

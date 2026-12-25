@@ -1,0 +1,6 @@
+data: {"candidates":[{"content":{"parts":[{"text":"**Greeting**","thought":true}],"role":"model"},"index":0}],"modelVersion":"gemini-3.8-flash","usageMetadata":{"promptTokenCount":4,"totalTokenCount":4}}
+
+data: {"candidates":[{"content":{"parts":[{"text":"Hello"}],"role":"model"},"index":0}],"modelVersion":"gemini-3.8-flash","usageMetadata":{"promptTokenCount":4,"totalTokenCount":4}}
+
+data: {"candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"c2lnLTE="}],"role":"model"},"index":0,"finishReason":"STOP"}],"modelVersion":"gemini-3.8-flash","usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":13,"thoughtsTokenCount":7}}
+

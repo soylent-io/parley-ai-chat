@@ -1,0 +1,13 @@
+{
+  "error": {
+    "message": "Rate limit exceeded: free-models-per-day.",
+    "code": 429,
+    "metadata": {
+      "headers": {
+        "X-RateLimit-Limit": "50",
+        "X-RateLimit-Remaining": "0"
+      },
+      "provider_name": null
+    }
+  }
+}

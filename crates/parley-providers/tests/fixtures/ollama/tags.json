@@ -1,0 +1,19 @@
+{
+  "models": [
+    {
+      "name": "qwen3:8b",
+      "model": "qwen3:8b",
+      "size": 1
+    },
+    {
+      "name": "gemma3:4b",
+      "model": "gemma3:4b",
+      "size": 1
+    },
+    {
+      "name": "nomic-embed-text:latest",
+      "model": "nomic-embed-text:latest",
+      "size": 1
+    }
+  ]
+}

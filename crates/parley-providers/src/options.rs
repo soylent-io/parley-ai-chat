@@ -1,0 +1,594 @@
+//! Parley requests → genai requests and options. Pure.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use genai::chat::{
+    ChatMessage as GenaiMessage, ChatOptions, ChatRequest as GenaiRequest, ContentPart,
+    MessageContent, ReasoningEffort as GenaiEffort,
+};
+use genai::resolver::{AuthData, Endpoint as GenaiEndpoint};
+use genai::{Headers, ModelIden, ServiceTarget};
+use parley_core::endpoint::{PresetId, Protocol};
+use parley_core::llm::{
+    ApiKey, Capabilities, ChatRequest, ErrorKind, Part, ProviderError, ReasoningEffort, Role,
+};
+use serde_json::{Map, Value, json};
+
+use crate::preset::{PresetInfo, gemini_version, has_think_tags};
+
+/// Reasoning models can be silent for minutes.
+const READ_TIMEOUT: Duration = Duration::from_secs(300);
+const HEADER_TIMEOUT: Duration = Duration::from_secs(120);
+/// Local servers may send nothing until they have loaded the model and read the
+/// prompt.
+const LOCAL_TIMEOUT: Duration = Duration::from_mins(30);
+
+/// Where a request goes. `base_url` ends with `/`.
+pub(crate) fn service_target(
+    preset: &PresetInfo,
+    base_url: &str,
+    key: Option<&ApiKey>,
+    model: &str,
+) -> ServiceTarget {
+    let auth = match key {
+        Some(key) => AuthData::from_single(key.expose()),
+        // genai would send an empty `Authorization` header.
+        None if preset.protocol == Protocol::OpenAiCompatible => AuthData::RequestOverride {
+            url: format!("{base_url}chat/completions"),
+            headers: Headers::default(),
+        },
+        None => AuthData::None,
+    };
+    ServiceTarget {
+        endpoint: GenaiEndpoint::from_owned(base_url),
+        auth,
+        model: ModelIden::new(preset.adapter, model),
+    }
+}
+
+pub(crate) fn chat_options(
+    request: &ChatRequest,
+    capabilities: &Capabilities,
+    preset: &PresetInfo,
+) -> ChatOptions {
+    let (header_timeout, read_timeout) = match preset.id {
+        PresetId::Ollama | PresetId::Custom => (LOCAL_TIMEOUT, LOCAL_TIMEOUT),
+        PresetId::Gemini | PresetId::OpenRouter | PresetId::Groq => (HEADER_TIMEOUT, READ_TIMEOUT),
+    };
+    let mut options = ChatOptions::default()
+        .with_capture_usage(true)
+        .with_stream_header_timeout(header_timeout)
+        .with_stream_read_timeout(read_timeout);
+    let params = &request.params;
+    if let Some(temperature) = params.temperature.filter(|_| capabilities.temperature) {
+        let max = capabilities.max_temperature.unwrap_or(f32::MAX);
+        // Rounded so that 0.7 is not sent as 0.699999988079071.
+        let temperature = (f64::from(temperature.min(max)) * 1000.0).round() / 1000.0;
+        options = options.with_temperature(temperature);
+    }
+    if let Some(tokens) = params.max_tokens {
+        let max = capabilities.max_output_tokens.unwrap_or(u32::MAX);
+        options = options.with_max_tokens(tokens.min(max));
+    }
+
+    let effort = params
+        .reasoning
+        .and_then(|effort| clamp_effort(effort, &capabilities.reasoning));
+    // Requests thought summaries, which Gemini rejects if the model does not
+    // think. The other adapters return thinking anyway and would only copy it.
+    // 2.5 Flash-Lite thinks only if asked to; an alias may name it.
+    let off_by_default = request.model.contains("flash-lite")
+        && gemini_version(&request.model).is_none_or(|v| v <= (2, 5));
+    let thinks = capabilities.thinking_output
+        && effort != Some(ReasoningEffort::Off)
+        && (effort.is_some() || !off_by_default);
+    if preset.id == PresetId::Gemini && thinks {
+        options = options.with_capture_reasoning_content(true);
+    }
+    let mut extra = Map::new();
+    let genai_effort = match preset.id {
+        PresetId::Gemini => Some(gemini_effort(effort)),
+        PresetId::OpenRouter => {
+            if let Some(effort) = effort {
+                let effort = match effort {
+                    ReasoningEffort::Off => "none".to_owned(),
+                    _ => genai_effort(effort).to_string(),
+                };
+                extra.insert("reasoning".into(), json!({ "effort": effort }));
+            }
+            None
+        }
+        PresetId::Ollama => effort.map(|e| ollama_effort(e, &capabilities.reasoning)),
+        PresetId::Groq | PresetId::Custom => effort.map(genai_effort),
+    };
+    if has_think_tags(preset.id, &request.model) {
+        extra.insert("reasoning_format".into(), "parsed".into());
+    }
+    if preset.protocol == Protocol::OpenAiCompatible {
+        extra.extend(keep_model_id(&request.model, genai_effort.is_some()));
+    }
+    if let Some(effort) = genai_effort {
+        options = options.with_reasoning_effort(effort);
+    }
+    if !extra.is_empty() {
+        options = options.with_extra_body(Value::Object(extra));
+    }
+    options
+}
+
+/// genai cuts `x::` off the start of a model id and, if no effort is set, an
+/// effort word off its end (`qwen/qwen3-max`). The extra body overrides both.
+fn keep_model_id(model: &str, has_effort: bool) -> Map<String, Value> {
+    let mut extra = Map::new();
+    let has_suffix = !has_effort && GenaiEffort::from_model_name(model).0.is_some();
+    if has_suffix {
+        extra.insert("reasoning_effort".into(), Value::Null);
+    }
+    if has_suffix || model.contains("::") {
+        extra.insert("model".into(), model.into());
+    }
+    extra
+}
+
+/// The nearest supported effort: the highest one not above `effort`, else the
+/// lowest. Thinking is never turned on or off instead.
+fn clamp_effort(
+    effort: ReasoningEffort,
+    supported: &BTreeSet<ReasoningEffort>,
+) -> Option<ReasoningEffort> {
+    if effort == ReasoningEffort::Off {
+        return supported.contains(&effort).then_some(effort);
+    }
+    let lowest = ReasoningEffort::Low;
+    let below = supported.range(lowest..=effort).next_back();
+    below.or_else(|| supported.range(lowest..).next()).copied()
+}
+
+fn genai_effort(effort: ReasoningEffort) -> GenaiEffort {
+    match effort {
+        ReasoningEffort::Off => GenaiEffort::Zero,
+        ReasoningEffort::Low => GenaiEffort::Low,
+        ReasoningEffort::High => GenaiEffort::High,
+        ReasoningEffort::XHigh => GenaiEffort::XHigh,
+        ReasoningEffort::Max => GenaiEffort::Max,
+        ReasoningEffort::Medium => GenaiEffort::Medium,
+    }
+}
+
+/// A model that only has thinking on or off (Off and Medium here) gets
+/// `think: true`, which genai sends for a budget, instead of a level.
+fn ollama_effort(effort: ReasoningEffort, supported: &BTreeSet<ReasoningEffort>) -> GenaiEffort {
+    let on_off = supported
+        .iter()
+        .all(|e| matches!(e, ReasoningEffort::Off | ReasoningEffort::Medium));
+    if on_off && effort != ReasoningEffort::Off {
+        GenaiEffort::Budget(1)
+    } else {
+        genai_effort(effort)
+    }
+}
+
+/// Always an explicit effort: genai would else cut an effort word off the model
+/// id, which is in the URL. `Zero` sends no thinking config (model default).
+fn gemini_effort(effort: Option<ReasoningEffort>) -> GenaiEffort {
+    match effort {
+        None => GenaiEffort::Zero,
+        Some(ReasoningEffort::Off) => GenaiEffort::Budget(0),
+        Some(effort) => genai_effort(effort),
+    }
+}
+
+pub(crate) fn to_genai_request(
+    request: ChatRequest,
+    capabilities: &Capabilities,
+    preset: &PresetInfo,
+) -> Result<GenaiRequest, ProviderError> {
+    let system = request
+        .system
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let (system, mut inline_system) = if capabilities.system_prompt {
+        (system, None)
+    } else {
+        (None, system)
+    };
+
+    let mut messages = Vec::with_capacity(request.messages.len());
+    for message in request.messages {
+        let mut parts = Vec::new();
+        for part in message.parts {
+            match part {
+                Part::Text(text) if text.is_empty() => {}
+                Part::Text(text) => parts.push(ContentPart::Text(text)),
+                // Sent back only to the Gemini model that signed it; others
+                // reject or ignore earlier thinking.
+                Part::Thinking {
+                    signature: Some(signature),
+                    model: Some(model),
+                    ..
+                } if preset.id == PresetId::Gemini && model == request.model => {
+                    // genai attaches it to the next part.
+                    parts.insert(0, ContentPart::ThoughtSignature(signature));
+                }
+                Part::Thinking { .. } => {}
+                _ => return Err(ErrorKind::Unsupported.into()),
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        messages.push(match message.role {
+            Role::User => {
+                if let Some(system) = inline_system.take() {
+                    parts.insert(0, ContentPart::Text(format!("{system}\n\n")));
+                }
+                GenaiMessage::user(MessageContent::from_parts(parts))
+            }
+            Role::Assistant => GenaiMessage::assistant(MessageContent::from_parts(parts)),
+            Role::Tool => return Err(ErrorKind::Unsupported.into()),
+        });
+    }
+
+    let genai = GenaiRequest::new(messages);
+    Ok(match system {
+        Some(system) => genai.with_system(system),
+        None => genai,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use parley_core::Redacted;
+    use parley_core::llm::{ChatMessage, Params, ResolvedAttachment};
+
+    use super::*;
+    use crate::preset::{info, known_capabilities};
+    use ReasoningEffort::{High, Low, Max, Medium, Off, XHigh};
+
+    fn request(model: &str, params: Params) -> ChatRequest {
+        ChatRequest {
+            model: model.into(),
+            params,
+            ..ChatRequest::default()
+        }
+    }
+
+    fn with_reasoning(levels: &[ReasoningEffort]) -> Capabilities {
+        Capabilities {
+            reasoning: levels.iter().copied().collect(),
+            ..Capabilities::default()
+        }
+    }
+
+    #[test]
+    fn target_per_preset() {
+        let key = Redacted::new("k".to_owned());
+        for preset in &crate::preset::PRESETS {
+            let target = service_target(preset, "http://h/v1/", Some(&key), "m-high");
+            assert_eq!(target.endpoint.base_url(), "http://h/v1/");
+            assert_eq!(target.model.adapter_kind, preset.adapter);
+            assert_eq!(&*target.model.model_name, "m-high");
+            assert!(matches!(target.auth, AuthData::Key(k) if k == "k"));
+        }
+        let keyless = service_target(info(PresetId::Custom), "http://h/v1/", None, "m");
+        let AuthData::RequestOverride { url, headers } = keyless.auth else {
+            panic!("no override");
+        };
+        assert_eq!(url, "http://h/v1/chat/completions");
+        assert_eq!(headers.iter().count(), 0);
+        let ollama = service_target(info(PresetId::Ollama), "http://h/", None, "m");
+        assert!(matches!(ollama.auth, AuthData::None));
+    }
+
+    #[test]
+    fn unset_parameters_are_omitted() {
+        let options = chat_options(
+            &request("m", Params::default()),
+            &Capabilities::default(),
+            info(PresetId::Groq),
+        );
+        assert_eq!(options.temperature, None);
+        assert_eq!(options.max_tokens, None);
+        assert!(options.reasoning_effort.is_none());
+        assert_eq!(options.extra_body, None);
+        assert_eq!(options.capture_usage, Some(true));
+        assert_eq!(options.capture_reasoning_content, None);
+        assert_eq!(options.stream_read_timeout, Some(READ_TIMEOUT));
+        assert_eq!(options.stream_header_timeout, Some(HEADER_TIMEOUT));
+        for preset in [PresetId::Ollama, PresetId::Custom] {
+            let request = request("m", Params::default());
+            let options = chat_options(&request, &Capabilities::default(), info(preset));
+            assert_eq!(options.stream_header_timeout, Some(LOCAL_TIMEOUT));
+            assert_eq!(options.stream_read_timeout, Some(LOCAL_TIMEOUT));
+        }
+    }
+
+    #[test]
+    fn temperature_and_tokens_are_clamped() {
+        let params = Params {
+            temperature: Some(0.7),
+            max_tokens: Some(9000),
+            reasoning: None,
+        };
+        for (capabilities, temperature, tokens) in [
+            (Capabilities::default(), Some(0.7), Some(9000)),
+            (
+                Capabilities {
+                    max_temperature: Some(0.5),
+                    max_output_tokens: Some(8192),
+                    ..Capabilities::default()
+                },
+                Some(0.5),
+                Some(8192),
+            ),
+            (
+                Capabilities {
+                    temperature: false,
+                    ..Capabilities::default()
+                },
+                None,
+                Some(9000),
+            ),
+        ] {
+            let options = chat_options(
+                &request("m", params.clone()),
+                &capabilities,
+                info(PresetId::Groq),
+            );
+            assert_eq!(options.temperature, temperature);
+            assert_eq!(options.max_tokens, tokens);
+        }
+    }
+
+    #[test]
+    fn effort_is_clamped_to_the_supported_ones() {
+        let supported = [Off, Low, High].into();
+        for (effort, expected) in [
+            (Off, Some(Off)),
+            (Low, Some(Low)),
+            (Medium, Some(Low)),
+            (High, Some(High)),
+            (Max, Some(High)),
+        ] {
+            assert_eq!(clamp_effort(effort, &supported), expected, "{effort:?}");
+        }
+        assert_eq!(clamp_effort(Low, &[Medium, High].into()), Some(Medium));
+        assert_eq!(clamp_effort(Off, &[Medium].into()), None);
+        assert_eq!(clamp_effort(Low, &[Off].into()), None);
+        assert_eq!(clamp_effort(Low, &[].into()), None);
+    }
+
+    #[test]
+    fn reasoning_per_preset() {
+        use PresetId::{Custom, Gemini, Groq, Ollama, OpenRouter};
+        let all = with_reasoning(&[Off, Low, Medium, High, XHigh, Max]);
+        for (preset, effort, genai, extra) in [
+            (Ollama, None, None, None),
+            (Ollama, Some(Off), Some("zero"), None),
+            (Ollama, Some(Medium), Some("medium"), None),
+            (Gemini, None, Some("zero"), None),
+            (Gemini, Some(Off), Some("0"), None),
+            (Gemini, Some(High), Some("high"), None),
+            (OpenRouter, None, None, None),
+            (
+                OpenRouter,
+                Some(Off),
+                None,
+                Some(json!({"reasoning": {"effort": "none"}})),
+            ),
+            (
+                OpenRouter,
+                Some(XHigh),
+                None,
+                Some(json!({"reasoning": {"effort": "xhigh"}})),
+            ),
+            (Groq, Some(Off), Some("zero"), None),
+            (Groq, Some(Low), Some("low"), None),
+            (Custom, Some(Max), Some("max"), None),
+        ] {
+            let params = Params {
+                reasoning: effort,
+                ..Params::default()
+            };
+            let options = chat_options(&request("m", params), &all, info(preset));
+            assert_eq!(
+                options.reasoning_effort.map(|e| e.to_string()).as_deref(),
+                genai,
+                "{preset:?} {effort:?}"
+            );
+            assert_eq!(options.extra_body, extra, "{preset:?} {effort:?}");
+        }
+    }
+
+    #[test]
+    fn ollama_models_without_levels_get_on_or_off() {
+        let on_off = [Off, Medium].into();
+        assert_eq!(ollama_effort(Medium, &on_off).to_string(), "1");
+        assert_eq!(ollama_effort(Off, &on_off).to_string(), "zero");
+        let levels = [Low, Medium, High].into();
+        assert_eq!(ollama_effort(Medium, &levels).to_string(), "medium");
+    }
+
+    #[test]
+    fn effort_words_in_model_ids_are_kept() {
+        let extra = |preset, model: &str, reasoning| {
+            let params = Params {
+                reasoning,
+                ..Params::default()
+            };
+            let capabilities = with_reasoning(&[Low]);
+            chat_options(&request(model, params), &capabilities, info(preset)).extra_body
+        };
+        for word in [
+            "zero", "none", "low", "medium", "high", "xhigh", "max", "minimal",
+        ] {
+            let id = format!("qwen/qwen3-{word}");
+            let expected = json!({"model": id, "reasoning_effort": null});
+            assert_eq!(
+                extra(PresetId::OpenRouter, &id, None),
+                Some(expected),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            extra(PresetId::OpenRouter, "x-max", Some(Low)),
+            Some(json!({
+                "reasoning": {"effort": "low"},
+                "model": "x-max",
+                "reasoning_effort": null,
+            }))
+        );
+        // An explicit effort switches the parsing off; the others do not parse.
+        assert_eq!(extra(PresetId::Custom, "x-max", Some(Low)), None);
+        assert_eq!(
+            extra(PresetId::Custom, "a::x-max", Some(Low)),
+            Some(json!({"model": "a::x-max"}))
+        );
+        assert_eq!(extra(PresetId::OpenRouter, "x-max:free", None), None);
+        assert_eq!(extra(PresetId::Ollama, "x-max", None), None);
+        assert_eq!(extra(PresetId::Gemini, "x-max", None), None);
+    }
+
+    #[test]
+    fn groq_think_tags_are_parsed_by_the_server() {
+        let extra = |model| {
+            let capabilities = known_capabilities(PresetId::Groq, model);
+            let request = request(model, Params::default());
+            let options = chat_options(&request, &capabilities, info(PresetId::Groq));
+            options.extra_body
+        };
+        assert_eq!(
+            extra("qwen/qwen3-32b"),
+            Some(json!({"reasoning_format": "parsed"}))
+        );
+        assert_eq!(extra("openai/gpt-oss-20b"), None);
+    }
+
+    fn conversation() -> ChatRequest {
+        ChatRequest {
+            model: "gemini-3.8-flash".into(),
+            system: Some("  Be brief.\n".into()),
+            messages: vec![
+                ChatMessage::text(Role::User, "Hi"),
+                ChatMessage {
+                    role: Role::Assistant,
+                    parts: vec![
+                        Part::Thinking {
+                            text: "hm".into(),
+                            signature: Some("sig".into()),
+                            redacted: false,
+                            model: Some("gemini-3.8-flash".into()),
+                        },
+                        Part::Text("Hello".into()),
+                    ],
+                },
+                ChatMessage::text(Role::User, "Bye"),
+            ],
+            params: Params::default(),
+        }
+    }
+
+    /// Each message as role and parts.
+    fn converted(
+        request: &ChatRequest,
+        capabilities: &Capabilities,
+        preset: PresetId,
+    ) -> Vec<String> {
+        let genai = to_genai_request(request.clone(), capabilities, info(preset)).unwrap();
+        let mut lines: Vec<_> = genai
+            .system
+            .iter()
+            .map(|s| format!("system: {s}"))
+            .collect();
+        for message in genai.messages {
+            let parts: Vec<_> = message
+                .content
+                .into_iter()
+                .map(|part| match part {
+                    ContentPart::Text(text) => format!("{text:?}"),
+                    ContentPart::ThoughtSignature(signature) => format!("<{signature}>"),
+                    _ => panic!("unexpected part"),
+                })
+                .collect();
+            lines.push(format!("{}: {}", message.role, parts.join(" ")));
+        }
+        lines
+    }
+
+    #[test]
+    fn signature_goes_back_to_the_same_gemini_model_only() {
+        let capabilities = Capabilities::default();
+        let mut request = conversation();
+        assert_eq!(
+            converted(&request, &capabilities, PresetId::Gemini),
+            [
+                "system: Be brief.",
+                "User: \"Hi\"",
+                "Assistant: <sig> \"Hello\"",
+                "User: \"Bye\""
+            ]
+        );
+        assert_eq!(
+            converted(&request, &capabilities, PresetId::OpenRouter)[2],
+            "Assistant: \"Hello\""
+        );
+        request.model = "gemini-3.5-flash-lite".into();
+        assert_eq!(
+            converted(&request, &capabilities, PresetId::Gemini)[2],
+            "Assistant: \"Hello\""
+        );
+    }
+
+    #[test]
+    fn system_prompt_forms() {
+        let mut request = conversation();
+        let gemma = Capabilities {
+            system_prompt: false,
+            ..Capabilities::default()
+        };
+        let lines = converted(&request, &gemma, PresetId::Gemini);
+        assert_eq!(lines[0], "User: \"Be brief.\\n\\n\" \"Hi\"");
+        assert_eq!(lines[2], "User: \"Bye\"");
+
+        for blank in [None, Some(String::new()), Some(" \n".into())] {
+            request.system = blank;
+            for capabilities in [&gemma, &Capabilities::default()] {
+                let lines = converted(&request, capabilities, PresetId::Gemini);
+                assert_eq!(lines[0], "User: \"Hi\"");
+            }
+        }
+    }
+
+    #[test]
+    fn empty_messages_are_left_out() {
+        let request = ChatRequest {
+            messages: vec![
+                ChatMessage::text(Role::User, "a"),
+                ChatMessage::text(Role::Assistant, ""),
+                ChatMessage::text(Role::User, "b"),
+            ],
+            ..ChatRequest::default()
+        };
+        let lines = converted(&request, &Capabilities::default(), PresetId::Groq);
+        assert_eq!(lines, ["User: \"a\"", "User: \"b\""]);
+    }
+
+    #[test]
+    fn attachments_are_not_supported_yet() {
+        let request = ChatRequest {
+            messages: vec![ChatMessage {
+                role: Role::User,
+                parts: vec![Part::Attachment(ResolvedAttachment {
+                    file_name: "a.png".into(),
+                    media_type: "image/png".into(),
+                    data: Redacted::new([0u8].into()),
+                })],
+            }],
+            ..ChatRequest::default()
+        };
+        let error = to_genai_request(request, &Capabilities::default(), info(PresetId::Gemini))
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unsupported);
+    }
+}

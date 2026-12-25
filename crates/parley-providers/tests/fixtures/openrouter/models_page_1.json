@@ -1,0 +1,67 @@
+{
+  "data": [
+    {
+      "id": "meta-llama/llama-3.3-70b-instruct:free",
+      "name": "Meta: Llama 3.3 70B Instruct (free)",
+      "context_length": 131072,
+      "architecture": {
+        "input_modalities": [
+          "text"
+        ],
+        "output_modalities": [
+          "text"
+        ]
+      },
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "top_provider": {
+        "context_length": 131072,
+        "max_completion_tokens": null
+      },
+      "supported_parameters": [
+        "max_tokens",
+        "temperature"
+      ]
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.5",
+      "name": "Anthropic: Claude Sonnet 5.5",
+      "context_length": 131072,
+      "architecture": {
+        "input_modalities": [
+          "text",
+          "image",
+          "file"
+        ],
+        "output_modalities": [
+          "text"
+        ]
+      },
+      "pricing": {
+        "prompt": "0.000003",
+        "completion": "0.000003"
+      },
+      "top_provider": {
+        "context_length": 131072,
+        "max_completion_tokens": 64000
+      },
+      "supported_parameters": [
+        "max_tokens",
+        "reasoning"
+      ],
+      "reasoning": {
+        "mandatory": false,
+        "supported_efforts": [
+          "high",
+          "medium",
+          "low"
+        ]
+      }
+    }
+  ],
+  "links": {
+    "next": "https://openrouter.ai/api/v1/models?offset=2"
+  }
+}

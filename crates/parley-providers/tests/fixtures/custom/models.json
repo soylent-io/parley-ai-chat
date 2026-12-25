@@ -1,0 +1,17 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "Qwen/Qwen3-Embedding-8B",
+      "object": "model"
+    },
+    {
+      "id": "qwen/qwen3-8b",
+      "object": "model"
+    },
+    {
+      "id": "gemma-3-4b",
+      "object": "model"
+    }
+  ]
+}

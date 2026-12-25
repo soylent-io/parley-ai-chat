@@ -1,0 +1,54 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "openai/gpt-oss-120b",
+      "object": "model",
+      "created": 1,
+      "owned_by": "x",
+      "active": true,
+      "context_window": 131072,
+      "max_completion_tokens": 65536
+    },
+    {
+      "id": "whisper-large-v3",
+      "object": "model",
+      "created": 1,
+      "owned_by": "x",
+      "active": true,
+      "context_window": 131072
+    },
+    {
+      "id": "qwen/qwen3.8-27b",
+      "object": "model",
+      "created": 1,
+      "owned_by": "x",
+      "active": true,
+      "context_window": 131072
+    },
+    {
+      "id": "old-model",
+      "object": "model",
+      "created": 1,
+      "owned_by": "x",
+      "active": false,
+      "context_window": 131072
+    },
+    {
+      "id": "meta-llama/llama-guard-4-12b",
+      "object": "model",
+      "created": 1,
+      "owned_by": "x",
+      "active": true,
+      "context_window": 131072
+    },
+    {
+      "id": "llama-3.3-70b-versatile",
+      "object": "model",
+      "created": 1,
+      "owned_by": "x",
+      "active": true,
+      "context_window": 131072
+    }
+  ]
+}

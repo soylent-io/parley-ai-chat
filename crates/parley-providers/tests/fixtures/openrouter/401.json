@@ -1,0 +1,6 @@
+{
+  "error": {
+    "message": "Invalid API key: this is not an OpenRouter API key.",
+    "code": 401
+  }
+}

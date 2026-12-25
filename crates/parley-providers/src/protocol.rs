@@ -1,0 +1,313 @@
+//! [`ChatProtocol`] for all presets.
+
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{Duration, SystemTime};
+
+use futures::StreamExt;
+use futures::stream::{self, BoxStream};
+use genai::ServiceTarget;
+use genai::chat::{ChatOptions, ChatRequest as GenaiRequest};
+use parley_core::endpoint::{Endpoint, Protocol};
+use parley_core::llm::{
+    ApiKey, Capabilities, ChatEvent, ChatMessage, ChatProtocol, ChatRequest, ErrorKind, ModelInfo,
+    NetworkError, Params, ProviderError, Role,
+};
+
+use crate::errors::{Failure, classify, is_empty_chunk};
+use crate::events::{EventMapper, NoteFrame, Step};
+use crate::http::Api;
+use crate::options::{chat_options, service_target, to_genai_request};
+use crate::preset::{self, PresetInfo, known_capabilities};
+use crate::{Shared, models};
+
+/// For the first words of a test chat; without it a local server may take long.
+const VERIFY_TIMEOUT: Duration = Duration::from_mins(1);
+const MAX_RETRIES: u32 = 2;
+
+pub(crate) struct GenaiProtocol {
+    connection: Arc<Connection>,
+    /// From the last model list.
+    listed: RwLock<HashMap<String, Capabilities>>,
+}
+
+/// Outlives the protocol in running replies.
+struct Connection {
+    /// Its base URL ends with `/`.
+    endpoint: Endpoint,
+    preset: &'static PresetInfo,
+    key: Option<ApiKey>,
+    shared: Shared,
+}
+
+impl GenaiProtocol {
+    pub(crate) fn new(mut endpoint: Endpoint, key: Option<ApiKey>, shared: &Shared) -> Self {
+        endpoint.base_url = normalized(&endpoint.base_url);
+        Self {
+            connection: Arc::new(Connection {
+                preset: preset::info(endpoint.preset),
+                endpoint,
+                key,
+                shared: shared.clone(),
+            }),
+            listed: RwLock::default(),
+        }
+    }
+
+    fn call(&self, request: ChatRequest) -> Result<Call, ProviderError> {
+        let connection = &self.connection;
+        let Connection {
+            endpoint, preset, ..
+        } = &**connection;
+        connection.check_key()?;
+        let capabilities = self.capabilities(&request.model);
+        let key = connection.key.as_ref();
+        Ok(Call {
+            target: service_target(preset, &endpoint.base_url, key, &request.model),
+            options: chat_options(&request, &capabilities, preset),
+            request: to_genai_request(request, &capabilities, preset)?,
+            connection: connection.clone(),
+            max_retries: MAX_RETRIES,
+        })
+    }
+}
+
+impl Connection {
+    fn api(&self) -> Api<'_> {
+        Api {
+            http: &self.shared.clients(&self.endpoint.base_url).http,
+            preset: self.preset,
+            base_url: &self.endpoint.base_url,
+            key: self.key.as_ref(),
+        }
+    }
+
+    fn check_key(&self) -> Result<(), ProviderError> {
+        if self.endpoint.needs_key && self.key.is_none() {
+            return Err(ErrorKind::Auth.into());
+        }
+        Ok(())
+    }
+
+    /// Logs a failure, without the provider's words, and hides the key in it.
+    fn finish(&self, failure: Failure) -> ProviderError {
+        let error = failure.presentable(self.key.as_ref());
+        tracing::warn!(
+            endpoint = %self.endpoint.id,
+            preset = ?self.endpoint.preset,
+            kind = ?error.kind,
+            status = error.status,
+            "provider request failed"
+        );
+        error
+    }
+}
+
+#[async_trait::async_trait]
+impl ChatProtocol for GenaiProtocol {
+    fn capabilities(&self, model: &str) -> Capabilities {
+        let listed = self.listed.read().unwrap_or_else(PoisonError::into_inner);
+        listed
+            .get(model)
+            // Ollama's default tag may be left out.
+            .or_else(|| listed.get(&format!("{model}:latest")))
+            .cloned()
+            .unwrap_or_else(|| known_capabilities(self.connection.preset.id, model))
+    }
+
+    async fn verify(&self) -> Result<(), ProviderError> {
+        let connection = &self.connection;
+        connection.check_key()?;
+        let verified = models::verify(&connection.api()).await;
+        if verified.map_err(|f| connection.finish(f))? {
+            return Ok(());
+        }
+        let Some(model) = &connection.endpoint.default_model else {
+            return Err(connection.finish(ErrorKind::ModelNotFound.into()));
+        };
+        let mut call = self.call(ChatRequest {
+            model: model.clone(),
+            messages: vec![ChatMessage::text(Role::User, "Hi")],
+            params: Params {
+                max_tokens: Some(1),
+                ..Params::default()
+            },
+            ..ChatRequest::default()
+        })?;
+        call.max_retries = 0;
+        let mut reply = call.stream();
+        let Ok(first) = tokio::time::timeout(VERIFY_TIMEOUT, reply.next()).await else {
+            return Err(connection.finish(Failure::network(NetworkError::Timeout)));
+        };
+        first.transpose().map(drop)
+    }
+
+    async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        let connection = &self.connection;
+        connection.check_key()?;
+        let models = models::list(&connection.api()).await;
+        let models = models.map_err(|f| connection.finish(f))?;
+        let listed = models
+            .iter()
+            .filter_map(|m| Some((m.id.clone(), m.capabilities.clone()?)))
+            .collect();
+        *self.listed.write().unwrap_or_else(PoisonError::into_inner) = listed;
+        Ok(models)
+    }
+
+    fn stream(&self, request: ChatRequest) -> BoxStream<'static, Result<ChatEvent, ProviderError>> {
+        match self.call(request) {
+            Ok(call) => call.stream(),
+            Err(error) => stream::iter([Err(error)]).boxed(),
+        }
+    }
+}
+
+/// One reply, possibly after several attempts.
+struct Call {
+    connection: Arc<Connection>,
+    target: ServiceTarget,
+    request: GenaiRequest,
+    options: ChatOptions,
+    max_retries: u32,
+}
+
+impl Call {
+    fn stream(self) -> BoxStream<'static, Result<ChatEvent, ProviderError>> {
+        let Self {
+            connection,
+            target,
+            request,
+            options,
+            max_retries,
+        } = self;
+        async_stream::stream! {
+            // Kept for retries only: a long conversation is large.
+            let mut request = Some(request);
+            let mut retries = 0;
+            loop {
+                let sent = if retries < max_retries {
+                    request.clone()
+                } else {
+                    request.take()
+                };
+                let Some(sent) = sent else { return };
+                let mut attempt = connection.attempt(target.clone(), sent, options.clone());
+                let mut failure = Failure::network(NetworkError::Closed);
+                while let Some(step) = attempt.next().await {
+                    match step {
+                        Step::Nothing => {}
+                        Step::Event(event) => {
+                            // Text must not arrive twice.
+                            request = None;
+                            yield Ok(event);
+                        }
+                        Step::End(events) => {
+                            drop(attempt);
+                            for event in events {
+                                yield Ok(event);
+                            }
+                            return;
+                        }
+                        Step::Failed(reason) => {
+                            failure = reason;
+                            break;
+                        }
+                    }
+                }
+                drop(attempt);
+                if request.is_none() || !failure.is_retryable() {
+                    yield Err(connection.finish(failure));
+                    return;
+                }
+                let wait = failure.error.retry_after.unwrap_or_else(|| backoff(retries));
+                retries += 1;
+                tracing::info!(
+                    endpoint = %connection.endpoint.id,
+                    status = failure.error.status,
+                    retries,
+                    ?wait,
+                    "retrying a chat request"
+                );
+                (connection.shared.sleep)(wait).await;
+            }
+        }
+        .boxed()
+    }
+}
+
+impl Connection {
+    /// Sends the request once. Ends after `End` or `Failed`.
+    fn attempt(
+        &self,
+        target: ServiceTarget,
+        request: GenaiRequest,
+        mut options: ChatOptions,
+    ) -> BoxStream<'_, Step> {
+        let preset = self.preset.id;
+        async_stream::stream! {
+            let note = NoteFrame::default();
+            if self.preset.protocol != Protocol::OpenAiCompatible {
+                let sink = note.clone();
+                options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
+            }
+            let genai = &self.shared.clients(&self.endpoint.base_url).genai;
+            let response = genai.exec_chat_stream(target, request, Some(&options)).await;
+            let failure = match response {
+                Err(error) => classify(&error, preset, SystemTime::now()),
+                Ok(response) => {
+                    let mut events = response.stream;
+                    let mut mapper = EventMapper::new(preset);
+                    loop {
+                        match events.next().await {
+                            Some(Ok(event)) => match mapper.map(event) {
+                                Step::Failed(failure) => break failure,
+                                step => yield step,
+                            },
+                            // It may have only usage; the reply goes on.
+                            Some(Err(error)) if is_empty_chunk(&error, preset) && note.is_empty() => {}
+                            Some(Err(error)) => {
+                                break classify(&error, preset, SystemTime::now());
+                            }
+                            None => break Failure::network(NetworkError::Closed),
+                        }
+                    }
+                }
+            };
+            yield Step::Failed(note.explain(failure, preset, SystemTime::now()));
+        }
+        .boxed()
+    }
+}
+
+/// 1 s, then 2 s, plus up to a quarter so that clients do not retry in step.
+fn backoff(retries: u32) -> Duration {
+    let base = Duration::from_secs(1 << retries);
+    let random = getrandom::u32().unwrap_or_default();
+    base + base / 4 * (random % 1000) / 1000
+}
+
+/// Relative paths are resolved against the base URL, so it must end with `/`.
+fn normalized(base_url: &str) -> String {
+    format!("{}/", base_url.trim().trim_end_matches('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_url_ends_with_one_slash() {
+        for url in ["http://h/v1", "http://h/v1/", " http://h/v1// "] {
+            assert_eq!(normalized(url), "http://h/v1/");
+        }
+    }
+
+    #[test]
+    fn backoff_doubles_with_jitter() {
+        for (retries, secs) in [(0, 1), (1, 2)] {
+            let base = Duration::from_secs(secs);
+            assert!((base..=base * 5 / 4).contains(&backoff(retries)));
+        }
+    }
+}
