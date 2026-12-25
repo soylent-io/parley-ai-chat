@@ -4,7 +4,7 @@ Ordered list of OpenSpec changes. Implement in table order (numbers are stable I
 
 Status legend: ⬜ not started · ⏳ in progress · ✅ done
 
-**Current target: M3** (changes 1–5, 7–15 and 22, without 6). Stop when they are merged; 6, 16–21 and 23 wait until the maintainer moves the target.
+**Current target: M3** (changes 1–5, 7–15 and 22, without 6). Stop when they are merged; 6, 16–21, 23 and 24 wait until the maintainer moves the target.
 
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
@@ -23,6 +23,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 13 | ⬜ | [add-message-editing](../changes/add-message-editing/proposal.md) | Edit and resend a user message, regenerate a reply | 8 |
 | 14 | ⬜ | [add-session-search](../changes/add-session-search/proposal.md) | Full-text search over sessions (FTS5) in the sidebar | 7, 8 |
 | 15 | ✅ | [add-installers](../changes/archive/2026-12-25-add-installers/proposal.md) | `.dmg` (signed, notarized), `.msi`, `.deb`, `.rpm`; tag-driven release workflow; adapts Lurky's packaging and release scripts. Open: launch on Apple Silicon, `.msi` build and install on Windows, signing and notarization, release dry run on a tag, clean macOS account check | 2, 3 |
+| 24 | ⬜ | [add-tray](../changes/add-tray/proposal.md) | Tray icon on macOS, Windows and Linux with Open Parley, Settings…, About Parley, Quit; closing the window keeps the app running in the tray; from Lurky | 3 |
 | 16 | ⬜ | [add-auto-update](../changes/add-auto-update/proposal.md) | Signed update manifest, periodic check, install per platform | 15 |
 | 6 | ⬜ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors | 5 |
 | 23 | ⬜ | [add-paid-presets](../changes/add-paid-presets/proposal.md) | OpenAI, DeepSeek and Qwen presets (paid APIs) | 5 |
@@ -47,7 +48,7 @@ Lanes join at 8 (needs 3, 5 and 7). After 8: **attachments lane** 9 → 10 → 2
 - **M1 — Basic chat (1, 3–5, 7–10, 22):** session history on the left, archive/delete, markdown chat with free-tier providers only (Ollama, Gemini, OpenRouter, Groq, custom), photo and document attachments, downloads and PDF export, math rendering, Dock mode.
 - **M2 — Power user (11–14):** model switching, system prompts, edit/regenerate, search.
 - **M3 — Shippable (2, 15):** CI, signed installers. The first release has no MCP and no auto-update.
-- **After the first release:** 16 auto-update; paid providers 6 (Anthropic) and 23 (OpenAI, DeepSeek, Qwen); then M4.
+- **After the first release:** 16 auto-update; 24 tray; paid providers 6 (Anthropic) and 23 (OpenAI, DeepSeek, Qwen); then M4.
 - **M4 — MCP (17–21), after the first release:** tool calling with every provider, local (stdio) and remote (HTTP, OAuth) MCP servers, MCP resources, prompts, sampling and elicitation. Change 17 then also extends editing (13) to tool turns and the model picker (11) with a tools mark.
 
 ## Later ideas (not planned yet)
