@@ -43,6 +43,7 @@ parley/
 ├── xtask/                       # `cargo xtask footprint` (targets in `footprint-targets.md`, results in `docs/footprint.md`)
 ├── docs/                        # footprint, troubleshooting
 ├── packaging/                   # icons, Info.plist, installers
+├── scripts/                     # packaging, icon rendering, signing settings
 └── .github/workflows/
 ```
 

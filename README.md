@@ -13,6 +13,10 @@ A small, native AI chat app for macOS, Windows and Linux, built with Rust and [i
 - Per-chat model switching, system prompts, edit and regenerate, search
 - API keys stored in the OS keychain; chats stay on this computer (see [docs/data.md](docs/data.md))
 
+## Install
+
+Installers for macOS (`.dmg`), Windows (`.msi`) and Linux (`.deb`, `.rpm`): see [docs/install.md](docs/install.md). Building and releasing them: [docs/release.md](docs/release.md).
+
 ## Closing and quitting
 
 | | macOS | Windows | Linux |

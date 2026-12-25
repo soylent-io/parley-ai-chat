@@ -32,6 +32,10 @@ The same tests locally, with keys from `.env`:
 cargo test --workspace --locked --test live -- --ignored --show-output
 ```
 
+## Release
+
+`.github/workflows/release.yml` builds the installers for `v*` tags; see [release.md](release.md).
+
 ## Run locally
 
 Tools: see "Build from source" in the README. Then:
