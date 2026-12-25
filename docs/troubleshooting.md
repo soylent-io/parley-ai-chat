@@ -12,11 +12,11 @@ Daily rolling files named `parley.YYYY-MM-DD.log`; at most 7 are kept.
 
 The level defaults to `info`. Override it with `RUST_LOG`, e.g. `RUST_LOG=debug` or `RUST_LOG=info,parley_app=debug` (`debug` on `parley_app` logs the name of every UI message).
 
-Logging rule: never log message text, prompts, attachment contents, API keys or `Authorization` headers. Log ids, counts, sizes, durations and status codes instead. In code, wrap such values in `parley_core::Redacted`, which prints `<redacted>`.
+Logging rule: never log message text, prompts, attachment contents, API keys or `Authorization` headers. Log ids, counts, sizes, durations and status codes instead. In code, wrap such values in `parley_core::Redacted`, which prints `<redacted>`. The `genai` crate logs response bodies, so its output is always off.
 
 ## Settings
 
-`settings.toml`, plain TOML, no secrets.
+`settings.toml`, plain TOML, no secrets. API keys are in the OS keychain (see [providers.md](providers.md)).
 
 | OS | Settings file |
 |---|---|

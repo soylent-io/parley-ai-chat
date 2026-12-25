@@ -40,7 +40,7 @@ First release (free tiers):
 | Groq | Free tier, API key |
 | Any OpenAI-compatible endpoint | e.g. LM Studio, llama.cpp |
 
-Planned later: Anthropic (Claude), OpenAI, DeepSeek, Qwen.
+Setup, free-tier notes and key storage: [docs/providers.md](docs/providers.md). Planned later: Anthropic (Claude), OpenAI, DeepSeek, Qwen.
 
 ## Build from source
 

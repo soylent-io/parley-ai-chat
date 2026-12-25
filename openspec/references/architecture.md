@@ -40,16 +40,16 @@ parley/
 │   ├── parley-mcp/              # MCP client: server config, lifecycle, tools, resources, prompts, OAuth (rmcp)
 │   ├── parley-typst/            # Typst shared by PDF export and on-screen math: World, fonts, mitex conversion and checks, formula SVG
 │   ├── parley-pdf/              # PDF export: bundled template, compile to PDF via parley-typst
-│   ├── parley-platform/         # single instance (per-user pipe on Windows), tray icon, macOS app hooks, focus hand-back; later keychain, file dialogs, URL opener, OAuth loopback listener
+│   ├── parley-platform/         # single instance (per-user pipe on Windows), tray icon, macOS app hooks, focus hand-back, keychain, URL opener, OAuth loopback listener; later file dialogs
 │   └── parley-app/              # binary `parley`: iced UI (src/ui/*.rs), app lifecycle
 ├── xtask/                       # `cargo xtask footprint` (targets in `footprint-targets.md`, results in `docs/footprint.md`)
-├── docs/                        # footprint, troubleshooting, tray
+├── docs/                        # footprint, providers, troubleshooting, tray
 ├── packaging/                   # icons, Info.plist, installers
 ├── scripts/                     # packaging, icon rendering, signing settings
 └── .github/workflows/
 ```
 
-Dependency direction: `parley-app` → everything; `parley-providers` → `parley-core` (the `ChatProtocol` trait and its request/event/capability types live in `parley-core::llm`, so core builds requests without depending on providers); only `parley-providers` depends on `genai`; `parley-mcp` → `parley-core`; `parley-pdf` → `parley-typst` → `parley-core`; `parley-app` → `parley-typst` (math); `parley-typst` depends on no UI, HTTP or platform crate; `parley-core` depends on no UI, HTTP or platform crate.
+Dependency direction: `parley-app` → everything; `parley-providers` → `parley-core` and `parley-platform` (loopback listener) (the `ChatProtocol` trait and its request/event/capability types live in `parley-core::llm`, so core builds requests without depending on providers); only `parley-providers` depends on `genai`; `parley-mcp` → `parley-core`; `parley-pdf` → `parley-typst` → `parley-core`; `parley-app` → `parley-typst` (math); `parley-typst` depends on no UI, HTTP or platform crate; `parley-core` depends on no UI, HTTP or platform crate.
 
 ## Threads and data flow
 
@@ -68,7 +68,7 @@ Dependency direction: `parley-app` → everything; `parley-providers` → `parle
 - `Session` — id (UUID), title, `created_at`, `updated_at`, `archived_at` (`None` = active), `endpoint_id`, `model`, optional system prompt.
 - `Message` — id, `session_id`, `role` (`User`, `Assistant`, `Tool`), `parts` (text; thinking with signature; `ToolUse{id, name, input}` on assistant messages; `ToolResult{tool_use_id, content, is_error}` on tool messages), `attachments` (ids), `created_at`, `status` (`Complete`, `Streaming`, `Stopped`, `Failed{error}`), token usage (optional), model that produced it.
 - `Attachment` — id, `sha256`, file name, media type, byte size, `kind` (`Image`, `Text`, `Pdf`, `Other`).
-- `Endpoint` — one configured provider connection: id, display name, `protocol` (`Anthropic` | `OpenAiCompatible`), base URL, preset id, default model, `needs_key`; the key is in the keychain under the endpoint id.
+- `Endpoint` — one configured provider connection: id, display name, `protocol` (`Ollama` | `Gemini` | `OpenAiCompatible`; `Anthropic` from change 6), base URL, preset id, default model, `needs_key`; the key is in the keychain under the endpoint id.
 - `McpServer` — id, name, transport (`Stdio{command, args, env, cwd}` | `Http{url, headers, auth: None | OAuth}`), start policy (on first use | on app start), enabled, per-tool settings (enabled, approval: `Ask` | `Always allow`); secret env values, headers and OAuth tokens are in the keychain.
 - `Session` additionally holds the set of enabled MCP servers/tools for that chat (defaults from settings).
 - Deleting a session deletes its messages and drops attachment references; files with no references are removed.

@@ -70,6 +70,8 @@ Clippy for another OS (check only; needs the target from the README):
 cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 ```
 
+The TLS library (aws-lc) also compiles C code for the target, so clippy for Windows from another OS needs a C compiler for it, such as `clang-cl` with the Windows SDK.
+
 To lint the workflows, run `actionlint` in the repository root (uses ShellCheck when installed).
 
 ## cargo-deny
