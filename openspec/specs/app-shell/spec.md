@@ -13,23 +13,47 @@ The application SHALL open its main window when launched by the user, on macOS, 
 - **WHEN** the user launches the application and no instance is running
 - **THEN** the main window is shown and focused within 2 seconds on reference hardware, with the sidebar on the left and the chat pane's empty state on the right
 
-### Requirement: Closing the window keeps the app running
-Closing the main window SHALL destroy the window and release its rendering resources while the process keeps running. Only an explicit quit action SHALL end the process.
+### Requirement: Closing the main window
+Closing the main window SHALL destroy the window and release its rendering resources. On macOS with "Keep running in the Dock" on, the process SHALL keep running with its Dock icon and app menu; clicking the Dock icon or launching the application again SHALL reopen the window. On Windows and Linux, and on macOS with the setting off, closing the main window SHALL quit the application. On macOS Cmd-W SHALL close the main window.
 
 #### Scenario: Close window
-- **WHEN** the user closes the main window
-- **THEN** the window disappears and the process keeps running
+- **WHEN** the user closes the main window on macOS with "Keep running in the Dock" on
+- **THEN** the window disappears, the Dock icon stays and the process keeps running
+
+#### Scenario: Reopen from the Dock
+- **WHEN** the window was closed in Dock mode and the user clicks the Dock icon
+- **THEN** the main window opens with its previous size and position and shows the pane it showed before
 
 #### Scenario: Reopen after close
-- **WHEN** the window was closed and the user launches the application again
-- **THEN** the running instance creates and shows a new main window
+- **WHEN** the window was closed in Dock mode and the user launches the application again from Finder or the command line
+- **THEN** the running instance opens its main window and no second instance remains
+
+#### Scenario: Close window quits
+- **WHEN** the user closes the main window on Windows or Linux, or on macOS with "Keep running in the Dock" off
+- **THEN** the application quits as with the Quit action
+
+#### Scenario: Cmd-W
+- **WHEN** the main window is focused on macOS and the user presses Cmd-W
+- **THEN** the window closes as if its close button was clicked
 
 ### Requirement: Explicit quit
-The application SHALL provide a Quit action (application menu on macOS, window menu or shortcut on Windows and Linux) that ends the process.
+The application SHALL quit on Cmd-Q, Quit in the app menu or Dock menu, and logout on macOS, whether or not a window is open, and on Ctrl-Q or closing the main window on Windows and Linux. Quitting SHALL stop in-flight work and background processes the application started, complete pending settings writes, and exit with code 0, waiting at most 5 seconds for this.
 
 #### Scenario: Quit
 - **WHEN** the user chooses Quit
 - **THEN** pending settings writes complete and the process exits with code 0
+
+#### Scenario: Quit without window
+- **WHEN** no window is open on macOS, the app is active and the user presses Cmd-Q
+- **THEN** the process exits and the Dock icon disappears
+
+#### Scenario: Quit stops background work
+- **WHEN** the user quits while a reply is streaming or an application-started background process runs
+- **THEN** the stream is stopped, the background process is stopped and no process started by the application remains
+
+#### Scenario: Shutdown hangs
+- **WHEN** stopping background work takes longer than 5 seconds
+- **THEN** the application exits anyway and logs a warning
 
 ### Requirement: Single instance
 Only one instance SHALL run per user session. A second launch SHALL activate the running instance and exit.
@@ -141,3 +165,10 @@ When the environment variable `PARLEY_BACKGROUND` is `1`, the application SHALL 
 #### Scenario: Variable unset
 - **WHEN** `PARLEY_BACKGROUND` is unset or not `1`
 - **THEN** the main window opens focused
+
+### Requirement: Work continues without a window
+Work in flight, such as a streaming reply or a running background process, SHALL continue while the main window is closed in Dock mode, and its result SHALL be visible when the window reopens.
+
+#### Scenario: Reply streams while closed
+- **WHEN** a reply is streaming and the user closes the main window on macOS in Dock mode
+- **THEN** the reply keeps streaming and is complete in the chat when the user reopens the window after it finished

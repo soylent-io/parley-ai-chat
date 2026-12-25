@@ -51,7 +51,7 @@ Dependency direction: `parley-app` → everything; `parley-providers` → `parle
 ## Threads and data flow
 
 - **Main thread**: iced/winit event loop; `update` and `view` run here (required on macOS). `update` returns `Effect`s that `App::perform` turns into tasks, so lifecycle logic is unit-tested without a window.
-- **Core worker**: a `Subscription::run` stream on iced's executor (`parley-core::worker`), commands in, events out, handled in order; the only settings writer; Quit waits for it (5 s timeout).
+- **Core worker**: a `Subscription::run` stream on iced's executor (`parley-core::worker`), commands in, events out, handled in order; the only settings writer; Quit waits for it and for the shutdown hooks (5 s timeout).
 - **Async work**: provider requests run as `Task::run` streams on iced's tokio executor; each in-flight reply has an abort handle so Stop cancels the HTTP request.
 - **Store access**: `rusqlite` is blocking; the store lives behind a `Store` handle whose calls run on `tokio::task::spawn_blocking`. The UI keeps an in-memory view model (session list, open session's messages) and updates it from store results.
 - **Streaming**: a reply is a stream of `ChatEvent`s (`TextDelta`, `ThinkingDelta`, `ThinkingSignature`, `ToolCallStart`, `ToolCall`, `Usage`, `Done{stop_reason}`); errors arrive as the stream's `Err` arm (`ProviderError`, with `user_message()` for the UI). The UI appends deltas to the in-memory message and re-parses its markdown incrementally; the store persists the message when the stream ends (and every few seconds while streaming, so a crash loses little).
