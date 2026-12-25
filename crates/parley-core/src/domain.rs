@@ -1,0 +1,309 @@
+//! Chat domain model: sessions, messages and attachments.
+//!
+//! Message text, titles and file names show up in `Debug` output: never log
+//! these types, only their ids.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::clock::UnixMillis;
+
+macro_rules! id {
+    ($name:ident) => {
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(pub Uuid);
+
+        impl $name {
+            /// A new, time-ordered id (UUID v7).
+            pub fn generate() -> Self {
+                Self(Uuid::now_v7())
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+id!(SessionId);
+id!(MessageId);
+id!(AttachmentId);
+
+/// One chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: SessionId,
+    /// `None` = untitled; the UI shows "New chat".
+    pub title: Option<String>,
+    pub created_at: UnixMillis,
+    /// Last activity: a message was added or finished.
+    pub updated_at: UnixMillis,
+    /// `None` = active.
+    pub archived_at: Option<UnixMillis>,
+    #[serde(flatten)]
+    pub settings: SessionSettings,
+}
+
+/// What a session sends its messages with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSettings {
+    pub endpoint_id: Option<String>,
+    pub model: Option<String>,
+    pub system_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: MessageId,
+    pub session_id: SessionId,
+    pub role: Role,
+    pub parts: Vec<MessagePart>,
+    /// In display order.
+    pub attachments: Vec<AttachmentId>,
+    pub created_at: UnixMillis,
+    pub status: MessageStatus,
+    pub usage: Usage,
+    /// The model that wrote the message.
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+    /// Tool results; reserved for tool calling.
+    Tool,
+}
+
+/// Stored as JSON: new fields must be optional.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MessagePart {
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+        /// Must go back to the provider unchanged with the text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+    },
+    /// Reserved for tool calling, on assistant messages.
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    /// Reserved for tool calling, on tool messages.
+    ToolResult {
+        tool_use_id: String,
+        content: Vec<ResultContent>,
+        is_error: bool,
+    },
+}
+
+/// Part of a tool's result; reserved for tool calling.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ResultContent {
+    Text {
+        text: String,
+    },
+    /// Also listed in [`Message::attachments`], which keeps the file.
+    Attachment {
+        id: AttachmentId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    Complete,
+    /// Still being generated.
+    Streaming,
+    /// Ended early by the user, a quit or a crash.
+    Stopped,
+    Failed {
+        error: String,
+    },
+}
+
+/// Token counts; `None` where the provider reported nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+/// A file attached to a message. Its contents are shared by hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: AttachmentId,
+    /// Lowercase hex.
+    pub sha256: String,
+    pub file_name: String,
+    pub media_type: String,
+    pub byte_size: u64,
+    pub kind: AttachmentKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Image,
+    Text,
+    Pdf,
+    Other,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::de::DeserializeOwned;
+    use serde_json::json;
+
+    use super::*;
+
+    fn round_trip<T: Serialize + DeserializeOwned + PartialEq + fmt::Debug>(value: &T) {
+        let text = serde_json::to_string(value).unwrap();
+        assert_eq!(&serde_json::from_str::<T>(&text).unwrap(), value, "{text}");
+    }
+
+    fn message(role: Role, parts: Vec<MessagePart>, status: MessageStatus) -> Message {
+        Message {
+            id: MessageId::generate(),
+            session_id: SessionId::generate(),
+            role,
+            parts,
+            attachments: vec![AttachmentId::generate()],
+            created_at: 1,
+            status,
+            usage: Usage {
+                input_tokens: Some(3),
+                output_tokens: None,
+            },
+            model: Some("m".into()),
+        }
+    }
+
+    #[test]
+    fn sessions_and_attachments_round_trip() {
+        for settings in [
+            SessionSettings::default(),
+            SessionSettings {
+                endpoint_id: Some("e".into()),
+                model: Some("m".into()),
+                system_prompt: Some("p".into()),
+            },
+        ] {
+            round_trip(&Session {
+                id: SessionId::generate(),
+                title: Some("t".into()),
+                created_at: 1,
+                updated_at: 2,
+                archived_at: Some(3),
+                settings,
+            });
+        }
+        for kind in [
+            AttachmentKind::Image,
+            AttachmentKind::Text,
+            AttachmentKind::Pdf,
+            AttachmentKind::Other,
+        ] {
+            round_trip(&Attachment {
+                id: AttachmentId::generate(),
+                sha256: "ab".into(),
+                file_name: "a.png".into(),
+                media_type: "image/png".into(),
+                byte_size: 7,
+                kind,
+            });
+        }
+    }
+
+    #[test]
+    fn messages_round_trip() {
+        let thinking = |signature| MessagePart::Thinking {
+            text: "hm".into(),
+            signature,
+        };
+        round_trip(&message(
+            Role::Assistant,
+            vec![
+                thinking(Some("sig".into())),
+                thinking(None),
+                MessagePart::Text { text: "hi".into() },
+                MessagePart::ToolUse {
+                    id: "t1".into(),
+                    name: "search".into(),
+                    input: json!({"q": [1, "x", null]}),
+                },
+            ],
+            MessageStatus::Failed {
+                error: "timeout".into(),
+            },
+        ));
+        round_trip(&message(
+            Role::Tool,
+            vec![MessagePart::ToolResult {
+                tool_use_id: "t1".into(),
+                content: vec![
+                    ResultContent::Text { text: "r".into() },
+                    ResultContent::Attachment {
+                        id: AttachmentId::generate(),
+                    },
+                ],
+                is_error: true,
+            }],
+            MessageStatus::Complete,
+        ));
+        for status in [MessageStatus::Streaming, MessageStatus::Stopped] {
+            round_trip(&message(Role::User, vec![], status));
+        }
+    }
+
+    /// Stored in the database, so it must not change.
+    #[test]
+    fn part_format() {
+        let parts = [
+            MessagePart::Text { text: "a".into() },
+            MessagePart::Thinking {
+                text: "b".into(),
+                signature: None,
+            },
+            MessagePart::ToolUse {
+                id: "1".into(),
+                name: "n".into(),
+                input: json!({}),
+            },
+            MessagePart::ToolResult {
+                tool_use_id: "1".into(),
+                content: vec![ResultContent::Text { text: "r".into() }],
+                is_error: false,
+            },
+        ];
+        assert_eq!(
+            serde_json::to_value(parts).unwrap(),
+            json!([
+                {"type": "text", "text": "a"},
+                {"type": "thinking", "text": "b"},
+                {"type": "tool_use", "id": "1", "name": "n", "input": {}},
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "1",
+                    "content": [{"type": "text", "text": "r"}],
+                    "is_error": false
+                },
+            ])
+        );
+    }
+}

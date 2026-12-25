@@ -20,7 +20,10 @@ futures = "0.3"
 iced = { version = "0.14", default-features = false, features = ["tokio", "tiny-skia", "crisp", "x11", "wayland"] }
 iced_test = "0.14"
 interprocess = "2"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tempfile = "3"
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
@@ -29,6 +32,7 @@ toml_edit = "0.25"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["serde", "v7"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

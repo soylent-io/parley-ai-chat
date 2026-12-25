@@ -1,0 +1,644 @@
+use std::fs;
+use std::path::PathBuf;
+
+use super::*;
+use crate::clock::FakeClock;
+use crate::domain::{AttachmentKind, MessagePart, Role};
+use crate::store::AttachmentSource;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    clock: Arc<FakeClock>,
+    store: StoreInner,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let clock = Arc::new(FakeClock::new(1_000_000_000));
+        Self::open(tempfile::tempdir().unwrap(), clock)
+    }
+
+    fn open(dir: tempfile::TempDir, clock: Arc<FakeClock>) -> Self {
+        let store = StoreInner::open(dir.path(), clock.clone()).unwrap();
+        Self { dir, clock, store }
+    }
+
+    /// Like an app restart.
+    fn reopen(self) -> Self {
+        let Self { dir, clock, store } = self;
+        drop(store);
+        Self::open(dir, clock)
+    }
+
+    fn session(&self) -> SessionId {
+        self.clock.advance(1);
+        self.store
+            .create_session(SessionSettings::default())
+            .unwrap()
+            .id
+    }
+
+    fn append(&mut self, session: SessionId, new: NewMessage) -> Message {
+        self.clock.advance(1);
+        self.store.append_message(session, new).unwrap()
+    }
+
+    fn attach(&self, contents: &str) -> Attachment {
+        self.attach_from(AttachmentSource::Bytes(contents.into()), "a.txt")
+    }
+
+    fn attach_from(&self, source: AttachmentSource, file_name: &str) -> Attachment {
+        let contents = self.store.files.stage(source).unwrap();
+        let info = AttachmentInfo {
+            file_name: file_name.into(),
+            media_type: "text/plain".into(),
+            kind: AttachmentKind::Text,
+        };
+        self.store.add_attachment(info, contents).unwrap()
+    }
+
+    fn list(&self, filter: SessionFilter) -> Vec<SessionId> {
+        let page = self.store.list_sessions(filter, None, 1000).unwrap();
+        page.sessions.into_iter().map(|s| s.id).collect()
+    }
+
+    fn updated_at(&self, session: SessionId) -> UnixMillis {
+        self.store.session(session).unwrap().updated_at
+    }
+
+    fn file(&self, attachment: &Attachment) -> PathBuf {
+        self.store.files.path(&attachment.sha256)
+    }
+
+    fn files(&self) -> usize {
+        fs::read_dir(self.dir.path().join("attachments"))
+            .unwrap()
+            .count()
+    }
+
+    fn rows(&self, table: &str) -> usize {
+        self.store
+            .conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+fn text(text: &str) -> Vec<MessagePart> {
+    vec![MessagePart::Text { text: text.into() }]
+}
+
+fn user(content: &str, attachments: &[&Attachment]) -> NewMessage {
+    NewMessage {
+        role: Role::User,
+        parts: text(content),
+        attachments: attachments.iter().map(|a| a.id).collect(),
+        status: MessageStatus::Complete,
+        model: None,
+    }
+}
+
+fn reply() -> NewMessage {
+    NewMessage {
+        role: Role::Assistant,
+        parts: vec![],
+        attachments: vec![],
+        status: MessageStatus::Streaming,
+        model: Some("m".into()),
+    }
+}
+
+fn update(content: &str, status: MessageStatus) -> MessageUpdate {
+    MessageUpdate {
+        parts: text(content),
+        status,
+        usage: Usage {
+            input_tokens: Some(10),
+            output_tokens: Some(20),
+        },
+    }
+}
+
+#[test]
+fn restart_keeps_chats() {
+    let mut f = Fixture::new();
+    let settings = SessionSettings {
+        endpoint_id: Some("e".into()),
+        model: Some("m".into()),
+        system_prompt: Some("p".into()),
+    };
+    let session = f.store.create_session(settings.clone()).unwrap();
+    assert_eq!(f.store.session(session.id).unwrap(), session);
+    f.store.rename_session(session.id, "Title").unwrap();
+    let (a, b) = (f.attach("a"), f.attach("b"));
+    f.append(session.id, user("hi", &[&b, &a]));
+    let answer = f.append(session.id, reply());
+    f.store
+        .update_message(answer.id, &update("hello", MessageStatus::Complete))
+        .unwrap();
+    let failed = f.append(session.id, reply());
+    let error = "timeout".to_owned();
+    f.store
+        .update_message(failed.id, &update("", MessageStatus::Failed { error }))
+        .unwrap();
+    let before = f.store.list_messages(session.id).unwrap();
+    assert_eq!(before.len(), 3);
+    assert_eq!(before[0].attachments, [b.id, a.id]);
+    assert_eq!(before[1].parts, text("hello"));
+    assert_eq!(before[1].usage.output_tokens, Some(20));
+    assert_eq!(before[1].model.as_deref(), Some("m"));
+
+    let f = f.reopen();
+    assert_eq!(f.store.list_messages(session.id).unwrap(), before);
+    let session = f.store.session(session.id).unwrap();
+    assert_eq!(session.title.as_deref(), Some("Title"));
+    assert_eq!(session.settings, settings);
+    let mut attachments = f.store.list_attachments(session.id).unwrap();
+    attachments.sort_by_key(|attachment| attachment.id);
+    let mut expected = [a, b];
+    expected.sort_by_key(|attachment| attachment.id);
+    assert_eq!(attachments, expected);
+}
+
+#[test]
+fn only_messages_count_as_activity() {
+    let mut f = Fixture::new();
+    let (old, new) = (f.session(), f.session());
+    let created = f.updated_at(old);
+    f.clock.advance(10);
+    f.store.rename_session(old, "Renamed").unwrap();
+    f.store
+        .update_session_settings(
+            old,
+            &SessionSettings {
+                model: Some("m2".into()),
+                ..SessionSettings::default()
+            },
+        )
+        .unwrap();
+    f.store.archive_session(old).unwrap();
+    f.store.unarchive_session(old).unwrap();
+    let session = f.store.session(old).unwrap();
+    assert_eq!(session.updated_at, created);
+    assert_eq!(session.settings.model.as_deref(), Some("m2"));
+    assert_eq!(f.list(SessionFilter::Active), [new, old]);
+
+    let message = f.append(old, user("hi", &[]));
+    assert_eq!(f.updated_at(old), message.created_at);
+    assert_eq!(f.list(SessionFilter::Active), [old, new]);
+}
+
+#[test]
+fn updated_at_moves_when_a_message_finishes() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    let message = f.append(session, reply());
+    f.clock.advance(5);
+    f.store
+        .update_message(message.id, &update("par", MessageStatus::Streaming))
+        .unwrap();
+    assert_eq!(f.updated_at(session), message.created_at);
+    let saved = &f.store.list_messages(session).unwrap()[0];
+    assert_eq!(saved.parts, text("par"));
+    assert_eq!(saved.status, MessageStatus::Streaming);
+
+    f.store
+        .update_message(message.id, &update("partial", MessageStatus::Stopped))
+        .unwrap();
+    assert_eq!(f.updated_at(session), message.created_at + 5);
+    f.clock.advance(5);
+    f.store
+        .update_message(message.id, &update("edited", MessageStatus::Complete))
+        .unwrap();
+    assert_eq!(f.updated_at(session), message.created_at + 5);
+}
+
+#[test]
+fn archive_and_unarchive_move_between_lists() {
+    let mut f = Fixture::new();
+    let (a, b, c) = (f.session(), f.session(), f.session());
+    f.append(a, user("hi", &[]));
+    let messages = f.store.list_messages(a).unwrap();
+    f.clock.advance(1);
+    f.store.archive_session(c).unwrap();
+    f.clock.advance(1);
+    f.store.archive_session(a).unwrap();
+    assert_eq!(f.list(SessionFilter::Active), [b]);
+    assert_eq!(f.list(SessionFilter::Archived), [a, c]);
+    assert_eq!(f.store.list_messages(a).unwrap(), messages);
+
+    // Again: keeps its place.
+    f.clock.advance(1);
+    f.store.archive_session(c).unwrap();
+    assert_eq!(f.list(SessionFilter::Archived), [a, c]);
+
+    f.store.unarchive_session(a).unwrap();
+    f.store.unarchive_session(c).unwrap();
+    assert_eq!(f.list(SessionFilter::Active), [a, c, b]);
+    assert_eq!(f.list(SessionFilter::Archived), []);
+}
+
+/// The rest of the list in pages of 50.
+fn pages(
+    f: &Fixture,
+    filter: SessionFilter,
+    mut after: Option<Cursor>,
+) -> Vec<Vec<SessionSummary>> {
+    let mut pages = Vec::new();
+    loop {
+        let page = f.store.list_sessions(filter, after, 50).unwrap();
+        pages.push(page.sessions);
+        after = page.next;
+        if after.is_none() {
+            return pages;
+        }
+    }
+}
+
+#[test]
+fn pages_return_every_session_once() {
+    let mut f = Fixture::new();
+    let mut ids = Vec::new();
+    for i in 0..120 {
+        // Groups of 7 with equal times.
+        f.clock.advance((i % 7) / 6);
+        let settings = SessionSettings::default();
+        ids.push(f.store.create_session(settings).unwrap().id);
+    }
+    let sizes = |pages: &[Vec<SessionSummary>]| pages.iter().map(Vec::len).collect::<Vec<_>>();
+
+    let active = pages(&f, SessionFilter::Active, None);
+    assert_eq!(sizes(&active), [50, 50, 20]);
+    let rows = active.concat();
+    assert!(rows.is_sorted_by(|a, b| (a.updated_at, a.id) > (b.updated_at, b.id)));
+
+    // A listed session with new activity moves up and does not come again.
+    let first = f
+        .store
+        .list_sessions(SessionFilter::Active, None, 50)
+        .unwrap();
+    f.append(first.sessions[30].id, user("hi", &[]));
+    let rest = pages(&f, SessionFilter::Active, first.next);
+    let mut listed: Vec<_> = first
+        .sessions
+        .iter()
+        .chain(rest.iter().flatten())
+        .map(|s| s.id)
+        .collect();
+    listed.sort();
+    ids.sort();
+    assert_eq!(listed, ids);
+
+    for (i, id) in ids.iter().enumerate() {
+        f.clock.advance(i64::from(i % 5 == 0));
+        f.store.archive_session(*id).unwrap();
+    }
+    let archived = pages(&f, SessionFilter::Archived, None);
+    assert_eq!(sizes(&archived), [50, 50, 20]);
+    let rows = archived.concat();
+    assert!(rows.is_sorted_by(|a, b| (a.archived_at, a.id) > (b.archived_at, b.id)));
+}
+
+#[test]
+fn lists_use_the_indexes() {
+    let f = Fixture::new();
+    for (filter, index) in [
+        (SessionFilter::Active, "sessions_active"),
+        (SessionFilter::Archived, "sessions_archived"),
+    ] {
+        let sql = format!("EXPLAIN QUERY PLAN {}", list_sql(filter));
+        let plan = f
+            .store
+            .conn
+            .prepare(&sql)
+            .unwrap()
+            .query_map(params![1, "x", 1], |row| row.get("detail"))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .unwrap()
+            .join("; ");
+        let search = format!("SEARCH sessions USING INDEX {index} (");
+        assert!(
+            plan.contains(&search) && !plan.contains("TEMP B-TREE"),
+            "{plan}"
+        );
+    }
+}
+
+#[test]
+fn summary_tells_whether_there_are_messages() {
+    let mut f = Fixture::new();
+    let (empty, used) = (f.session(), f.session());
+    f.append(used, user("hi", &[]));
+    let rows = f
+        .store
+        .list_sessions(SessionFilter::Active, None, 10)
+        .unwrap()
+        .sessions;
+    let flags: Vec<_> = rows.iter().map(|s| (s.id, s.has_messages)).collect();
+    assert_eq!(flags, [(used, true), (empty, false)]);
+}
+
+#[test]
+fn unknown_ids_are_not_found() {
+    let mut f = Fixture::new();
+    let session = SessionId::generate();
+    let message = update("", MessageStatus::Complete);
+    let settings = SessionSettings::default();
+    for result in [
+        f.store.session(session).map(|_| ()),
+        f.store.rename_session(session, "t"),
+        f.store.update_session_settings(session, &settings),
+        f.store.archive_session(session),
+        f.store.unarchive_session(session),
+        f.store.delete_session(session),
+        f.store.append_message(session, user("hi", &[])).map(|_| ()),
+        f.store.update_message(MessageId::generate(), &message),
+    ] {
+        assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
+    }
+    assert_eq!(f.rows("messages"), 0);
+}
+
+#[test]
+fn failed_append_changes_nothing() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    let updated_at = f.updated_at(session);
+    let mut attachment = f.attach("a");
+    attachment.id = AttachmentId::generate();
+    f.clock.advance(1);
+    let result = f.store.append_message(session, user("hi", &[&attachment]));
+    assert!(matches!(result, Err(StoreError::Sqlite(_))), "{result:?}");
+    assert_eq!(f.store.list_messages(session).unwrap(), []);
+    assert_eq!(f.updated_at(session), updated_at);
+}
+
+#[test]
+fn identical_files_are_stored_once() {
+    let f = Fixture::new();
+    let source = f.dir.path().join("original");
+    fs::write(&source, "same").unwrap();
+    let first = f.attach("same");
+    let second = f.attach_from(AttachmentSource::Path(source.clone()), "b.md");
+
+    assert_ne!(first.id, second.id);
+    assert_eq!(second.file_name, "b.md");
+    assert_eq!(second.byte_size, 4);
+    // printf same | sha256sum
+    assert_eq!(
+        first.sha256,
+        "0967115f2813a3541eaef77de9d9d5773f1c0c04314b0bbfe4ff3b3b1c55b5d5"
+    );
+    assert_eq!(first.sha256, second.sha256);
+    assert_eq!(f.rows("attachments"), 2);
+    assert_eq!(f.files(), 1);
+    assert_eq!(fs::read(f.file(&first)).unwrap(), b"same");
+    assert!(source.exists());
+}
+
+#[test]
+fn delete_removes_everything_of_the_session() {
+    let mut f = Fixture::new();
+    let (a, b) = (f.session(), f.session());
+    let only_a = f.attach("only a");
+    let (shared_a, shared_b) = (f.attach("shared"), f.attach("shared"));
+    let pending = f.attach("not sent yet");
+    f.append(a, user("hi", &[&only_a, &shared_a]));
+    f.append(b, user("hi", &[&shared_b]));
+
+    f.store.delete_session(a).unwrap();
+    assert!(matches!(f.store.session(a), Err(StoreError::NotFound)));
+    assert_eq!(f.store.list_messages(a).unwrap(), []);
+    assert!(!f.file(&only_a).exists());
+    assert_eq!(fs::read(f.file(&shared_b)).unwrap(), b"shared");
+    assert!(f.file(&pending).exists());
+    assert_eq!(f.store.list_attachments(b).unwrap()[0], shared_b);
+    assert_eq!(f.rows("attachments"), 2);
+
+    f.store.delete_session(b).unwrap();
+    assert!(!f.file(&shared_b).exists());
+    assert_eq!(f.rows("messages"), 0);
+    assert_eq!(f.rows("message_attachments"), 0);
+}
+
+#[test]
+fn deleted_text_leaves_the_database() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    f.append(session, user(&"secret".repeat(10_000), &[]));
+    f.append(session, user("secret", &[]));
+    f.store.delete_session(session).unwrap();
+    let path = database_path(f.dir.path());
+    for path in [wal_path(f.dir.path()), path] {
+        let bytes = fs::read(&path).unwrap();
+        let found = bytes.windows(6).any(|window| window == b"secret");
+        assert!(!found, "{}", path.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_read_the_database() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.session();
+    let path = database_path(f.dir.path());
+    let lock = f.dir.path().join("parley.lock");
+    for path in [wal_path(f.dir.path()), path, lock] {
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{}", path.display());
+    }
+}
+
+#[test]
+fn failed_delete_keeps_everything() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    let attachment = f.attach("a");
+    f.append(session, user("hi", &[&attachment]));
+    f.store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail BEFORE DELETE ON attachments
+             BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        )
+        .unwrap();
+    let result = f.store.delete_session(session);
+    assert!(matches!(result, Err(StoreError::Sqlite(_))), "{result:?}");
+    assert_eq!(f.store.list_messages(session).unwrap().len(), 1);
+    assert!(f.file(&attachment).exists());
+}
+
+#[test]
+fn startup_removes_unused_files() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    let used = f.attach("used");
+    f.append(session, user("hi", &[&used]));
+    let dir = f.dir.path().join("attachments");
+    // As left by a crash while adding, and between a delete and its file removal.
+    fs::write(dir.join(".tmp-abc"), "").unwrap();
+    let orphan = dir.join("0".repeat(64));
+    fs::write(&orphan, "").unwrap();
+    let foreign = dir.join("notes.txt");
+    fs::write(&foreign, "").unwrap();
+
+    let f = f.reopen();
+    assert!(f.file(&used).exists());
+    assert!(foreign.exists());
+    assert_eq!(f.files(), 2);
+}
+
+#[test]
+fn files_without_their_database_are_set_aside() {
+    let f = Fixture::new();
+    let attachment = f.attach("a");
+    let Fixture { dir, clock, store } = f;
+    drop(store);
+    fs::remove_file(database_path(dir.path())).unwrap();
+    fs::write(wal_path(dir.path()), "wal").unwrap();
+    let f = Fixture::open(dir, clock).reopen();
+    assert_eq!(f.files(), 0);
+    let kept = |name: &str| f.dir.path().join(format!("{name}.{}", f.clock.now()));
+    let file = kept("attachments").join(attachment.sha256);
+    assert_eq!(fs::read(file).unwrap(), b"a");
+    assert_eq!(fs::read(kept("parley.sqlite3-wal")).unwrap(), b"wal");
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_database_changes_nothing() {
+    let f = Fixture::new();
+    let attachment = f.attach("a");
+    let Fixture { dir, clock, store } = f;
+    drop(store);
+    let path = database_path(dir.path());
+    fs::remove_file(&path).unwrap();
+    let target = dir.path().join("elsewhere");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert!(StoreInner::open(dir.path(), clock).is_err());
+    assert!(!target.exists());
+    let file = attachments_dir(dir.path()).join(attachment.sha256);
+    assert_eq!(fs::read(file).unwrap(), b"a");
+}
+
+#[test]
+fn files_stay_until_the_delete_is_on_disk() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    let attachment = f.attach("a");
+    f.append(session, user("hi", &[&attachment]));
+    // A reader, such as a backup tool, blocks the checkpoint.
+    let reader = Connection::open(database_path(f.dir.path())).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM sessions;")
+        .unwrap();
+    f.store.delete_session(session).unwrap();
+    assert!(matches!(
+        f.store.session(session),
+        Err(StoreError::NotFound)
+    ));
+    assert!(f.file(&attachment).exists());
+    let f = f.reopen();
+    assert!(f.file(&attachment).exists());
+    drop(reader);
+    let f = f.reopen();
+    assert!(!f.file(&attachment).exists());
+}
+
+#[test]
+fn startup_removes_attachments_never_sent() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    let sent = f.attach("sent");
+    f.append(session, user("hi", &[&sent]));
+    let unsent = f.attach("unsent");
+
+    f.clock.advance(UNLINKED_ATTACHMENT_AGE);
+    let f = f.reopen();
+    assert!(f.file(&unsent).exists());
+
+    f.clock.advance(1);
+    let f = f.reopen();
+    assert!(!f.file(&unsent).exists());
+    assert!(f.file(&sent).exists());
+    assert_eq!(f.rows("attachments"), 1);
+}
+
+#[test]
+fn startup_survives_a_file_it_cannot_remove() {
+    let f = Fixture::new();
+    // Removing a directory as a file fails on every OS, also for root.
+    let stuck = f.dir.path().join("attachments").join("0".repeat(64));
+    fs::create_dir(&stuck).unwrap();
+    let f = f.reopen();
+    assert!(stuck.exists());
+    fs::remove_dir(&stuck).unwrap();
+    fs::write(&stuck, "").unwrap();
+    let f = f.reopen();
+    assert_eq!(f.files(), 0);
+}
+
+#[test]
+fn interrupted_reply_is_stopped_at_startup() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    let message = f.append(session, reply());
+    f.store
+        .update_message(message.id, &update("partial", MessageStatus::Streaming))
+        .unwrap();
+    f.clock.advance(5);
+    let f = f.reopen();
+    let messages = f.store.list_messages(session).unwrap();
+    assert_eq!(messages[0].status, MessageStatus::Stopped);
+    assert_eq!(messages[0].parts, text("partial"));
+    assert_eq!(f.updated_at(session), message.created_at);
+}
+
+#[test]
+fn newer_database_is_refused_unchanged() {
+    let f = Fixture::new();
+    f.session();
+    // Keeps the change in the WAL, as after a crash of the newer version.
+    f.store
+        .conn
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    f.store
+        .conn
+        .pragma_update(None, "user_version", 1000)
+        .unwrap();
+    let Fixture { dir, clock, store } = f;
+    drop(store);
+    let path = database_path(dir.path());
+    let wal = wal_path(dir.path());
+    let before = (fs::read(&path).unwrap(), fs::read(&wal).unwrap());
+    assert_ne!(before.1, b"");
+
+    let result = StoreInner::open(dir.path(), clock);
+    assert!(matches!(
+        result.err(),
+        Some(StoreError::NewerSchema { found: 1000, .. })
+    ));
+    assert_eq!(before, (fs::read(&path).unwrap(), fs::read(&wal).unwrap()));
+}
+
+#[test]
+fn unreadable_parts_are_not_quoted_in_the_error() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    f.append(session, user("hi", &[]));
+    f.store
+        .conn
+        .execute(r#"UPDATE messages SET parts = '["secret text"]'"#, [])
+        .unwrap();
+    let error = f.store.list_messages(session).unwrap_err();
+    assert!(
+        !format!("{error} {error:?}").contains("secret"),
+        "{error:?}"
+    );
+}
