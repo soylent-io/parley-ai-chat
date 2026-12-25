@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.soylent.parley</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Parley - AI Chat</name>
+  <summary>Chat with local and cloud AI models</summary>
+  <description>
+    <p>
+      Parley is a small native client for chatting with AI models: local ones through
+      Ollama, cloud ones with your own API key. Chats stay on your computer and API
+      keys in the system keyring.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.soylent.parley.desktop</launchable>
+  <url type="homepage">https://github.com/soylent-io/parley-ai-chat</url>
+  <developer id="io.soylent">
+    <name>soylent.io</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>parley</binary>
+  </provides>
+</component>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Placeholder until the final icon design. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#34D399"/>
+      <stop offset="1" stop-color="#0F766E"/>
+    </linearGradient>
+  </defs>
+  <!-- background: macOS-style rounded square inside the 1024 grid (824 px body) -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <!-- speech bubble with three dots -->
+  <path d="M332 292 H692 A100 100 0 0 1 792 392 V568 A100 100 0 0 1 692 668 H500 L368 780 V668 H332 A100 100 0 0 1 232 568 V392 A100 100 0 0 1 332 292 Z" fill="#FFFFFF"/>
+  <circle cx="376" cy="480" r="46" fill="#0F766E"/>
+  <circle cx="512" cy="480" r="46" fill="#0F766E"/>
+  <circle cx="648" cy="480" r="46" fill="#0F766E"/>
+</svg>

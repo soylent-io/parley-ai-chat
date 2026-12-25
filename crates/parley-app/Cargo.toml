@@ -6,7 +6,8 @@ rust-version.workspace = true
 publish.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Parley - AI Chat"
+homepage.workspace = true
+description = "Chat with local and cloud AI models"
 
 [[bin]]
 name = "parley"
@@ -30,6 +31,52 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 iced_test.workspace = true
 tempfile.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true
+
+# App identity for packaging; the version is the workspace version.
+# Kept in sync with the code and packaging files by tests/packaging.rs.
+[package.metadata.app]
+id = "io.soylent.parley"
+name = "Parley - AI Chat"
+short-name = "parley"
+
+[package.metadata.deb]
+name = "parley"
+maintainer = "soylent.io <noreply@soylent.io>"
+section = "net"
+license-file = ["../../LICENSE", "0"]
+# Written by scripts/package-linux.sh: build Linux packages through it, not plain `cargo deb`.
+changelog = "../../target/packaging/changelog"
+extended-description = "Native client for chatting with local and cloud AI models: Ollama, Gemini, OpenRouter, Groq and OpenAI-compatible endpoints."
+# `$auto` finds linked libraries; the rest are loaded with dlopen by winit (in
+# `strings parley | grep "\.so"`). Same list as for the rpm below.
+depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6"
+assets = [
+  ["target/release/parley", "usr/bin/", "755"],
+  ["../../packaging/linux/io.soylent.parley.desktop", "usr/share/applications/", "644"],
+  ["../../packaging/linux/io.soylent.parley.metainfo.xml", "usr/share/metainfo/", "644"],
+  ["../../packaging/icons/hicolor/**/*.png", "usr/share/icons/hicolor/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "parley"
+assets = [
+  { source = "target/release/parley", dest = "/usr/bin/parley", mode = "755" },
+  { source = "../../packaging/linux/io.soylent.parley.desktop", dest = "/usr/share/applications/io.soylent.parley.desktop", mode = "644" },
+  { source = "../../packaging/linux/io.soylent.parley.metainfo.xml", dest = "/usr/share/metainfo/io.soylent.parley.metainfo.xml", mode = "644" },
+  { source = "../../LICENSE", dest = "/usr/share/licenses/parley/LICENSE", mode = "644", doc = true },
+  { source = "../../packaging/icons/hicolor/*/apps/io.soylent.parley.png", dest = "/usr/share/icons/hicolor/", mode = "644" },
+]
+
+# Fedora names; libc etc. come from auto-req.
+[package.metadata.generate-rpm.requires]
+libxkbcommon = "*"
+libxkbcommon-x11 = "*"
+libwayland-client = "*"
+libX11 = "*"
+libX11-xcb = "*"
+libXcursor = "*"
+libXi = "*"

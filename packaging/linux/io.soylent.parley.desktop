@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Parley - AI Chat
+GenericName=AI Chat
+Comment=Chat with AI models
+Exec=parley
+Icon=io.soylent.parley
+StartupWMClass=io.soylent.parley
+Terminal=false
+Categories=Network;Chat;
+Keywords=AI;LLM;assistant;Ollama;Gemini;OpenRouter;Groq;
