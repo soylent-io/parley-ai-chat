@@ -2,6 +2,7 @@
 //! how a reply is put together.
 
 mod coalesce;
+mod edit;
 mod title;
 
 use crate::domain::{self, Message, MessagePart, MessageStatus, Role, SessionSettings};
@@ -12,6 +13,7 @@ use crate::llm::{
 use crate::settings::Settings;
 
 pub use coalesce::{Batch, coalesce};
+pub use edit::{EditPlan, plan_edit, plan_regenerate};
 pub use title::derive_title;
 
 /// What a session sends its messages to.
@@ -240,7 +242,7 @@ mod tests {
         );
     }
 
-    fn message(role: Role, status: MessageStatus, parts: Vec<MessagePart>) -> Message {
+    pub(super) fn message(role: Role, status: MessageStatus, parts: Vec<MessagePart>) -> Message {
         Message {
             id: MessageId::generate(),
             session_id: SessionId::generate(),
@@ -254,7 +256,7 @@ mod tests {
         }
     }
 
-    fn text(text: &str) -> MessagePart {
+    pub(super) fn text(text: &str) -> MessagePart {
         MessagePart::Text { text: text.into() }
     }
 

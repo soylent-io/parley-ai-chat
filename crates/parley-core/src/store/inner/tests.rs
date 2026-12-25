@@ -430,6 +430,63 @@ fn turn_replaces_messages() {
 }
 
 #[test]
+fn turn_edits_a_message() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let (kept, removed, shared) = (f.attach("kept"), f.attach("removed"), f.attach("shared"));
+    let (later, twice) = (f.attach("later"), f.attach("twice"));
+    let first = f.append(id, user("a", &[&shared]));
+    let all = [&removed, &shared, &twice, &kept];
+    let mut edited = f.append(id, user("b", &all));
+    let next = f.append(id, user("c", &[&later, &twice]));
+    let turn = NewTurn {
+        edit: Some(MessageEdit {
+            id: edited.id,
+            text: "new".into(),
+            attachments: vec![kept.id],
+        }),
+        delete_from: Some(next.id),
+        ..NewTurn::default()
+    };
+    let changed = |edit: Option<MessageEdit>, delete_from| NewTurn {
+        delete_from,
+        edit,
+        ..turn.clone()
+    };
+    let other = MessageEdit {
+        id: MessageId::generate(),
+        ..turn.edit.clone().unwrap()
+    };
+    for turn in [
+        changed(Some(other), turn.delete_from),
+        // After the message was changed.
+        changed(turn.edit.clone(), Some(MessageId::generate())),
+    ] {
+        let result = f.store.begin_turn(id, turn);
+        assert!(matches!(result, Err(StoreError::NotFound)));
+        let unchanged = [first.clone(), edited.clone(), next.clone()];
+        assert_eq!(f.store.list_messages(id).unwrap(), unchanged);
+        assert_eq!(f.files(), 5);
+    }
+
+    let begun = f.store.begin_turn(id, turn).unwrap();
+    edited.parts = text("new");
+    edited.attachments = vec![kept.id];
+    let expected = [first, edited, begun.reply];
+    assert_eq!(f.store.list_messages(id).unwrap(), expected);
+    for (attachment, exists) in [
+        (&kept, true),
+        (&shared, true),
+        (&removed, false),
+        (&later, false),
+        (&twice, false),
+    ] {
+        assert_eq!(f.file(attachment).exists(), exists);
+    }
+    assert_eq!(f.rows("attachments"), 2);
+}
+
+#[test]
 fn summary_and_archived_count_follow_changes() {
     let mut f = Fixture::new();
     let (a, b) = (f.session(), f.session());

@@ -201,9 +201,33 @@ pub struct NewTurn {
     /// Delete this message and those after it, with the attachments only they
     /// refer to.
     pub delete_from: Option<MessageId>,
+    /// Change a message that stays.
+    pub edit: Option<MessageEdit>,
     pub user: Option<NewMessage>,
     /// Writes the reply.
     pub model: String,
+}
+
+/// The new content of a user message, which keeps its place and time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageEdit {
+    pub id: MessageId,
+    pub text: String,
+    /// Those it keeps, in display order. The others are deleted unless another
+    /// message refers to them.
+    pub attachments: Vec<AttachmentId>,
+}
+
+impl MessageEdit {
+    /// Without a blank text, which providers may reject.
+    pub fn parts(&self) -> Vec<MessagePart> {
+        if self.text.trim().is_empty() {
+            return vec![];
+        }
+        vec![MessagePart::Text {
+            text: self.text.clone(),
+        }]
+    }
 }
 
 /// What [`Store::begin_turn`] added.
@@ -375,8 +399,8 @@ impl Store {
         self.run(move |s| s.update_message(id, &update))
     }
 
-    /// Adds the user's message and an empty reply, with the changes that belong
-    /// to them. After an error nothing has changed.
+    /// Adds the user's message, if any, and an empty reply, with the changes that
+    /// belong to them. After an error nothing has changed.
     pub fn begin_turn(&self, session: SessionId, turn: NewTurn) -> Reply<BegunTurn> {
         self.run(move |s| s.begin_turn(session, turn))
     }

@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,9 +14,9 @@ use uuid::Uuid;
 use super::files::{AttachmentFiles, Staged};
 use super::sql::{Parts, status_columns};
 use super::{
-    AttachmentInfo, BegunTurn, Cursor, MessageUpdate, NewMessage, NewTurn, Result, SessionFilter,
-    SessionPage, SessionSummary, StoreError, attachments_dir, database_path, lock, migrations,
-    open_private, wal_path,
+    AttachmentInfo, BegunTurn, Cursor, MessageEdit, MessageUpdate, NewMessage, NewTurn, Result,
+    SessionFilter, SessionPage, SessionSummary, StoreError, attachments_dir, database_path, lock,
+    migrations, open_private, wal_path,
 };
 use crate::clock::{Clock, UnixMillis};
 use crate::domain::{
@@ -242,7 +243,7 @@ impl StoreInner {
             [id],
             |row| row.get(0),
         )?;
-        let linked = linked_attachments(&tx, id, 0)?;
+        let linked = linked_attachments(&tx, id, 0..=i64::MAX)?;
         found(tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?)?;
 
         // Only this session's: others may belong to a message not sent yet.
@@ -276,10 +277,15 @@ impl StoreInner {
                 params![id, title],
             )?;
         }
-        let unused = turn
-            .delete_from
-            .map(|first| delete_messages(&tx, id, first))
-            .transpose()?;
+        // This also clears the old text from the WAL.
+        let clear_wal = turn.edit.is_some() || turn.delete_from.is_some();
+        let mut unused = Vec::new();
+        if let Some(edit) = &turn.edit {
+            unused.extend(edit_message(&tx, id, edit)?);
+        }
+        if let Some(first) = turn.delete_from {
+            unused.extend(delete_messages(&tx, id, first)?);
+        }
         let user = turn
             .user
             .map(|user| insert_message(&tx, id, user, now))
@@ -293,7 +299,7 @@ impl StoreInner {
         };
         let reply = insert_message(&tx, id, reply, now)?;
         tx.commit()?;
-        if let Some(unused) = unused {
+        if clear_wal {
             self.remove_files(&unused);
         }
         Ok(BegunTurn { user, reply })
@@ -520,14 +526,50 @@ fn insert_message(
         message.model,
         now,
     ])?;
-    for (position, attachment) in message.attachments.iter().enumerate() {
+    link_attachments(tx, message.id, &message.attachments)?;
+    Ok(message)
+}
+
+fn link_attachments(
+    tx: &Transaction,
+    message: MessageId,
+    attachments: &[AttachmentId],
+) -> Result<()> {
+    for (position, attachment) in attachments.iter().enumerate() {
         tx.prepare_cached(
             "INSERT INTO message_attachments (message_id, attachment_id, position)
              VALUES (?1, ?2, ?3)",
         )?
-        .execute(params![message.id, attachment, position])?;
+        .execute(params![message, attachment, position])?;
     }
-    Ok(message)
+    Ok(())
+}
+
+/// Replaces the text and attachments. Returns the files no longer used.
+fn edit_message(tx: &Transaction, session: SessionId, edit: &MessageEdit) -> Result<Vec<String>> {
+    let seq = seq(tx, session, edit.id)?;
+    let linked = linked_attachments(tx, session, seq..=seq)?;
+    tx.execute(
+        "UPDATE messages SET parts = ?2 WHERE id = ?1",
+        params![edit.id, Parts(edit.parts().as_slice())],
+    )?;
+    tx.execute(
+        "DELETE FROM message_attachments WHERE message_id = ?1",
+        [edit.id],
+    )?;
+    link_attachments(tx, edit.id, &edit.attachments)?;
+    Ok(delete_unlinked(tx, linked)?.1)
+}
+
+/// The message's place in the session.
+fn seq(tx: &Transaction, session: SessionId, message: MessageId) -> Result<i64> {
+    tx.query_row(
+        "SELECT seq FROM messages WHERE id = ?1 AND session_id = ?2",
+        params![message, session],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or(StoreError::NotFound)
 }
 
 fn write_settings(conn: &Connection, id: SessionId, settings: &SessionSettings) -> Result<()> {
@@ -544,15 +586,8 @@ fn write_settings(conn: &Connection, id: SessionId, settings: &SessionSettings) 
 
 /// Deletes this message and those after it. Returns the files no longer used.
 fn delete_messages(tx: &Transaction, session: SessionId, first: MessageId) -> Result<Vec<String>> {
-    let seq = tx
-        .query_row(
-            "SELECT seq FROM messages WHERE id = ?1 AND session_id = ?2",
-            params![first, session],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or(StoreError::NotFound)?;
-    let linked = linked_attachments(tx, session, seq)?;
+    let seq = seq(tx, session, first)?;
+    let linked = linked_attachments(tx, session, seq..=i64::MAX)?;
     tx.execute(
         "DELETE FROM messages WHERE session_id = ?1 AND seq >= ?2",
         params![session, seq],
@@ -560,20 +595,22 @@ fn delete_messages(tx: &Transaction, session: SessionId, first: MessageId) -> Re
     Ok(delete_unlinked(tx, linked)?.1)
 }
 
-/// Attachments of the session's messages from `seq` on, with their files.
+/// Attachments of the session's messages in these places, with their files.
 fn linked_attachments(
     tx: &Transaction,
     session: SessionId,
-    seq: i64,
+    seqs: RangeInclusive<i64>,
 ) -> Result<Vec<(AttachmentId, String)>> {
     let linked = tx
         .prepare_cached(
             "SELECT DISTINCT a.id, a.sha256 FROM messages m
              JOIN message_attachments l ON l.message_id = m.id
              JOIN attachments a ON a.id = l.attachment_id
-             WHERE m.session_id = ?1 AND m.seq >= ?2",
+             WHERE m.session_id = ?1 AND m.seq BETWEEN ?2 AND ?3",
         )?
-        .query_map(params![session, seq], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map(params![session, seqs.start(), seqs.end()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(linked)
 }
