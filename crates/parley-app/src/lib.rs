@@ -14,12 +14,10 @@ use std::sync::{Arc, Mutex};
 use iced::Task;
 use parley_core::dirs::{APP_ID, AppDirs};
 use parley_core::launch::LaunchOptions;
-use parley_core::os::Os;
 use parley_core::settings::SettingsStore;
 use parley_platform::single_instance::{self, Instance, InstanceKey, Request};
 
 use crate::app::{App, Deps, Message};
-use crate::background::ShutdownHooks;
 
 pub fn run() -> ExitCode {
     let launch = LaunchOptions::from_env();
@@ -86,11 +84,9 @@ pub fn run() -> ExitCode {
             let (mut app, effects) = App::boot(Deps {
                 store: store.clone(),
                 settings: settings.clone(),
-                log_dir: dirs.log_dir(),
                 background: launch.background,
                 instance: instance.clone(),
-                os: Os::current(),
-                shutdown_hooks: ShutdownHooks::default(),
+                ..Deps::new(&dirs)
             });
             let events = os_events.lock().ok().and_then(|mut rx| rx.take());
             let task = Task::batch(

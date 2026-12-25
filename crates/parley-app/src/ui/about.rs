@@ -19,6 +19,8 @@ const THIRD_PARTY: &[&str] = &[
     "iced — MIT",
     "tokio — MIT",
     "tracing — MIT",
+    "rusqlite — MIT",
+    "SQLite — public domain",
     "serde — MIT OR Apache-2.0",
     "toml — MIT OR Apache-2.0",
     "directories — MIT OR Apache-2.0",

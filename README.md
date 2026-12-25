@@ -11,7 +11,7 @@ A small, native AI chat app for macOS, Windows and Linux, built with Rust and [i
 - Attachments (images, text files, PDFs) and downloads (attachments, code blocks, Markdown/JSON export)
 - Dock mode on macOS: closing the window keeps the app in the Dock
 - Per-chat model switching, system prompts, edit and regenerate, search
-- API keys stored in the OS keychain; chats stay on this computer
+- API keys stored in the OS keychain; chats stay on this computer (see [docs/data.md](docs/data.md))
 
 ## Closing and quitting
 

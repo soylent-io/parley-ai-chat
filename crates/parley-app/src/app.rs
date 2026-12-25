@@ -4,12 +4,15 @@
 //! unit-testable; [`App::perform`] turns them into tasks.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use futures::FutureExt;
 use iced::{Element, Point, Rectangle, Size, Subscription, Task, Theme, window};
 use parley_core::dirs::AppDirs;
 use parley_core::os::Os;
 use parley_core::settings::{Settings, SettingsStore, ThemePreference, WindowGeometry};
+use parley_core::store::{self, Store, StoreError};
 use parley_core::worker::{self, AppState, Command, SaveScope};
 use parley_platform::display;
 use parley_platform::single_instance::InstanceHandle;
@@ -27,6 +30,8 @@ const GEOMETRY_SAVE_DELAY: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone)]
 pub enum Message {
     Core(worker::Event),
+    /// Answer to [`Effect::OpenChats`]; the error text is for the user.
+    ChatsOpened(Result<Store, String>),
     /// Show and focus the main window (second launch).
     Activate,
     /// macOS: the Dock icon was clicked.
@@ -86,6 +91,8 @@ impl Message {
 /// Side effects requested by [`App::update`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    /// Open the chat store in the background.
+    OpenChats,
     OpenWindow(WindowKind),
     FocusWindow(window::Id),
     CloseWindow(window::Id),
@@ -204,12 +211,27 @@ fn on_close_requested(os: Os, keep_in_dock: bool) -> CloseAction {
     }
 }
 
+/// Opens the chat store; blocks.
+pub type OpenChats = Arc<dyn Fn() -> Result<Store, StoreError> + Send + Sync>;
+
+/// The chat store.
+#[derive(Debug, Clone)]
+pub enum Chats {
+    Opening,
+    Open(Store),
+    /// Why it could not be opened, for the user.
+    Failed(String),
+}
+
 /// Everything [`App::new`] needs from the outside world.
 pub struct Deps {
     /// The current one, except in tests.
     pub os: Os,
     pub store: SettingsStore,
     pub settings: Settings,
+    pub open_chats: OpenChats,
+    /// Shown when the chats cannot be opened.
+    pub database: PathBuf,
     /// Shown in the Settings view.
     pub log_dir: PathBuf,
     /// Open windows without taking focus.
@@ -226,6 +248,11 @@ impl Deps {
             os: Os::current(),
             store: SettingsStore::new(dirs.settings_file()),
             settings: Settings::default(),
+            open_chats: {
+                let data_dir = dirs.data_dir.clone();
+                Arc::new(move || Store::open(&data_dir))
+            },
+            database: store::database_path(&dirs.data_dir),
             log_dir: dirs.log_dir(),
             background: false,
             instance: None,
@@ -246,6 +273,9 @@ pub struct App {
     core_state: AppState,
     store: SettingsStore,
     settings: Settings,
+    chats: Chats,
+    open_chats: OpenChats,
+    database: PathBuf,
     /// Settings changed before the core worker was ready, or saving failed.
     unsaved: Option<SaveScope>,
     save_error: Option<String>,
@@ -284,6 +314,9 @@ impl App {
             geometry_corrected: false,
             geometry_timer: None,
             settings: deps.settings,
+            chats: Chats::Opening,
+            open_chats: deps.open_chats,
+            database: deps.database,
             unsaved: None,
             save_error: None,
             settings_open: false,
@@ -296,10 +329,12 @@ impl App {
         }
     }
 
-    /// Initial state plus the effects of launching: open the main window.
+    /// Initial state plus the effects of launching: open the chats and the main
+    /// window.
     pub fn boot(deps: Deps) -> (Self, Vec<Effect>) {
         let mut app = Self::new(deps);
-        let effects = app.show(WindowKind::Main);
+        let mut effects = vec![Effect::OpenChats];
+        effects.extend(app.show(WindowKind::Main));
         (app, effects)
     }
 
@@ -313,6 +348,10 @@ impl App {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn chats(&self) -> &Chats {
+        &self.chats
     }
 
     /// `None` lets iced follow the system theme.
@@ -334,6 +373,10 @@ impl App {
         tracing::debug!(message = %message.name(), "update");
         match message {
             Message::Core(event) => self.on_core_event(event),
+            Message::ChatsOpened(result) => {
+                self.chats_opened(result);
+                vec![]
+            }
             Message::Activate | Message::Reopen => self.show(WindowKind::Main),
             Message::TerminateRequested => {
                 self.terminate_pending = true;
@@ -425,6 +468,26 @@ impl App {
                 vec![]
             }
         }
+    }
+
+    fn chats_opened(&mut self, result: Result<Store, String>) {
+        self.chats = match result {
+            Ok(store) => {
+                // Exiting does not wait for the store's thread.
+                let pending = store.clone();
+                self.shutdown_hooks
+                    .register(move || pending.close().map(drop).boxed());
+                Chats::Open(store)
+            }
+            Err(error) => {
+                tracing::error!(
+                    path = %self.database.display(),
+                    %error,
+                    "opening the chats failed"
+                );
+                Chats::Failed(error)
+            }
+        };
     }
 
     fn is_main(&self, id: window::Id) -> bool {
@@ -711,6 +774,9 @@ impl App {
     /// Turns effects into iced tasks.
     pub fn perform(&mut self, effects: Vec<Effect>) -> Task<Message> {
         Task::batch(effects.into_iter().map(|effect| match effect {
+            Effect::OpenChats => {
+                Task::perform(open_chats(self.open_chats.clone()), Message::ChatsOpened)
+            }
             Effect::OpenWindow(kind) => {
                 if self.background {
                     parley_platform::focus::remember_frontmost_app();
@@ -805,6 +871,9 @@ impl App {
     }
 
     fn main_view(&self) -> Element<'_, Message> {
+        if let Chats::Failed(error) = &self.chats {
+            return ui::chats_error::view(error, &self.database);
+        }
         ui::main_window(&ui::MainView {
             os: self.os,
             settings_open: self.settings_open,
@@ -812,6 +881,13 @@ impl App {
             log_dir: &self.log_dir,
             save_error: self.save_error.as_deref(),
         })
+    }
+}
+
+async fn open_chats(open: OpenChats) -> Result<Store, String> {
+    match tokio::task::spawn_blocking(move || open()).await {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -858,6 +934,7 @@ fn on_event(event: iced::Event, status: iced::event::Status, id: window::Id) -> 
 #[cfg(test)]
 mod tests {
     use futures::StreamExt;
+    use parley_core::domain::SessionSettings;
     use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
@@ -924,7 +1001,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             App::boot(deps(&dir)).1,
-            [Effect::OpenWindow(WindowKind::Main)]
+            [Effect::OpenChats, Effect::OpenWindow(WindowKind::Main)]
         );
     }
 
@@ -1719,6 +1796,57 @@ mod tests {
     fn window_kinds_index_in_declaration_order() {
         for (i, kind) in WindowKind::ALL.into_iter().enumerate() {
             assert_eq!(kind as usize, i);
+        }
+    }
+
+    #[tokio::test]
+    async fn chats_open_in_the_data_dir() {
+        let (mut app, dir) = app();
+        assert!(matches!(app.chats(), Chats::Opening));
+        let opened = open_chats(app.open_chats.clone()).await;
+        assert_eq!(app.update(Message::ChatsOpened(opened)), []);
+        let Chats::Open(store) = app.chats().clone() else {
+            panic!("{:?}", app.chats());
+        };
+        assert!(app.database.starts_with(dir.path()));
+        assert!(app.database.is_file());
+        let id = open(&mut app);
+        assert!(finds(&app, id, "No chat selected"));
+
+        // Quit waits for what the store still has to do.
+        let effects = app.update(Message::Quit);
+        assert!(effects.contains(&Effect::RunShutdownHooks), "{effects:?}");
+        let call = store.create_session(SessionSettings::default());
+        app.shutdown_hooks.clone().run().await;
+        assert!(call.now_or_never().is_some_and(|result| result.is_ok()));
+    }
+
+    #[tokio::test]
+    async fn unusable_chats_block_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Deps {
+            open_chats: Arc::new(|| {
+                Err(StoreError::NewerSchema {
+                    found: 9,
+                    supported: 1,
+                })
+            }),
+            ..deps(&dir)
+        });
+        let id = open(&mut app);
+        let opened = open_chats(app.open_chats.clone()).await;
+        assert_eq!(app.update(Message::ChatsOpened(opened)), []);
+        let Chats::Failed(error) = app.chats().clone() else {
+            panic!("{:?}", app.chats());
+        };
+        assert!(error.contains("newer version"), "{error}");
+        assert!(finds(&app, id, &error));
+        assert!(finds(&app, id, &app.database.to_string_lossy()));
+        // Nothing else is reachable.
+        app.update(Message::OpenSettings);
+        assert!(!finds(&app, id, "Settings"));
+        for message in click(&app, id, "Quit") {
+            assert!(app.update(message).contains(&Effect::StartQuitTimer));
         }
     }
 

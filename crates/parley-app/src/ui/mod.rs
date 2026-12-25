@@ -1,6 +1,7 @@
 //! Views.
 
 pub mod about;
+pub mod chats_error;
 pub mod settings;
 mod sidebar;
 pub mod style;
