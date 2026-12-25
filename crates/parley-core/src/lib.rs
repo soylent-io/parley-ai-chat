@@ -1,5 +1,6 @@
 //! Domain model, settings and the core worker. No UI or platform dependencies.
 
+pub mod chat;
 pub mod clock;
 pub mod dirs;
 pub mod domain;
@@ -8,6 +9,8 @@ pub mod launch;
 pub mod llm;
 pub mod os;
 mod redacted;
+#[cfg(any(test, feature = "test-support"))]
+pub mod samples;
 pub mod session_list;
 pub mod settings;
 pub mod store;

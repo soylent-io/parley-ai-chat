@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::clock::FakeClock;
-use crate::domain::{AttachmentKind, MessagePart, Role};
+use crate::domain::{AttachmentKind, MessagePart};
 use crate::store::AttachmentSource;
 
 struct Fixture {
@@ -350,7 +350,13 @@ fn new_chat_reuses_the_empty_active_session() {
     assert!(!first.has_messages);
     assert_eq!(f.store.session(first.id).unwrap().settings, settings);
     f.clock.advance(1);
-    assert_eq!(f.store.empty_session(settings.clone()).unwrap(), first);
+    // The defaults may have changed since.
+    let changed = SessionSettings {
+        model: Some("m2".into()),
+        ..SessionSettings::default()
+    };
+    assert_eq!(f.store.empty_session(changed.clone()).unwrap(), first);
+    assert_eq!(f.store.session(first.id).unwrap().settings, changed);
 
     f.append(first.id, user("hi", &[]));
     let second = f.store.empty_session(settings.clone()).unwrap();
@@ -358,6 +364,69 @@ fn new_chat_reuses_the_empty_active_session() {
     f.store.archive_session(second.id).unwrap();
     let third = f.store.empty_session(settings).unwrap();
     assert!(![first.id, second.id].contains(&third.id));
+}
+
+#[test]
+fn turn_is_begun_as_a_whole() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let settings = SessionSettings {
+        model: Some("m2".into()),
+        ..SessionSettings::default()
+    };
+    let turn = |title: &str| NewTurn {
+        settings: Some(settings.clone()),
+        title: Some(title.into()),
+        user: Some(user("hi", &[])),
+        model: "m2".into(),
+        ..NewTurn::default()
+    };
+    f.clock.advance(1);
+    let begun = f.store.begin_turn(id, turn("auto")).unwrap();
+    assert_eq!(begun.reply.status, MessageStatus::Streaming);
+    assert_eq!(begun.reply.model.as_deref(), Some("m2"));
+    let messages = [begun.user.unwrap(), begun.reply];
+    assert_eq!(f.store.list_messages(id).unwrap(), messages);
+    let session = f.store.session(id).unwrap();
+    assert_eq!(session.settings, settings);
+    assert_eq!(session.updated_at, f.clock.now());
+    assert_eq!(session.title.as_deref(), Some("auto"));
+
+    f.store.rename_session(id, "mine").unwrap();
+    f.store.begin_turn(id, turn("auto")).unwrap();
+    let title = f.store.session(id).unwrap().title;
+    assert_eq!(title.as_deref(), Some("mine"));
+}
+
+#[test]
+fn turn_replaces_messages() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let (own, shared) = (f.attach("own"), f.attach("shared"));
+    let kept = f.append(id, user("a", &[&shared]));
+    let first = f.append(id, user("b", &[&own, &shared]));
+    f.append(id, user("c", &[]));
+    let turn = |first| NewTurn {
+        delete_from: Some(first),
+        ..NewTurn::default()
+    };
+    let begun = f.store.begin_turn(id, turn(first.id)).unwrap();
+    assert_eq!(begun.user, None);
+    let expected = [kept, begun.reply];
+    assert_eq!(f.store.list_messages(id).unwrap(), expected);
+    assert!(f.file(&shared).exists());
+    assert!(!f.file(&own).exists());
+    assert_eq!(f.rows("attachments"), 1);
+
+    // It is gone: nothing changes.
+    let again = NewTurn {
+        title: Some("t".into()),
+        ..turn(first.id)
+    };
+    let result = f.store.begin_turn(id, again);
+    assert!(matches!(result, Err(StoreError::NotFound)));
+    assert_eq!(f.store.session(id).unwrap().title, None);
+    assert_eq!(f.store.list_messages(id).unwrap(), expected);
 }
 
 #[test]

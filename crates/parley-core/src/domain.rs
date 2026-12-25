@@ -3,6 +3,7 @@
 //! Message text, titles and file names show up in `Debug` output: never log
 //! these types, only their ids.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,30 @@ pub struct Message {
     pub usage: Usage,
     /// The model that wrote the message.
     pub model: Option<String>,
+}
+
+impl Message {
+    /// Its text parts, separated by blank lines.
+    pub fn text(&self) -> Cow<'_, str> {
+        self.joined(|part| match part {
+            MessagePart::Text { text } => Some(text),
+            _ => None,
+        })
+    }
+
+    /// The thinking shown by the model, like [`Self::text`].
+    pub fn thinking(&self) -> Cow<'_, str> {
+        self.joined(|part| match part {
+            MessagePart::Thinking { text, .. } => Some(text),
+            _ => None,
+        })
+    }
+
+    fn joined(&self, text: fn(&MessagePart) -> Option<&String>) -> Cow<'_, str> {
+        let mut texts = self.parts.iter().filter_map(text).filter(|t| !t.is_empty());
+        let first = texts.next().map_or_default(String::as_str);
+        texts.fold(first.into(), |all, text| all + "\n\n" + text.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

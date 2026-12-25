@@ -8,10 +8,12 @@ authors.workspace = true
 license.workspace = true
 
 [features]
-# Test helpers (`test_env`, `require_env!`, `FakeClock`) for other crates' tests.
+# Helpers (`test_env`, `require_env!`, `FakeClock`, `samples`) for other crates' tests
+# and measurements.
 test-support = []
 
 [dependencies]
+async-stream.workspace = true
 async-trait.workspace = true
 directories.workspace = true
 futures.workspace = true
@@ -28,6 +30,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 
 [lints]

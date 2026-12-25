@@ -13,13 +13,13 @@ use uuid::Uuid;
 use super::files::{AttachmentFiles, Staged};
 use super::sql::{Parts, status_columns};
 use super::{
-    AttachmentInfo, Cursor, MessageUpdate, NewMessage, Result, SessionFilter, SessionPage,
-    SessionSummary, StoreError, attachments_dir, database_path, lock, migrations, open_private,
-    wal_path,
+    AttachmentInfo, BegunTurn, Cursor, MessageUpdate, NewMessage, NewTurn, Result, SessionFilter,
+    SessionPage, SessionSummary, StoreError, attachments_dir, database_path, lock, migrations,
+    open_private, wal_path,
 };
 use crate::clock::{Clock, UnixMillis};
 use crate::domain::{
-    Attachment, AttachmentId, Message, MessageId, MessageStatus, Session, SessionId,
+    Attachment, AttachmentId, Message, MessageId, MessageStatus, Role, Session, SessionId,
     SessionSettings, Usage,
 };
 
@@ -166,6 +166,7 @@ impl StoreInner {
             .query_row([], summary)
             .optional()?;
         if let Some(empty) = empty {
+            self.update_session_settings(empty.id, &settings)?;
             return Ok(empty);
         }
         self.session_summary(self.create_session(settings)?.id)
@@ -216,15 +217,7 @@ impl StoreInner {
     }
 
     pub fn update_session_settings(&self, id: SessionId, settings: &SessionSettings) -> Result<()> {
-        found(self.conn.execute(
-            "UPDATE sessions SET endpoint_id = ?2, model = ?3, system_prompt = ?4 WHERE id = ?1",
-            params![
-                id,
-                settings.endpoint_id,
-                settings.model,
-                settings.system_prompt
-            ],
-        )?)
+        write_settings(&self.conn, id, settings)
     }
 
     pub fn archive_session(&self, id: SessionId) -> Result<()> {
@@ -249,30 +242,61 @@ impl StoreInner {
             [id],
             |row| row.get(0),
         )?;
-        let linked = tx
-            .prepare(
-                "SELECT DISTINCT a.id, a.sha256 FROM messages m
-                 JOIN message_attachments l ON l.message_id = m.id
-                 JOIN attachments a ON a.id = l.attachment_id
-                 WHERE m.session_id = ?1",
-            )?
-            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<Vec<(AttachmentId, String)>>>()?;
+        let linked = linked_attachments(&tx, id, 0)?;
         found(tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?)?;
 
         // Only this session's: others may belong to a message not sent yet.
         let (attachments, unused) = delete_unlinked(&tx, linked)?;
         tx.commit()?;
-        // Until the delete is on disk a power failure can undo it, so its files
-        // must stay; the next sweep removes them. This also clears the chat's
-        // text from the WAL.
-        let files = if self.checkpoint() {
-            unused.iter().filter(|name| self.files.remove(name)).count()
-        } else {
-            0
-        };
+        // This also clears the chat's text from the WAL.
+        let files = self.remove_files(&unused);
         tracing::info!(session = %id, messages, attachments, files, "session deleted");
         Ok(())
+    }
+
+    /// Removes the files of deleted attachments and returns how many.
+    fn remove_files(&self, unused: &[String]) -> usize {
+        // Until the delete is on disk a power failure can undo it, so its files
+        // must stay; the next sweep removes them.
+        if !self.checkpoint() {
+            return 0;
+        }
+        unused.iter().filter(|name| self.files.remove(name)).count()
+    }
+
+    pub fn begin_turn(&mut self, id: SessionId, turn: NewTurn) -> Result<BegunTurn> {
+        let now = self.clock.now();
+        let tx = self.transaction()?;
+        if let Some(settings) = &turn.settings {
+            write_settings(&tx, id, settings)?;
+        }
+        if let Some(title) = &turn.title {
+            tx.execute(
+                "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title IS NULL",
+                params![id, title],
+            )?;
+        }
+        let unused = turn
+            .delete_from
+            .map(|first| delete_messages(&tx, id, first))
+            .transpose()?;
+        let user = turn
+            .user
+            .map(|user| insert_message(&tx, id, user, now))
+            .transpose()?;
+        let reply = NewMessage {
+            role: Role::Assistant,
+            parts: vec![],
+            attachments: vec![],
+            status: MessageStatus::Streaming,
+            model: Some(turn.model),
+        };
+        let reply = insert_message(&tx, id, reply, now)?;
+        tx.commit()?;
+        if let Some(unused) = unused {
+            self.remove_files(&unused);
+        }
+        Ok(BegunTurn { user, reply })
     }
 
     pub fn list_sessions(
@@ -299,44 +323,8 @@ impl StoreInner {
 
     pub fn append_message(&mut self, session_id: SessionId, new: NewMessage) -> Result<Message> {
         let now = self.clock.now();
-        let message = Message {
-            id: MessageId::generate(),
-            session_id,
-            role: new.role,
-            parts: new.parts,
-            attachments: new.attachments,
-            created_at: now,
-            status: new.status,
-            usage: Usage::default(),
-            model: new.model,
-        };
-        let (status, error) = status_columns(&message.status);
         let tx = self.transaction()?;
-        touch_session(&tx, session_id, now)?;
-        tx.prepare_cached(
-            "INSERT INTO messages
-                 (id, session_id, seq, role, parts, status, error, model, created_at)
-             VALUES (?1, ?2,
-                 (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = ?2),
-                 ?3, ?4, ?5, ?6, ?7, ?8)",
-        )?
-        .execute(params![
-            message.id,
-            session_id,
-            message.role,
-            Parts(message.parts.as_slice()),
-            status,
-            error,
-            message.model,
-            now,
-        ])?;
-        for (position, attachment) in message.attachments.iter().enumerate() {
-            tx.prepare_cached(
-                "INSERT INTO message_attachments (message_id, attachment_id, position)
-                 VALUES (?1, ?2, ?3)",
-            )?
-            .execute(params![message.id, attachment, position])?;
-        }
+        let message = insert_message(&tx, session_id, new, now)?;
         tx.commit()?;
         Ok(message)
     }
@@ -494,6 +482,100 @@ fn list_sql(filter: SessionFilter) -> &'static str {
             )
         }
     }
+}
+
+fn insert_message(
+    tx: &Transaction,
+    session_id: SessionId,
+    new: NewMessage,
+    now: UnixMillis,
+) -> Result<Message> {
+    let message = Message {
+        id: MessageId::generate(),
+        session_id,
+        role: new.role,
+        parts: new.parts,
+        attachments: new.attachments,
+        created_at: now,
+        status: new.status,
+        usage: Usage::default(),
+        model: new.model,
+    };
+    let (status, error) = status_columns(&message.status);
+    touch_session(tx, session_id, now)?;
+    tx.prepare_cached(
+        "INSERT INTO messages
+             (id, session_id, seq, role, parts, status, error, model, created_at)
+         VALUES (?1, ?2,
+             (SELECT coalesce(max(seq), 0) + 1 FROM messages WHERE session_id = ?2),
+             ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?
+    .execute(params![
+        message.id,
+        session_id,
+        message.role,
+        Parts(message.parts.as_slice()),
+        status,
+        error,
+        message.model,
+        now,
+    ])?;
+    for (position, attachment) in message.attachments.iter().enumerate() {
+        tx.prepare_cached(
+            "INSERT INTO message_attachments (message_id, attachment_id, position)
+             VALUES (?1, ?2, ?3)",
+        )?
+        .execute(params![message.id, attachment, position])?;
+    }
+    Ok(message)
+}
+
+fn write_settings(conn: &Connection, id: SessionId, settings: &SessionSettings) -> Result<()> {
+    found(conn.execute(
+        "UPDATE sessions SET endpoint_id = ?2, model = ?3, system_prompt = ?4 WHERE id = ?1",
+        params![
+            id,
+            settings.endpoint_id,
+            settings.model,
+            settings.system_prompt
+        ],
+    )?)
+}
+
+/// Deletes this message and those after it. Returns the files no longer used.
+fn delete_messages(tx: &Transaction, session: SessionId, first: MessageId) -> Result<Vec<String>> {
+    let seq = tx
+        .query_row(
+            "SELECT seq FROM messages WHERE id = ?1 AND session_id = ?2",
+            params![first, session],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or(StoreError::NotFound)?;
+    let linked = linked_attachments(tx, session, seq)?;
+    tx.execute(
+        "DELETE FROM messages WHERE session_id = ?1 AND seq >= ?2",
+        params![session, seq],
+    )?;
+    Ok(delete_unlinked(tx, linked)?.1)
+}
+
+/// Attachments of the session's messages from `seq` on, with their files.
+fn linked_attachments(
+    tx: &Transaction,
+    session: SessionId,
+    seq: i64,
+) -> Result<Vec<(AttachmentId, String)>> {
+    let linked = tx
+        .prepare_cached(
+            "SELECT DISTINCT a.id, a.sha256 FROM messages m
+             JOIN message_attachments l ON l.message_id = m.id
+             JOIN attachments a ON a.id = l.attachment_id
+             WHERE m.session_id = ?1 AND m.seq >= ?2",
+        )?
+        .query_map(params![session, seq], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(linked)
 }
 
 /// Deletes those of the attachments that no message refers to. Returns how many

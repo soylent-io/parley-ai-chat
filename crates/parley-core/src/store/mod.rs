@@ -178,6 +178,42 @@ pub struct NewMessage {
     pub model: Option<String>,
 }
 
+impl NewMessage {
+    /// A complete message without attachments.
+    pub fn text(role: Role, text: impl Into<String>) -> Self {
+        Self {
+            role,
+            parts: vec![MessagePart::Text { text: text.into() }],
+            attachments: vec![],
+            status: MessageStatus::Complete,
+            model: None,
+        }
+    }
+}
+
+/// The start of a turn, for [`Store::begin_turn`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NewTurn {
+    /// Replace those of the session.
+    pub settings: Option<SessionSettings>,
+    /// Only for a session without one.
+    pub title: Option<String>,
+    /// Delete this message and those after it, with the attachments only they
+    /// refer to.
+    pub delete_from: Option<MessageId>,
+    pub user: Option<NewMessage>,
+    /// Writes the reply.
+    pub model: String,
+}
+
+/// What [`Store::begin_turn`] added.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BegunTurn {
+    pub user: Option<Message>,
+    /// Empty, with status `Streaming`.
+    pub reply: Message,
+}
+
 /// Replaces these fields of a message.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MessageUpdate {
@@ -275,8 +311,8 @@ impl Store {
         self.run(move |s| s.create_session(settings))
     }
 
-    /// The session for a new chat: the latest active one without messages, or
-    /// else a new one with these settings.
+    /// The session for a new chat, with these settings: the latest active one
+    /// without messages, or else a new one.
     pub fn empty_session(&self, settings: SessionSettings) -> Reply<SessionSummary> {
         self.run(move |s| s.empty_session(settings))
     }
@@ -337,6 +373,12 @@ impl Store {
     /// Saves a partial or finished message.
     pub fn update_message(&self, id: MessageId, update: MessageUpdate) -> Reply<()> {
         self.run(move |s| s.update_message(id, &update))
+    }
+
+    /// Adds the user's message and an empty reply, with the changes that belong
+    /// to them. After an error nothing has changed.
+    pub fn begin_turn(&self, session: SessionId, turn: NewTurn) -> Reply<BegunTurn> {
+        self.run(move |s| s.begin_turn(session, turn))
     }
 
     /// The session's messages in order; empty if there is no such session.
