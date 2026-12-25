@@ -13,7 +13,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 3 | ✅ | [add-dock-mode](../changes/archive/2026-12-25-add-dock-mode/proposal.md) | Close quits on Windows/Linux; macOS "Keep running in the Dock" setting and Cmd-W; in-flight work survives close; quit stops it via shutdown hooks | 1 |
 | 4 | ✅ | [add-session-store](../changes/archive/2026-12-25-add-session-store/proposal.md) | SQLite store for sessions, messages, attachments; migrations; archive, delete, attachment GC | 1 |
 | 5 | ⬜ | [add-provider-framework](../changes/add-provider-framework/proposal.md) | `ChatProtocol` on `genai`, keychain, free-tier presets (Ollama, Gemini, OpenRouter with sign-in, Groq, custom), error mapping, endpoint settings UI | 1 |
-| 7 | ⬜ | [add-session-sidebar](../changes/add-session-sidebar/proposal.md) | Session history on the left: new, select, rename, archive/unarchive, archived view, delete | 4 |
+| 7 | ⏳ | [add-session-sidebar](../changes/add-session-sidebar/proposal.md) | Session history on the left: new, select, rename, archive/unarchive, archived view, delete | 4 |
 | 8 | ⬜ | [add-chat-view](../changes/add-chat-view/proposal.md) | Text chat per session: markdown rendering, composer, streaming replies, stop, retry, copy, auto title, code colours that follow light/dark theme | 3, 5, 7 |
 | 9 | ⬜ | [add-attachments](../changes/add-attachments/proposal.md) | Attach files (picker, drag-and-drop, paste), mapping via genai, capability checks, display in history | 5, 8 |
 | 10 | ⬜ | [add-downloads](../changes/add-downloads/proposal.md) | Save attachments and code blocks; export a whole chat or a single reply as Markdown, JSON or PDF | 9 |

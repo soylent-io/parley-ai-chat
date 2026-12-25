@@ -25,7 +25,7 @@ The sidebar SHALL load sessions in pages as the user scrolls, so that thousands 
 - **THEN** the next sessions are appended in order without duplicates
 
 ### Requirement: New chat
-The user SHALL be able to start a new chat with a New chat button and with Cmd-N on macOS or Ctrl-N on Windows and Linux. At most one session without messages MUST exist; New chat selects it instead of creating another.
+The user SHALL be able to start a new chat with a New chat button and with Cmd-N on macOS or Ctrl-N on Windows and Linux. If an active session without messages exists, New chat MUST select it instead of creating another.
 
 #### Scenario: Create
 - **WHEN** no empty session exists and the user presses New chat
@@ -68,7 +68,7 @@ Archiving SHALL remove the session from the list without confirmation and keep i
 - **THEN** it disappears from the list, the session below it is selected, and it is listed in the Archived view
 
 ### Requirement: Delete with confirmation
-Deleting SHALL ask for confirmation naming the session and stating that the chat and its attachments are removed permanently. Cancel MUST be the default choice. Only on confirmation SHALL the session be deleted.
+Deleting SHALL ask for confirmation naming the session and stating that the chat and its attachments are removed permanently. Cancel MUST be the default choice: pressing Enter at once cancels. Only on confirmation SHALL the session be deleted.
 
 #### Scenario: Confirmed delete
 - **WHEN** the user chooses Delete and confirms

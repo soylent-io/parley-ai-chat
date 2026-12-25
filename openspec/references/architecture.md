@@ -9,12 +9,13 @@ The foundation (workspace, app lifecycle, settings, logging, single instance, fo
 | Concern | Choice | Why |
 |---|---|---|
 | Language | Rust stable (pinned in `rust-toolchain.toml`) | Small native binary, no runtime |
-| UI | iced 0.14 (`iced::daemon`; features `tokio`, `tiny-skia`, `crisp`, `x11`, `wayland`; `markdown`, `highlighter`, `image`, `svg` added by the changes that need them), `tiny-skia` software renderer only (`wgpu` behind a dev feature for measurements) | MIT, Elm architecture (testable `update`), redraws only on change, app keeps running with zero windows (Dock mode); built-in markdown widget with code highlighting |
+| UI | iced 0.14 (`iced::daemon`; features `advanced`, `tokio`, `tiny-skia`, `crisp`, `x11`, `wayland`; `markdown`, `highlighter`, `image`, `svg` added by the changes that need them), `tiny-skia` software renderer only (`wgpu` behind a dev feature for measurements) | MIT, Elm architecture (testable `update`), redraws only on change, app keeps running with zero windows (Dock mode); built-in markdown widget with code highlighting |
 | Async / HTTP | `tokio` via iced's executor + `reqwest` 0.13 (`rustls`), one shared client injected into genai (`ClientBuilder::with_reqwest`) and rmcp | One runtime; no OpenSSL; one major version in the tree |
 | LLM clients | `genai` `=0.7.6` (exact pin; patch releases add enum variants) behind our `ChatProtocol` trait: its Gemini, OpenRouter, Groq and Ollama adapters for those presets; its OpenAI adapter with per-endpoint base URL for Custom (and, after the first release, OpenAI, DeepSeek, Qwen); its Anthropic adapter for Anthropic (after the first release) | Native protocol per provider without hand-written HTTP/SSE clients; streaming, images/PDF, reasoning, signed thinking and tool calls already covered. Our trait keeps genai types out of core and UI, so it can be replaced or bypassed per provider |
 | Local storage | SQLite via `rusqlite` (`bundled`), FTS5 available | Sessions, messages, attachment metadata; single file |
 | Attachment files | Content-addressed files (`<sha256>`) in `<data dir>/attachments/` | Deduplicated, DB stays small, GC by reference count |
 | Secrets | `keyring` crate (Keychain, Credential Manager, Secret Service) | API keys never in plain files |
+| Dates | `jiff` (system time zone; bundled zone data on Windows) | Local days across DST for the chat list; std has no time zones |
 | Config | TOML in the platform config dir (`directories` crate), written atomically by the core worker | Human-readable, non-secret settings |
 | Theme | iced `Light`/`Dark`; OS mode via `dark-light`, re-read when a window opens or gains focus | No polling while no window is open |
 | Single instance | `interprocess` local socket (Unix socket / named pipe) | Forwards `activate` to the running instance |

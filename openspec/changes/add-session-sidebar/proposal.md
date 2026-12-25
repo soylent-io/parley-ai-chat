@@ -25,6 +25,6 @@ Users keep many chats and need to find, continue and tidy them. The maintainer's
 
 ## Impact
 
-- `parley-core`: pure functions for date grouping and selection-after-removal.
-- `parley-app`: `src/ui/sidebar.rs` (list, rows, row menu, archived view), `src/ui/confirm.rs` (confirmation dialog, reused later), app-level `selected_session` state and `SessionOpened(id)` message for change 8, keyboard shortcuts.
-- No new dependencies.
+- `parley-core`: pure functions for date grouping and selection-after-removal; small store queries (session for a new chat, one row, archived count).
+- `parley-app`: `src/sidebar.rs` (state), `src/ui/sidebar.rs` (list, rows, row menu, archived view), `src/ui/confirm.rs` (confirmation dialog, reused later), `App::sidebar().selected()` and the `SessionOpened(Option<id>)` message for change 8, keyboard shortcuts.
+- New dependency `jiff` for local calendar days: the standard library has no time zones.
