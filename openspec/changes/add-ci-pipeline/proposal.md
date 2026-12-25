@@ -12,7 +12,7 @@ Most files were imported from Lurky on 2026-12-07 (archived change `sync-lurky`)
   - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo nextest run --workspace` on macOS (arm64, and x86_64 under Rosetta 2), Windows x64 and Linux x64
   - `cargo-deny` for licenses, advisories, bans and sources
-- `.github/workflows/contract.yml`: manually triggered `#[ignore]`d provider contract tests with API keys from GitHub Actions secrets.
+- `.github/workflows/contract.yml`: manually triggered `#[ignore]`d provider contract tests (`tests/live.rs`) with API keys from GitHub Actions secrets.
 - Build caching (`Swatinem/rust-cache`) and cancellation of superseded runs.
 - Dependabot for Cargo dependencies and GitHub Actions.
 

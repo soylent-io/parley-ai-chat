@@ -114,7 +114,7 @@ Unit tests wherever possible; everything below runs in `cargo test` on all three
 | Layer | How it is tested |
 |---|---|
 | Domain logic (title derivation, attachment classification, request building, export formatting) | Pure functions with table-driven unit tests |
-| Providers | `wiremock` with recorded JSON and SSE fixtures per protocol and preset; live contract tests only as `#[ignore]` tests with keys from `.env` |
+| Providers | `wiremock` with recorded JSON and SSE fixtures per protocol and preset; live contract tests only as `#[ignore]` tests in `tests/live.rs` with keys from `.env` |
 | Store | In-memory SQLite; migrations tested from every earlier version |
 | Math | Table-driven detection (currency, code spans) and Unicode-approximation tests; property test that any chunk split of a streamed reply gives the same result |
 | PDF export | Golden tests with bundled fonts only (system scan off): page count, extracted text, links and images via `lopdf` (dev-only); injection tests (Typst syntax in messages renders literally, no file access outside the allowed set); math conversion and fallback tests |

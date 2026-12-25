@@ -19,7 +19,7 @@ Workspace layout, platforms and testing strategy: `openspec/references/architect
 ## Decisions
 
 ### Imported from Lurky
-`ci.yml`, `.github/actions/linux-deps`, `.github/dependabot.yml`, `deny.toml`, `.config/nextest.toml` and `docs/ci.md` come from Lurky (`802abd2`, synced 2026-12-07, archived as `sync-lurky`) and pass locally (fmt, clippy for all targets, nextest, cargo-deny, actionlint). This change makes them green on GitHub and adds the contract-test workflow; the decisions below describe the imported setup.
+`ci.yml`, `.github/actions/linux-deps`, `.github/dependabot.yml`, `deny.toml`, `.config/nextest.toml` and `docs/ci.md` come from Lurky (`802abd2`, synced 2026-12-07, archived as `sync-lurky`) and pass locally (fmt, clippy for all targets, nextest, cargo-deny, actionlint). This change adds the contract-test workflow; the decisions below describe the imported setup. The first run on GitHub follows once the maintainer pushes; the tasks that need it stay open in tasks.md.
 
 ### Job layout
 - `lint` (ubuntu-latest): `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo deny check`. Fast fail before the matrix.
@@ -44,7 +44,12 @@ Installed via apt in one composite action (`.github/actions/linux-deps`) so `rel
 UI tests call `update` directly and use `iced_test` (headless, tiny-skia), so no display or Xvfb is needed. Platform adapters are tested through fakes; tests touching real OS services (keychain, Dock hooks, dialogs) are `#[ignore]`d. Provider tests use wiremock fixtures.
 
 ### Contract tests
-`contract.yml` (`workflow_dispatch` only, ubuntu-latest) runs `cargo test --workspace -- --ignored` with `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` (and, once changes 6 and 23 land, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`) from repository secrets (names from `dot.env`). Tests skip with a message when a key is missing. Never triggered by PRs, so forks cannot read secrets.
+`contract.yml` (`workflow_dispatch` only, ubuntu-latest) runs `cargo test --workspace --locked --test live -- --ignored --show-output`. Never triggered by PRs. Forks don't get repository secrets; anyone with write access can use them from a branch, which is accepted for test keys (alternative: a GitHub environment limited to `main`, a repository setting).
+
+- **Only `tests/live.rs` targets, not every `#[ignore]`d test:** a plain `--ignored` run would also run the redraw benchmark, the OS keychain test (no Secret Service on the runner) and the `ignore`d doc examples. A provider crate puts its live tests in `tests/live.rs`. Until change 5 is merged no such target exists and the workflow fails ("no test target named `live`") instead of passing with nothing tested.
+- **`--show-output`:** the test harness hides the output of passing tests, and a skip passes; without it the skip messages would not appear.
+- **All seven `dot.env` keys are mapped from repository secrets now**, including those of changes 6 and 23. An unset secret becomes an empty variable, which `test_env` treats as missing, so later changes only add tests. The keys are set only on the test step, not on the build or on third-party actions. The build cache is saved even when a live test fails.
+- **`OLLAMA_BASE_URL` is not passed:** no Ollama server is reachable from the runner, so its test skips.
 
 ### cargo-deny
 `deny.toml`:

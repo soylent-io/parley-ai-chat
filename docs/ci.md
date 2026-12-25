@@ -18,6 +18,20 @@ No job uses an Intel runner (GitHub retires them in August 2027). The x86_64 mac
 
 Linux system packages come from the composite action `.github/actions/linux-deps`, which other workflows reuse. Actions are pinned to commit SHAs; Dependabot (`.github/dependabot.yml`) updates them and Cargo dependencies weekly. cargo-deny and cargo-nextest versions are pinned in `ci.yml` and bumped by hand.
 
+## Contract tests
+
+`.github/workflows/contract.yml` runs the live provider tests on `ubuntu-latest`. It starts only by hand (Actions → Contract tests → Run workflow), so pull requests never call live providers. GitHub withholds repository secrets from forks; anyone who can push a branch can use them in a workflow.
+
+Live tests are `#[ignore]`d tests in `tests/live.rs` of their crate and take keys with `require_env!`. Other `#[ignore]`d tests (benchmarks, OS keychain) don't belong there and don't run in this workflow.
+
+Keys come from repository secrets (Settings → Secrets and variables → Actions) with the names from `dot.env`. A test without its key is skipped and names it in the log, so check there what a green run tested. Ollama is always skipped: it needs a local server. When `dot.env` gains a provider key, add it to `contract.yml` too.
+
+The same tests locally, with keys from `.env`:
+
+```bash
+cargo test --workspace --locked --test live -- --ignored --show-output
+```
+
 ## Run locally
 
 Tools: see "Build from source" in the README. Then:
