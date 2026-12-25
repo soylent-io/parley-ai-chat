@@ -86,6 +86,8 @@ pub enum Message {
     /// updates its row in the sidebar.
     SessionChanged(SessionId),
     Chat(chat::Action),
+    /// Files are dragged into, dropped on or dragged out of this window.
+    Drag(window::Id, chat::Action),
     ChatEvent(chat::Event),
     /// A button of the dialog.
     DialogChoice(Choice),
@@ -562,8 +564,18 @@ impl App {
                 let effects = self.chat.act(action, &self.settings);
                 self.chat_effects(effects)
             }
+            Message::Drag(id, action) => {
+                let is_over_chat =
+                    self.is_main(id) && self.is_chat_shown() && self.dialog.is_none();
+                let action = if is_over_chat {
+                    action
+                } else {
+                    chat::Action::DragOver(false)
+                };
+                self.handle(Message::Chat(action))
+            }
             Message::ChatEvent(event) => {
-                let effects = self.chat.on_event(event);
+                let effects = self.chat.on_event(event, &self.settings);
                 self.chat_effects(effects)
             }
             Message::SessionChanged(id) => vec![Effect::Sidebar(sidebar::Effect::Reread(id))],
@@ -658,6 +670,11 @@ impl App {
             Shortcut::Settings => self.open_settings(),
             _ if !self.is_main(id) => vec![],
             Shortcut::Escape => {
+                if self.is_chat_shown()
+                    && let Some(effects) = self.chat.dismiss()
+                {
+                    return self.chat_effects(effects);
+                }
                 if !self.sidebar.dismiss() {
                     self.settings_open = false;
                 }
@@ -699,9 +716,10 @@ impl App {
 
     fn chat_effects(&mut self, effects: Vec<chat::Effect>) -> Vec<Effect> {
         // What is typed belongs to the dialog or the title.
-        let is_typing = self.dialog.is_some() || self.sidebar.renaming().is_some();
+        let is_elsewhere =
+            self.dialog.is_some() || self.sidebar.renaming().is_some() || self.chat.is_covered();
         let effects = effects.into_iter().filter_map(|effect| match effect {
-            chat::Effect::FocusComposer | chat::Effect::FocusEditor if is_typing => None,
+            chat::Effect::FocusComposer | chat::Effect::FocusEditor if is_elsewhere => None,
             chat::Effect::AskResend { edited, deleted } => {
                 let messages = if deleted == 1 { "message" } else { "messages" };
                 self.dialog = Some(Confirm {
@@ -1178,10 +1196,13 @@ impl App {
     }
 
     fn perform_chat(&mut self, effect: chat::Effect) -> Task<Message> {
+        let Chats::Open(store) = &self.chats else {
+            return Task::none();
+        };
         match effect {
             chat::Effect::Stream(step) => {
                 let session = step.session();
-                let stream = chat::stream_reply(*step, self.services.clone());
+                let stream = chat::stream_reply(*step, self.services.clone(), store.clone());
                 let (task, handle) = Task::stream(stream).abortable();
                 let id = self.in_flight.insert(handle);
                 self.chat.streaming_as(session, id);
@@ -1193,10 +1214,11 @@ impl App {
                 }
                 Task::none()
             }
-            effect => match &self.chats {
-                Chats::Open(store) => chat::perform(effect, store, &self.services),
+            chat::Effect::PickFiles(session) => match self.windows.get(WindowKind::Main) {
+                WindowState::Open(id) => chat::pick_files(session, id, &self.services),
                 _ => Task::none(),
             },
+            effect => chat::perform(effect, store, &self.services),
         }
     }
 
@@ -1293,14 +1315,27 @@ fn position_scale(window_scale: f32) -> Option<f32> {
     display::new_window_scale().map(|_| window_scale)
 }
 
-/// Window changes and shortcuts.
-fn on_event(event: iced::Event, status: iced::event::Status, id: window::Id) -> Option<Message> {
+/// Window changes, dragged files and shortcuts.
+pub(crate) fn on_event(
+    event: iced::Event,
+    status: iced::event::Status,
+    id: window::Id,
+) -> Option<Message> {
     use iced::{Event, event};
     match event {
         Event::Window(window::Event::Focused) => Some(Message::WindowFocused),
         Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(id, size)),
         Event::Window(window::Event::Rescaled(scale)) => Some(Message::WindowRescaled(id, scale)),
         Event::Window(window::Event::Moved(position)) => Some(Message::WindowMoved(id, position)),
+        Event::Window(window::Event::FileHovered(_)) => {
+            Some(Message::Drag(id, chat::Action::DragOver(true)))
+        }
+        Event::Window(window::Event::FilesHoveredLeft) => {
+            Some(Message::Drag(id, chat::Action::DragOver(false)))
+        }
+        Event::Window(window::Event::FileDropped(path)) => {
+            Some(Message::Drag(id, chat::Action::Drop(path)))
+        }
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             physical_key,

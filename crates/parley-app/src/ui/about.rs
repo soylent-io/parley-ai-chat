@@ -34,6 +34,9 @@ const THIRD_PARTY: &[&str] = &[
     "keyring — MIT OR Apache-2.0",
     "opener — MIT OR Apache-2.0",
     "jiff — Unlicense OR MIT",
+    "image — MIT OR Apache-2.0",
+    "arboard — MIT OR Apache-2.0",
+    "rfd — MIT",
 ];
 
 pub fn view<'a>() -> Element<'a, Message> {

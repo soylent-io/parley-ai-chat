@@ -1,14 +1,16 @@
 //! The chat pane: the open session's messages above the composer.
 
+mod attachments;
 mod composer;
 mod markdown;
 mod messages;
+mod thumbnail;
 
 use iced::widget::{button, center, column, container, scrollable, sensor, stack, text};
 use iced::{Element, Length, Theme};
 use parley_core::settings::Settings;
 
-use super::style::{STYLE, small};
+use super::style::{STYLE, muted, small};
 use crate::app::Message;
 use crate::chat::{Action, Chat, Event, MESSAGES_ID, OpenChat, Position};
 
@@ -22,16 +24,21 @@ pub fn view<'a>(chat: &'a Chat, settings: &'a Settings, theme: &Theme) -> Elemen
     };
     let error = open.error.as_ref();
     let error = error.map(|error| small(error).style(text::danger));
-    let bottom = column![error, composer::view(chat, open, settings)]
+    let notice = open.notice.as_ref();
+    let notice = notice.map(muted);
+    let bottom = column![notice, error, composer::view(chat, open, settings)]
         .spacing(STYLE.spacing)
         .max_width(MAX_WIDTH);
-    column![
+    let chat_view = column![
         message_list(chat, open, settings, theme),
         container(bottom)
             .center_x(Length::Fill)
             .padding(iced::Padding::new(STYLE.padding).top(STYLE.spacing)),
-    ]
-    .into()
+    ];
+    let preview = open.preview.as_ref().map(attachments::preview);
+    let drop_target = chat.is_drop_target.then(attachments::drop_target);
+    // Always a stack, so the widgets below keep their state.
+    stack![chat_view, preview, drop_target].into()
 }
 
 fn message_list<'a>(

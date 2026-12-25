@@ -15,6 +15,8 @@ use crate::shortcut::Shortcut;
 use crate::ui::map_events::without_shortcuts;
 use crate::ui::style::STYLE;
 
+use super::attachments;
+
 /// Longer texts scroll.
 const MAX_LINES: u8 = 8;
 const LINE_HEIGHT: f32 = 1.3;
@@ -33,7 +35,13 @@ pub fn view<'a>(chat: &Chat, open: &'a OpenChat, settings: &'a Settings) -> Elem
     };
     let enabled = problem.is_none();
     let escape = is_replying.then_some(Action::Stop);
-    let field = field(&open.composer, COMPOSER_ID, Action::Send, escape)
+    let keys = Keys {
+        enter: Action::Send,
+        escape,
+        // Also of files and images.
+        paste: Some(Action::Paste),
+    };
+    let field = field(&open.composer, COMPOSER_ID, keys)
         .placeholder("Write a message")
         .max_height(MAX_HEIGHT);
     let field = if enabled {
@@ -46,7 +54,7 @@ pub fn view<'a>(chat: &Chat, open: &'a OpenChat, settings: &'a Settings) -> Elem
         stop.style(button::secondary)
             .on_press(Message::Chat(Action::Stop))
     } else {
-        let can_send = open.has_text() && readiness == Readiness::Ready;
+        let can_send = open.is_complete() && readiness == Readiness::Ready;
         button(text("Send").size(STYLE.text_size))
             .on_press_maybe(can_send.then_some(Message::Chat(Action::Send)))
     };
@@ -59,9 +67,14 @@ pub fn view<'a>(chat: &Chat, open: &'a OpenChat, settings: &'a Settings) -> Elem
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)
     });
+    let attach = button(text("+").size(STYLE.text_size))
+        .style(button::secondary)
+        .padding([PADDING, 1.5 * PADDING])
+        .on_press_maybe(enabled.then_some(Message::Chat(Action::PickFiles)));
     column![
         prompt,
-        row![without_shortcuts(field), press]
+        attachments::chips(&open.chips),
+        row![attach, without_shortcuts(field), press]
             .spacing(STYLE.spacing)
             .align_y(Alignment::End),
     ]
@@ -69,19 +82,25 @@ pub fn view<'a>(chat: &Chat, open: &'a OpenChat, settings: &'a Settings) -> Elem
     .into()
 }
 
-/// A field for a message; `enter` and `escape` are what these keys do.
+/// What keys do in a field; the field itself handles the others.
+pub struct Keys {
+    pub enter: Action,
+    pub escape: Option<Action>,
+    pub paste: Option<Action>,
+}
+
+/// A field for a message.
 pub fn field<'a>(
     content: &'a Content,
     id: &'static str,
-    enter: Action,
-    escape: Option<Action>,
+    keys: Keys,
 ) -> TextEditor<'a, PlainText, Message> {
     iced::widget::text_editor(content)
         .id(id)
         .size(STYLE.text_size)
         .line_height(LINE_HEIGHT)
         .padding(PADDING)
-        .key_binding(move |press| binding(press, &enter, escape.as_ref()))
+        .key_binding(move |press| binding(press, &keys))
 }
 
 /// Roughly, whether the text needs more than [`MAX_HEIGHT`].
@@ -93,7 +112,7 @@ pub fn is_long(content: &Content) -> bool {
 }
 
 /// What a key does in the field.
-fn binding(press: KeyPress, enter: &Action, escape: Option<&Action>) -> Option<Binding<Message>> {
+fn binding(press: KeyPress, keys: &Keys) -> Option<Binding<Message>> {
     if !matches!(press.status, Status::Focused { .. }) {
         return None;
     }
@@ -107,14 +126,17 @@ fn binding(press: KeyPress, enter: &Action, escape: Option<&Action>) -> Option<B
         return Some(if modifiers.shift() {
             Binding::Enter
         } else {
-            Binding::Custom(Message::Chat(enter.clone()))
+            Binding::Custom(Message::Chat(keys.enter.clone()))
         });
     }
     match Shortcut::for_key(Os::current(), key, *physical_key, *modifiers) {
-        Some(Shortcut::Escape) if let Some(escape) = escape => {
+        Some(Shortcut::Escape) if let Some(escape) = &keys.escape => {
             Some(Binding::Custom(Message::Chat(escape.clone())))
         }
-        Some(Shortcut::Escape) | None => Binding::from_key_press(press),
+        Some(Shortcut::Escape) | None => match (Binding::from_key_press(press)?, &keys.paste) {
+            (Binding::Paste, Some(paste)) => Some(Binding::Custom(Message::Chat(paste.clone()))),
+            (binding, _) => Some(binding),
+        },
         // The app's, which gets only what the field leaves.
         Some(_) => None,
     }

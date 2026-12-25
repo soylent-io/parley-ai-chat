@@ -111,7 +111,7 @@ async fn long_chat() {
         Effect::Chat(chat::Effect::Load(load, _)) => Some(*load),
         _ => None,
     });
-    let loaded = chat::Event::Loaded(load.unwrap(), Ok((session, messages)));
+    let loaded = chat::Event::Loaded(load.unwrap(), Ok((session, messages, vec![])));
     println!("RSS before opening: {}", rss());
     let start = Instant::now();
     app.update(Message::ChatEvent(loaded));

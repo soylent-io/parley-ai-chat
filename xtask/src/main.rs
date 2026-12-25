@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
 use std::time::Duration;
 
-use futures::executor::block_on;
+use parley_core::attachment::AttachError;
 use parley_core::dirs::{APP_ID, AppDirs};
 use parley_core::launch::{BACKGROUND_ENV, PROFILE_DIR_ENV};
-use parley_core::samples::add_long_chat as add_long_chat_to;
+use parley_core::samples::{add_image_chat, add_long_chat};
 use parley_core::store::Store;
 use parley_platform::single_instance::{self, InstanceKey, Request};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
@@ -18,19 +18,25 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
 use targets::{Measurements, Targets, fmt_mb};
 
 const USAGE: &str =
-    "usage: cargo xtask footprint [--no-build] [--bin PATH] [--long-chat] [--settle-secs N] [--cpu-secs N]
+    "usage: cargo xtask footprint [--no-build] [--bin PATH] [--long-chat | --image-chat] [--settle-secs N] [--cpu-secs N]
 
 Builds the release binary, launches it in the background with a throwaway
-profile (with --long-chat, one with a long chat open), and reports against the targets in footprint-targets.md:
+profile (with --long-chat or --image-chat, one with a long chat or one with 10 images open), and reports against the targets in footprint-targets.md:
   RSS after the window has been open for --settle-secs (default 10); idle CPU
   over --cpu-secs (default 60) with the window open; RSS --settle-secs after the
   window was closed. Missed targets are warnings; exits 0 unless the measurement
   itself fails.";
 
+#[derive(Clone, Copy)]
+enum SampleChat {
+    Long,
+    Images,
+}
+
 struct Options {
     build: bool,
     bin: Option<PathBuf>,
-    long_chat: bool,
+    chat: Option<SampleChat>,
     settle: Duration,
     cpu: Duration,
 }
@@ -39,7 +45,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut opts = Options {
         build: true,
         bin: None,
-        long_chat: false,
+        chat: None,
         settle: Duration::from_secs(10),
         cpu: Duration::from_secs(60),
     };
@@ -49,7 +55,8 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         match arg.as_str() {
             "--no-build" => opts.build = false,
             "--bin" => opts.bin = Some(PathBuf::from(value()?)),
-            "--long-chat" => opts.long_chat = true,
+            "--long-chat" => opts.chat = Some(SampleChat::Long),
+            "--image-chat" => opts.chat = Some(SampleChat::Images),
             "--settle-secs" => opts.settle = secs(value()?)?,
             "--cpu-secs" => opts.cpu = secs(value()?)?,
             _ => return Err(format!("unknown argument {arg}")),
@@ -145,12 +152,13 @@ fn footprint(opts: &Options) -> Result<(), String> {
 }
 
 /// The app opens the latest chat.
-fn add_long_chat(profile: &Path) -> parley_core::store::Result<()> {
+async fn add_chat(chat: SampleChat, profile: &Path) -> Result<(), AttachError> {
     let store = Store::open(&AppDirs::in_profile(profile).data_dir)?;
-    block_on(async {
-        add_long_chat_to(&store).await?;
-        store.close().await
-    })
+    match chat {
+        SampleChat::Long => add_long_chat(&store).await?,
+        SampleChat::Images => add_image_chat(&store).await?,
+    };
+    Ok(store.close().await?)
 }
 
 struct Run {
@@ -164,8 +172,11 @@ struct Run {
 fn measure_process(bin: &Path, opts: &Options) -> Result<Run, String> {
     let profile = std::env::temp_dir().join(format!("parley-footprint-{}", std::process::id()));
     let _cleanup = RemoveOnDrop(profile.clone());
-    if opts.long_chat {
-        add_long_chat(&profile).map_err(|e| format!("adding the long chat: {e}"))?;
+    if let Some(chat) = opts.chat {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let runtime = runtime.map_err(|e| format!("tokio: {e}"))?;
+        let added = runtime.block_on(add_chat(chat, &profile));
+        added.map_err(|e| format!("adding the chat: {e}"))?;
     }
     let child = Command::new(bin)
         .env(PROFILE_DIR_ENV, &profile)

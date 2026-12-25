@@ -60,3 +60,7 @@ pub fn small<'a>(content: impl IntoFragment<'a>) -> Text<'a> {
         .size(STYLE.small_text_size)
         .wrapping(Wrapping::WordOrGlyph)
 }
+
+pub fn muted<'a>(content: impl IntoFragment<'a>) -> Text<'a> {
+    small(content).style(text::secondary)
+}

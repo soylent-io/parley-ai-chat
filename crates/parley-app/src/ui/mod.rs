@@ -6,6 +6,7 @@ pub mod chats_error;
 pub mod confirm;
 #[cfg(target_os = "macos")]
 pub mod fonts;
+pub mod format;
 mod map_events;
 pub mod settings;
 mod sidebar;

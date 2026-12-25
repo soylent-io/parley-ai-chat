@@ -1,11 +1,15 @@
-//! What the app needs from the outside world: keys, providers and links.
+//! What the app needs from the outside world: keys, providers, links, files and
+//! the clipboard.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use parley_core::endpoint::Endpoint;
+use parley_core::endpoint::{Endpoint, EndpointId};
 use parley_core::llm::{ApiKey, ChatProtocol};
+use parley_platform::clipboard::{Clip, Clipboard, SystemClipboard};
+use parley_platform::dialogs::{FileDialog, SystemFileDialog};
 use parley_platform::opener::{Opener, SystemOpener};
 use parley_platform::secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
 use parley_providers::openrouter_auth::SignIn;
@@ -18,8 +22,19 @@ pub struct Services {
     pub secrets: Arc<dyn SecretStore>,
     pub backend: Arc<dyn Backend>,
     pub opener: Arc<dyn Opener>,
+    pub dialogs: Arc<dyn FileDialog>,
+    pub clipboard: Arc<dyn Clipboard>,
+    protocols: Arc<Mutex<HashMap<EndpointId, Connected>>>,
     /// Read-locked by each running change of a key.
     changes: Arc<RwLock<()>>,
+}
+
+/// A protocol remembers what the models of its endpoint accept, so it is kept while
+/// endpoint and key stay the same.
+struct Connected {
+    endpoint: Endpoint,
+    key: Option<ApiKey>,
+    protocol: Arc<dyn ChatProtocol>,
 }
 
 /// Network access; faked in tests.
@@ -49,6 +64,9 @@ impl Services {
             secrets,
             backend,
             opener,
+            dialogs: Arc::new(SystemFileDialog),
+            clipboard: Arc::new(SystemClipboard),
+            protocols: Arc::default(),
             changes: Arc::default(),
         }
     }
@@ -83,7 +101,31 @@ impl Services {
         } else {
             None
         };
-        Ok(self.backend.protocol(endpoint, key))
+        let mut protocols = self
+            .protocols
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(connected) = protocols.get(&endpoint.id)
+            && connected.endpoint == *endpoint
+            && connected.key == key
+        {
+            return Ok(connected.protocol.clone());
+        }
+        let protocol = self.backend.protocol(endpoint, key.clone());
+        let connected = Connected {
+            endpoint: endpoint.clone(),
+            key,
+            protocol: protocol.clone(),
+        };
+        protocols.insert(endpoint.id.clone(), connected);
+        Ok(protocol)
+    }
+
+    /// The files or the image to paste, if there are any.
+    pub async fn read_clipboard(&self) -> Option<Clip> {
+        let clipboard = self.clipboard.clone();
+        let read = tokio::task::spawn_blocking(move || clipboard.read());
+        read.await.ok().flatten()
     }
 
     /// Opens a link in the default app. False if it reported an error.

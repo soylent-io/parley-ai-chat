@@ -257,9 +257,11 @@ async fn attachments_are_kept_unless_removed() {
     let [a, b]: [AttachmentId; 2] = attached(&f).try_into().unwrap();
     f.edit(0, "new");
     f.take_effects();
-    f.press_button("Attachment 1 ✕");
+    assert!(f.finds("a.txt") && f.finds("b.txt"));
+    // The first one's.
+    f.press_button("×");
     assert_eq!(f.take_effects(), [Effect::FocusEditor]);
-    assert!(!f.finds("Attachment 2 ✕"));
+    assert!(!f.finds("a.txt") && f.finds("b.txt"));
     assert_eq!(attached(&f), [a, b]);
     // An attachment is enough.
     f.act(Action::EditorInput(text_editor::Action::SelectAll));

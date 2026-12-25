@@ -1,5 +1,6 @@
 //! The chat in the app, with a real store and a fake provider.
 
+mod attachments;
 mod editing;
 mod pane;
 
@@ -8,7 +9,10 @@ use std::sync::Mutex;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::stream::SelectAll;
 use iced::window;
-use iced_test::runtime::{Action as RuntimeAction, task::into_stream};
+use iced_test::runtime::{
+    Action as RuntimeAction, clipboard as runtime_clipboard, task::into_stream,
+    window as runtime_window,
+};
 use parley_core::dirs::AppDirs;
 use parley_core::domain::{MessagePart, Usage};
 use parley_core::endpoint::{EndpointId, PresetId, Protocol};
@@ -16,8 +20,13 @@ use parley_core::llm::{
     ApiKey, Capabilities, ChatMessage as RequestMessage, ChatProtocol, ChatRequest, ErrorKind,
     ModelInfo, ProviderError, StopReason,
 };
+use parley_platform::clipboard::FakeClipboard;
+use parley_platform::dialogs::FakeFileDialog;
 use parley_platform::opener::RecordingOpener;
 use parley_platform::secrets::{MemorySecretStore, SecretError, SecretStore};
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+};
 
 use super::*;
 use crate::app::{self, App, Deps, WindowKind};
@@ -29,7 +38,7 @@ type Answer = Result<ChatEvent, ProviderError>;
 
 /// Records the requests; the test sends the answers.
 #[derive(Clone, Default)]
-struct FakeProvider(Arc<Mutex<Vec<Sent>>>);
+struct FakeProvider(Arc<Mutex<Vec<Sent>>>, Arc<Mutex<Capabilities>>);
 
 struct Sent {
     endpoint: EndpointId,
@@ -52,7 +61,7 @@ impl Backend for FakeProvider {
 #[async_trait::async_trait]
 impl ChatProtocol for FakeProtocol {
     fn capabilities(&self, _model: &str) -> Capabilities {
-        Capabilities::default()
+        self.1.1.lock().unwrap().clone()
     }
 
     async fn verify(&self) -> Result<(), ProviderError> {
@@ -93,16 +102,34 @@ fn with_endpoints(ids: &[&str]) -> Settings {
     }
 }
 
+/// Without a window system.
+struct NoWindow;
+
+impl HasWindowHandle for NoWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
+
+impl HasDisplayHandle for NoWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
+
 struct Fixture {
     app: App,
     window: window::Id,
     store: Store,
     provider: FakeProvider,
     opener: Arc<RecordingOpener>,
+    dialogs: Arc<FakeFileDialog>,
+    clipboard: Arc<FakeClipboard>,
+    copied_text: Option<String>,
     running: SelectAll<BoxStream<'static, RuntimeAction<Message>>>,
     /// Since the last [`Self::take_effects`].
     effects: Vec<Effect>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -121,7 +148,11 @@ impl Fixture {
         prepare(&store).await;
         let provider = FakeProvider::default();
         let opener = Arc::new(RecordingOpener::default());
-        let services = Services::new(secrets, Arc::new(provider.clone()), opener.clone());
+        let mut services = Services::new(secrets, Arc::new(provider.clone()), opener.clone());
+        let dialogs = Arc::new(FakeFileDialog::default());
+        services.dialogs = dialogs.clone();
+        let clipboard = Arc::new(FakeClipboard::default());
+        services.clipboard = clipboard.clone();
         let mut fixture = Self {
             app: App::new(Deps {
                 settings,
@@ -132,9 +163,12 @@ impl Fixture {
             store: store.clone(),
             provider,
             opener,
+            dialogs,
+            clipboard,
+            copied_text: None,
             running: SelectAll::new(),
             effects: vec![],
-            _dir: dir,
+            dir,
         };
         fixture.send(Message::WindowOpened(WindowKind::Main, fixture.window));
         fixture.send(Message::ChatsOpened(Ok(store)));
@@ -195,15 +229,37 @@ impl Fixture {
 
     /// Handles the results of the running effects until the condition holds.
     async fn until(&mut self, condition: impl Fn(&Self) -> bool) {
+        let start = std::time::Instant::now();
         while !condition(self) {
-            let action = tokio::time::timeout(Duration::from_secs(10), self.running.next());
-            match action.await.expect("the condition never holds") {
+            let waited = start.elapsed();
+            assert!(waited.as_secs() < 10, "the condition never holds");
+            // An effect may do its work without a message.
+            let action = tokio::time::timeout(Duration::from_millis(20), self.running.next());
+            let Ok(action) = action.await else {
+                continue;
+            };
+            match action {
                 Some(RuntimeAction::Output(message)) => self.send(message),
+                Some(RuntimeAction::Window(runtime_window::Action::Run(_, run))) => run(&NoWindow),
+                Some(RuntimeAction::Clipboard(runtime_clipboard::Action::Read {
+                    channel, ..
+                })) => channel.send(self.copied_text.clone()).unwrap(),
                 Some(_) => {}
                 // The last effect may have ended without a message.
                 None => assert!(condition(self), "nothing is running"),
             }
         }
+    }
+
+    /// Opens the session below in the sidebar.
+    async fn next_session(&mut self) {
+        let before = self.open().id;
+        self.send(Message::Sidebar(sidebar::Action::Step(
+            sidebar::Direction::Next,
+        )));
+        self.until(|f| f.app.chat().open_chat().is_some_and(|o| o.id != before))
+            .await;
+        self.loaded().await;
     }
 
     /// Opens a session and waits until it is loaded.
@@ -734,12 +790,7 @@ async fn each_session_keeps_its_draft() {
     .await;
     let latest = f.open().id;
     f.type_text("draft");
-    f.send(Message::Sidebar(sidebar::Action::Step(
-        sidebar::Direction::Next,
-    )));
-    f.until(|f| f.app.chat().open_chat().is_some_and(|o| o.id != latest))
-        .await;
-    f.loaded().await;
+    f.next_session().await;
     assert_eq!(f.texts(), ["one"]);
     assert_eq!(f.open().composer.text(), "");
     f.select(latest);

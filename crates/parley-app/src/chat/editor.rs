@@ -6,7 +6,7 @@ use parley_core::domain::{AttachmentId, MessageId, Role};
 use parley_core::settings::Settings;
 use parley_core::store::MessageEdit;
 
-use super::{Chat, Effect, OpenChat, Turn, has_text, typed};
+use super::{Chat, Effect, OpenChat, Sent, Turn, has_text, typed};
 
 /// The message being edited. The stored one stays as it is until it is sent.
 pub struct Editor {
@@ -95,7 +95,7 @@ impl Chat {
         self.editors.remove(&id);
         let turn = Turn {
             delete_from: plan.delete_from,
-            edit: Some(edit),
+            sent: Some(Sent::Edit(edit)),
             ..Turn::default()
         };
         self.start_turn(settings, turn)

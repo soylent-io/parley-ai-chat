@@ -8,12 +8,14 @@ use parley_core::chat::split_error;
 use parley_core::domain::{MessageId, MessageStatus, Role, Usage};
 use parley_core::settings::Settings;
 
-use super::composer;
+use super::attachments;
+use super::composer::{self, Keys};
 use super::markdown::{self, ReplyStyle};
 use crate::app::Message;
 use crate::chat::{Action, Chat, EDITOR_ID, Editor, MessageView, OpenChat};
+use crate::ui::format;
 use crate::ui::map_events::without_shortcuts;
-use crate::ui::style::{STYLE, body, small};
+use crate::ui::style::{STYLE, body, muted};
 
 /// Leaves room beside the user's messages, so the sides differ.
 const USER_INDENT: f32 = 60.0;
@@ -35,10 +37,10 @@ pub fn view<'a>(
         let element = match view.message.role {
             Role::Assistant => reply(view, can_retry && index == last, &style),
             Role::User => match editor.filter(|editor| editor.message == view.message.id) {
-                Some(editor) => edited(editor, chat.can_save(open, editor, settings)),
-                None => user(view, can_edit),
+                Some(editor) => edited(open, editor, chat.can_save(open, editor, settings)),
+                None => user(open, view, can_edit),
             },
-            Role::Tool => user(view, false),
+            Role::Tool => user(open, view, false),
         };
         (view.message.id, element)
     }))
@@ -46,24 +48,34 @@ pub fn view<'a>(
     .width(Length::Fill)
 }
 
-fn user(view: &MessageView, can_edit: bool) -> Element<'_, Message> {
-    let bubble = container(body(view.message.text()))
-        .padding([8.0, 12.0])
-        .style(|theme: &Theme| {
-            let weak = theme.extended_palette().background.weak;
-            container::background(weak.color)
-                .color(weak.text)
-                .border(border::rounded(10))
-        });
+fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Element<'a, Message> {
+    let text = view.message.text();
+    // There may be only attachments.
+    let has_text = !text.trim().is_empty();
+    let bubble = has_text.then(|| {
+        container(body(text))
+            .padding([8.0, 12.0])
+            .style(|theme: &Theme| {
+                let weak = theme.extended_palette().background.weak;
+                container::background(weak.color)
+                    .color(weak.text)
+                    .border(border::rounded(10))
+            })
+    });
+    let files = attachments::sent(open, &view.message.attachments);
     let edit = can_edit.then(|| {
         small_button("Edit")
             .style(button::text)
             .on_press(Message::Chat(Action::EditMessage(view.message.id)))
     });
     container(
-        column![bubble, row![edit, copy_button(view)]]
-            .align_x(Alignment::End)
-            .spacing(2.0),
+        column![
+            files,
+            bubble,
+            row![edit, has_text.then(|| copy_button(view))]
+        ]
+        .align_x(Alignment::End)
+        .spacing(2.0),
     )
     .align_right(Length::Fill)
     .padding(iced::Padding::ZERO.left(USER_INDENT))
@@ -71,28 +83,22 @@ fn user(view: &MessageView, can_edit: bool) -> Element<'_, Message> {
 }
 
 /// The user's message while it is edited.
-fn edited(editor: &Editor, can_save: bool) -> Element<'_, Message> {
-    let field = composer::field(
-        &editor.text,
-        EDITOR_ID,
-        Action::SaveEdit,
-        Some(Action::CancelEdit),
-    )
-    .on_action(|action| Message::Chat(Action::EditorInput(action)));
+fn edited<'a>(open: &'a OpenChat, editor: &'a Editor, can_save: bool) -> Element<'a, Message> {
+    let keys = Keys {
+        enter: Action::SaveEdit,
+        escape: Some(Action::CancelEdit),
+        // Only text: attachments cannot be added.
+        paste: None,
+    };
+    let field = composer::field(&editor.text, EDITOR_ID, keys)
+        .on_action(|action| Message::Chat(Action::EditorInput(action)));
     // A field with a limit keeps the wheel from scrolling the chat.
     let field = if composer::is_long(&editor.text) {
         field.max_height(composer::MAX_HEIGHT)
     } else {
         field
     };
-    let attachments = editor.attachments.iter().enumerate().map(|(index, &id)| {
-        small_button(format!("Attachment {} ✕", index + 1))
-            .style(button::secondary)
-            .on_press(Message::Chat(Action::RemoveAttachment(id)))
-            .into()
-    });
-    let attachments =
-        (!editor.attachments.is_empty()).then(|| row(attachments).spacing(STYLE.spacing).wrap());
+    let attachments = attachments::edited(open, &editor.attachments);
     let buttons = row![
         small_button("Cancel")
             .style(button::secondary)
@@ -196,17 +202,13 @@ fn copy_button(view: &MessageView) -> Element<'_, Message> {
         .into()
 }
 
-fn small_button<'a>(label: impl text::IntoFragment<'a>) -> button::Button<'a, Message> {
+pub(super) fn small_button<'a>(label: impl text::IntoFragment<'a>) -> button::Button<'a, Message> {
     button(text(label).size(STYLE.small_text_size)).padding([2.0, 6.0])
-}
-
-fn muted<'a>(line: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    small(line).style(text::secondary)
 }
 
 /// "model · 1.2k in · 340 out"; `None` if the provider reported nothing.
 fn usage_line(model: Option<&str>, usage: Usage) -> Option<String> {
-    let tokens = |count: Option<u64>, what| Some(format!("{} {what}", short_count(count?)));
+    let tokens = |count: Option<u64>, what| Some(format!("{} {what}", format::count(count?)));
     let counts = [
         tokens(usage.input_tokens, "in"),
         tokens(usage.output_tokens, "out"),
@@ -219,41 +221,9 @@ fn usage_line(model: Option<&str>, usage: Usage) -> Option<String> {
     Some(line.join(" · "))
 }
 
-fn short_count(count: u64) -> String {
-    let (unit, name) = match count {
-        // From here on it would be rounded to 1000k.
-        999_950.. => (1_000_000, "M"),
-        1000.. => (1000, "k"),
-        _ => return count.to_string(),
-    };
-    let tenths = (count * 10 + unit / 2) / unit;
-    match tenths % 10 {
-        0 => format!("{}{name}", tenths / 10),
-        tenth => format!("{}.{tenth}{name}", tenths / 10),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn counts_are_short() {
-        for (count, expected) in [
-            (0, "0"),
-            (340, "340"),
-            (999, "999"),
-            (1000, "1k"),
-            (1234, "1.2k"),
-            (1250, "1.3k"),
-            (128_000, "128k"),
-            (999_949, "999.9k"),
-            (999_950, "1M"),
-            (2_340_000, "2.3M"),
-        ] {
-            assert_eq!(short_count(count), expected);
-        }
-    }
 
     #[test]
     fn usage_shows_what_is_known() {

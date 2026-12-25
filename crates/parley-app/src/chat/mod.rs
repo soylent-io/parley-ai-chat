@@ -4,6 +4,7 @@
 //! performs them ([`perform`], [`stream_reply`]). Replies are independent of the
 //! open session: they continue while another one or none is shown.
 
+mod attachments;
 mod editor;
 mod highlight;
 mod message_view;
@@ -11,18 +12,22 @@ mod scroll;
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
-use iced::Task;
+use iced::widget::image::Handle;
 use iced::widget::{operation, text_editor};
+use iced::{Task, window};
+use jiff::ZonedDateTime;
+use parley_core::attachment::{self, PendingAttachment};
 use parley_core::chat::{self, Batch};
 use parley_core::clock::{Clock, UnixMillis};
 use parley_core::domain::{
-    AttachmentId, Message as ChatMessage, MessageId, MessageStatus, Role, Session, SessionId,
-    SessionSettings,
+    Attachment, AttachmentId, Message as ChatMessage, MessageId, MessageStatus, Role, Session,
+    SessionId, SessionSettings,
 };
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::{ChatEvent, EndpointContext};
@@ -31,12 +36,13 @@ use parley_core::store::{
     BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
 };
 use parley_platform::opener;
-use parley_platform::secrets::SecretError;
 
 use crate::app::Message;
 use crate::background::WorkId;
 use crate::services::Services;
 
+pub use attachments::{Check, Chip, ImageSize, Pasted, Preview, SentFile, Source, Thumbnail};
+use attachments::{Composing, Unsent, all_stored, discard, discard_unused, load_image, stored};
 pub use editor::Editor;
 pub use highlight::HighlightCache;
 pub use message_view::MessageView;
@@ -70,13 +76,27 @@ pub enum Action {
     Copy(String),
     OpenLink(String),
     JumpToLatest,
+    /// Choose files to attach.
+    PickFiles,
+    /// Insert what was copied: files, an image or text.
+    Paste,
+    RemoveChip(u64),
+    /// Files are dragged over the window, or no longer.
+    DragOver(bool),
+    Drop(PathBuf),
+    /// Show the image larger.
+    OpenPreview(AttachmentId),
+    ClosePreview,
 }
+
+/// What is stored of a session.
+pub type Contents = (Session, Vec<ChatMessage>, Vec<Attachment>);
 
 /// Answers to effects, and changes of the message list's viewport.
 #[derive(Debug, Clone)]
 pub enum Event {
     /// For the opening with this number.
-    Loaded(u64, Result<(Session, Vec<ChatMessage>), String>),
+    Loaded(u64, Result<Contents, String>),
     /// The messages of a turn are stored: the user's, unless it is a retry, and
     /// the empty reply.
     Started(SessionId, Box<BegunTurn>),
@@ -86,6 +106,15 @@ pub enum Event {
     ReplyFailed(SessionId, MessageId, String),
     /// [`SAVE_INTERVAL`] is over.
     SaveDue(SessionId, MessageId),
+    /// The user chose these files.
+    Picked(SessionId, Vec<PathBuf>),
+    Pasted(SessionId, Pasted),
+    /// For the chip with this number; the error is for the user.
+    Attached(SessionId, u64, Result<PendingAttachment, String>),
+    /// `None` if it cannot be read.
+    ImageLoaded(SessionId, AttachmentId, ImageSize, Option<Handle>),
+    /// The model does not get everything; the text is for the user.
+    LeftOut(SessionId, String),
     /// Something about this session failed; the text is for the user.
     Failed(SessionId, String),
     Scrolled(Position),
@@ -98,7 +127,8 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Load(u64, SessionId),
-    Start(SessionId, Box<NewTurn>),
+    /// The check comes first.
+    Start(SessionId, Box<NewTurn>, Option<Box<Check>>),
     /// Runs until it is aborted or its last batch ([`stream_reply`]).
     Stream(Box<Step>),
     /// Forget the stream; closes the connection if it is still open.
@@ -109,6 +139,13 @@ pub enum Effect {
     Changed(SessionId),
     Copy(String),
     OpenLink(SessionId, String),
+    PickFiles(SessionId),
+    Paste(SessionId),
+    /// For the chip with this number.
+    Attach(SessionId, u64, Source),
+    /// Delete attachments that will not be sent.
+    Discard(Vec<AttachmentId>),
+    LoadImage(SessionId, Attachment, ImageSize),
     ScrollToEnd,
     ScrollTo(f32),
     FocusComposer,
@@ -120,6 +157,12 @@ pub enum Effect {
     },
 }
 
+/// What the user sent.
+enum Sent {
+    New(Unsent),
+    Edit(MessageEdit),
+}
+
 /// What a new turn begins with.
 #[derive(Default)]
 struct Turn {
@@ -127,9 +170,7 @@ struct Turn {
     title: Option<String>,
     /// Removes this message and those after it.
     delete_from: Option<MessageId>,
-    edit: Option<MessageEdit>,
-    /// The user's.
-    text: Option<String>,
+    sent: Option<Sent>,
 }
 
 /// One request to the provider.
@@ -172,10 +213,8 @@ enum State {
     /// The messages are being stored.
     Starting {
         history: Vec<ChatMessage>,
-        /// Goes back to the composer if that fails.
-        text: Option<String>,
-        /// Goes back to the editor.
-        edit: Option<MessageEdit>,
+        /// Goes back to where it was written if that fails.
+        sent: Option<Sent>,
         /// Stop was pressed.
         stopped: bool,
     },
@@ -222,6 +261,16 @@ pub struct OpenChat {
     settings: Option<SessionSettings>,
     pub messages: Vec<MessageView>,
     pub composer: text_editor::Content,
+    pub chips: Vec<Chip>,
+    /// Pastes on their way.
+    pastes: u32,
+    /// Enter was pressed meanwhile.
+    send_pasted: bool,
+    /// The attachments of the messages.
+    pub files: HashMap<AttachmentId, SentFile>,
+    pub preview: Option<Preview>,
+    /// What the model did not get with the last request.
+    pub notice: Option<String>,
     pub error: Option<String>,
     pub scroll: Scroll,
 }
@@ -250,9 +299,81 @@ impl OpenChat {
         }
     }
 
-    /// There is something to send.
-    pub fn has_text(&self) -> bool {
-        has_text(&self.composer)
+    /// To load it again; what is being written stays.
+    fn unloaded(self) -> Self {
+        Self {
+            settings: None,
+            messages: Vec::new(),
+            preview: None,
+            error: None,
+            scroll: self.scroll.reset(),
+            ..self
+        }
+    }
+
+    /// There is something to send, and all of it is there.
+    pub fn is_complete(&self) -> bool {
+        (has_text(&self.composer) || !self.chips.is_empty()) && all_stored(&self.chips)
+    }
+
+    /// Empties the composer.
+    fn take_unsent(&mut self) -> Unsent {
+        Unsent {
+            text: std::mem::take(&mut self.composer).text(),
+            chips: std::mem::take(&mut self.chips),
+        }
+    }
+
+    /// Adds attachments of messages; returns the effects that load the images.
+    fn add_files(&mut self, attachments: impl IntoIterator<Item = Attachment>) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for attachment in attachments {
+            if let Entry::Vacant(entry) = self.files.entry(attachment.id) {
+                let (file, load) = SentFile::new(self.id, attachment);
+                entry.insert(file);
+                effects.extend(load);
+            }
+        }
+        effects
+    }
+
+    /// Those of these that are known.
+    pub fn attachments(&self, ids: &[AttachmentId]) -> impl Iterator<Item = &Attachment> {
+        let files = ids.iter().filter_map(|id| self.files.get(id));
+        files.map(|file| &file.attachment)
+    }
+
+    fn image_loaded(&mut self, id: AttachmentId, size: ImageSize, image: Option<Handle>) {
+        match (size, image) {
+            (ImageSize::Thumbnail, image) => {
+                if let Some(file) = self.files.get_mut(&id) {
+                    file.thumbnail = image.map_or(Thumbnail::None, Thumbnail::Ready);
+                }
+            }
+            (ImageSize::Preview, Some(image)) => {
+                if let Some(preview) = self.preview.as_mut().filter(|p| p.id == id) {
+                    preview.image = image;
+                }
+            }
+            (ImageSize::Preview, None) => {}
+        }
+    }
+
+    fn open_preview(&mut self, id: AttachmentId) -> Option<Effect> {
+        let SentFile {
+            attachment,
+            thumbnail: Thumbnail::Ready(image),
+        } = self.files.get(&id)?
+        else {
+            return None;
+        };
+        self.preview = Some(Preview {
+            id,
+            name: attachment.file_name.clone(),
+            image: image.clone(),
+        });
+        let attachment = attachment.clone();
+        Some(Effect::LoadImage(self.id, attachment, ImageSize::Preview))
     }
 
     /// Adds the message unless it was loaded with the others.
@@ -287,16 +408,27 @@ impl OpenChat {
     }
 }
 
+/// What was written in a session that is not open.
+#[derive(Default)]
+struct Draft {
+    unsent: Unsent,
+    error: Option<String>,
+}
+
 pub struct Chat {
     clock: Arc<dyn Clock>,
     open: Option<OpenChat>,
     /// At most one per session.
     replies: HashMap<SessionId, ActiveReply>,
-    /// Unsent texts of the other sessions.
-    drafts: HashMap<SessionId, String>,
+    /// Of the other sessions.
+    drafts: HashMap<SessionId, Draft>,
     /// Messages being edited, at most one per session.
     editors: HashMap<SessionId, Editor>,
+    /// Files are dragged over the window.
+    pub is_drop_target: bool,
     loads: u64,
+    /// The latest one's number.
+    last_chip: u64,
 }
 
 impl Chat {
@@ -307,7 +439,9 @@ impl Chat {
             replies: HashMap::new(),
             drafts: HashMap::new(),
             editors: HashMap::new(),
+            is_drop_target: false,
             loads: 0,
+            last_chip: 0,
         }
     }
 
@@ -338,31 +472,34 @@ impl Chat {
 
     /// Shows this session; also called when the open one changed in the store.
     pub fn open(&mut self, session: Option<SessionId>) -> Vec<Effect> {
-        let previous = self.open.take();
-        let mut composer = None;
-        let mut scroll = Scroll::default();
-        if let Some(previous) = previous {
-            scroll = previous.scroll.reset();
-            if session == Some(previous.id) {
-                composer = Some(previous.composer);
-            } else {
-                self.keep_draft(previous.id, previous.composer.text());
+        if let Some(open) = self.open.take_if(|open| Some(open.id) == session) {
+            self.open = Some(open.unloaded());
+        } else {
+            let mut scroll = Scroll::default();
+            if let Some(mut previous) = self.open.take() {
+                scroll = std::mem::take(&mut previous.scroll).reset();
+                self.keep_draft(previous);
             }
+            let Some(id) = session else {
+                return vec![];
+            };
+            let Draft { unsent, error } = self.drafts.remove(&id).unwrap_or_default();
+            self.open = Some(OpenChat {
+                id,
+                load: 0,
+                settings: None,
+                messages: Vec::new(),
+                composer: typed(&unsent.text),
+                chips: unsent.chips,
+                pastes: 0,
+                send_pasted: false,
+                files: HashMap::new(),
+                preview: None,
+                notice: None,
+                error,
+                scroll,
+            });
         }
-        let Some(id) = session else {
-            return vec![];
-        };
-        let composer =
-            composer.unwrap_or_else(|| typed(&self.drafts.remove(&id).unwrap_or_default()));
-        self.open = Some(OpenChat {
-            id,
-            load: 0,
-            settings: None,
-            messages: Vec::new(),
-            composer,
-            error: None,
-            scroll,
-        });
         let mut effects = self.load();
         // An editor is drawn only once the messages are loaded, perhaps out of
         // view.
@@ -370,9 +507,11 @@ impl Chat {
         effects
     }
 
-    fn keep_draft(&mut self, session: SessionId, text: String) {
-        if !text.trim().is_empty() {
-            self.drafts.insert(session, text);
+    fn keep_draft(&mut self, mut open: OpenChat) {
+        let unsent = open.take_unsent();
+        if !unsent.is_empty() {
+            let error = open.error;
+            self.drafts.insert(open.id, Draft { unsent, error });
         }
     }
 
@@ -388,6 +527,7 @@ impl Chat {
 
     /// The pane is visible again: its widgets are new.
     pub fn shown(&mut self) -> Vec<Effect> {
+        self.is_drop_target = false;
         let Some(open) = &mut self.open else {
             return vec![];
         };
@@ -395,26 +535,50 @@ impl Chat {
             Some(offset) => Effect::ScrollTo(offset),
             None => Effect::ScrollToEnd,
         };
-        let focus = if self.editors.contains_key(&open.id) {
-            Effect::FocusEditor
-        } else {
-            Effect::FocusComposer
-        };
-        vec![scroll, focus]
+        vec![scroll, self.focus()]
+    }
+
+    /// Back to where the user writes.
+    fn focus(&self) -> Effect {
+        match &self.open {
+            Some(open) if self.editors.contains_key(&open.id) => Effect::FocusEditor,
+            _ => Effect::FocusComposer,
+        }
+    }
+
+    /// Closes what covers the messages, if anything does.
+    pub fn dismiss(&mut self) -> Option<Vec<Effect>> {
+        let preview = &mut self.open.as_mut()?.preview;
+        preview.take()?;
+        Some(vec![self.focus()])
+    }
+
+    /// Something covers the messages and the composer.
+    pub fn is_covered(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.preview.is_some())
     }
 
     /// The session was deleted.
     pub fn forget(&mut self, session: SessionId) -> Vec<Effect> {
-        self.drafts.remove(&session);
+        let draft = self.drafts.remove(&session).map(|draft| draft.unsent.chips);
         self.editors.remove(&session);
-        self.open.take_if(|open| open.id == session);
-        match self.replies.remove(&session) {
-            Some(ActiveReply {
-                state: State::Streaming(streaming),
+        let open = self.open.take_if(|open| open.id == session);
+        let chips = draft.or(open.map(|open| open.chips)).unwrap_or_default();
+        let mut effects = Vec::from_iter(discard(&chips));
+        match self.replies.remove(&session).map(|reply| reply.state) {
+            Some(State::Streaming(streaming)) => {
+                effects.extend(streaming.work.map(Effect::EndStream));
+            }
+            // Perhaps not stored yet.
+            Some(State::Starting {
+                sent: Some(Sent::New(unsent)),
                 ..
-            }) => streaming.work.map(Effect::EndStream).into_iter().collect(),
-            _ => vec![],
+            }) => effects.extend(discard(&unsent.chips)),
+            _ => {}
         }
+        effects
     }
 
     /// Quit aborts the streams: save what they sent. Replies not stored yet are
@@ -488,18 +652,97 @@ impl Chat {
             Action::OpenLink(url) if opener::is_allowed(&url) => vec![Effect::OpenLink(id, url)],
             Action::OpenLink(_) => vec![],
             Action::JumpToLatest => open.follow(),
+            Action::PickFiles => vec![Effect::PickFiles(id)],
+            Action::Paste => {
+                open.pastes += 1;
+                vec![Effect::Paste(id)]
+            }
+            Action::RemoveChip(chip) => {
+                let removed = self.composing(id).and_then(|mut c| c.remove(chip));
+                // The button took the focus.
+                removed.into_iter().chain([Effect::FocusComposer]).collect()
+            }
+            Action::DragOver(is_over) => {
+                self.is_drop_target = is_over;
+                vec![]
+            }
+            Action::Drop(path) => {
+                self.is_drop_target = false;
+                self.attach(id, vec![Source::File(path)])
+            }
+            Action::OpenPreview(image) => open.open_preview(image).into_iter().collect(),
+            Action::ClosePreview => self.dismiss().unwrap_or_default(),
+        }
+    }
+
+    /// The message being written in this session. If it is not open, only if there
+    /// is a draft.
+    fn composing(&mut self, session: SessionId) -> Option<Composing<'_>> {
+        let (chips, error) = match &mut self.open {
+            Some(open) if open.id == session => (&mut open.chips, &mut open.error),
+            _ => {
+                let draft = self.drafts.get_mut(&session)?;
+                (&mut draft.unsent.chips, &mut draft.error)
+            }
+        };
+        Some(Composing {
+            session,
+            chips,
+            error,
+            last_chip: &mut self.last_chip,
+        })
+    }
+
+    fn attach(&mut self, session: SessionId, sources: Vec<Source>) -> Vec<Effect> {
+        let composing = self.composing(session);
+        composing.map_or_else(Vec::new, |mut composing| composing.attach(sources))
+    }
+
+    fn pasted(&mut self, session: SessionId, pasted: Pasted, settings: &Settings) -> Vec<Effect> {
+        let Some(open) = self.open_as(session) else {
+            return vec![];
+        };
+        open.pastes = open.pastes.saturating_sub(1);
+        let send = open.pastes == 0 && std::mem::take(&mut open.send_pasted);
+        match pasted {
+            Pasted::Text(text) => {
+                // An empty one would delete what is selected.
+                if !text.is_empty() {
+                    let paste = text_editor::Edit::Paste(Arc::new(text));
+                    open.composer.perform(text_editor::Action::Edit(paste));
+                }
+                if send { self.send(settings) } else { vec![] }
+            }
+            // Enter pressed meanwhile is ignored: the files have to be read first.
+            Pasted::Attachments(sources) => self.attach(session, sources),
         }
     }
 
     fn send(&mut self, settings: &Settings) -> Vec<Effect> {
-        let Some(open) = self.open.as_ref().filter(|open| open.has_text()) else {
+        let Some(open) = &mut self.open else {
             return vec![];
         };
-        let text = open.composer.text();
+        if open.pastes > 0 {
+            open.send_pasted = true;
+            return vec![];
+        }
+        if !open.is_complete() {
+            return vec![];
+        }
+        if open.readiness(settings) != Readiness::Ready || self.replies.contains_key(&open.id) {
+            return vec![];
+        }
+        let user = open.take_unsent();
         let is_first = open.messages.iter().all(|m| m.message.role != Role::User);
+        let title = if is_first {
+            let file = stored(&user.chips).next().map(|file| &file.file_name);
+            chat::derive_title(&user.text).or_else(|| file.cloned())
+        } else {
+            None
+        };
         let turn = Turn {
-            title: is_first.then(|| chat::derive_title(&text)).flatten(),
-            text: Some(text),
+            title,
+            sent: Some(Sent::New(user)),
             ..Turn::default()
         };
         self.start_turn(settings, turn)
@@ -517,7 +760,7 @@ impl Chat {
         self.start_turn(settings, turn)
     }
 
-    /// Begins a turn in the open session. Does nothing if it cannot be sent now.
+    /// Begins a turn in the open session, which has to be ready.
     fn start_turn(&mut self, settings: &Settings, turn: Turn) -> Vec<Effect> {
         let Some(open) = &mut self.open else {
             return vec![];
@@ -539,38 +782,46 @@ impl Chat {
         if let Some(first) = open.messages.iter().position(deleted) {
             open.messages.truncate(first);
         }
-        if let Some(edit) = &turn.edit
-            && let Some(view) = open.view_mut(edit.id)
-        {
-            view.message.parts = edit.parts();
-            view.message.attachments.clone_from(&edit.attachments);
-        }
-        if turn.text.is_some() {
-            open.composer = text_editor::Content::new();
-        }
-        let user = turn.text.as_deref();
+        let mut sent_files = Vec::new();
+        let (user, edit) = match &turn.sent {
+            Some(Sent::New(user)) => {
+                sent_files.extend(stored(&user.chips).cloned());
+                let ids = sent_files.iter().map(|file| file.id).collect();
+                (Some(NewMessage::from_user(&user.text, ids)), None)
+            }
+            Some(Sent::Edit(edit)) => {
+                sent_files.extend(open.attachments(&edit.attachments).cloned());
+                if let Some(view) = open.view_mut(edit.id) {
+                    view.message.parts = edit.parts();
+                    view.message.attachments.clone_from(&edit.attachments);
+                }
+                (None, Some(edit.clone()))
+            }
+            None => (None, None),
+        };
         let new = NewTurn {
             settings: (resolved != session).then(|| resolved.clone()),
             title: turn.title,
             delete_from: turn.delete_from,
-            edit: turn.edit.clone(),
-            user: user.map(|text| NewMessage::text(Role::User, text)),
+            edit,
+            user,
             model: model.clone(),
         };
+        let check = Check::new(target.endpoint, &model, sent_files).map(Box::new);
         reply.insert(ActiveReply {
             endpoint: target.endpoint.clone(),
             model,
             settings: resolved.clone(),
             state: State::Starting {
                 history: open.stored().cloned().collect(),
-                text: turn.text,
-                edit: turn.edit,
+                sent: turn.sent,
                 stopped: false,
             },
         });
         open.settings = Some(resolved);
         open.error = None;
-        let mut effects = vec![Effect::Start(open.id, Box::new(new))];
+        open.notice = None;
+        let mut effects = vec![Effect::Start(open.id, Box::new(new), check)];
         effects.extend(open.follow());
         effects.push(Effect::FocusComposer);
         effects
@@ -589,7 +840,7 @@ impl Chat {
         self.finish(session, MessageStatus::Stopped)
     }
 
-    pub fn on_event(&mut self, event: Event) -> Vec<Effect> {
+    pub fn on_event(&mut self, event: Event, settings: &Settings) -> Vec<Effect> {
         match event {
             Event::Loaded(load, result) => self.loaded(load, result),
             Event::Started(session, begun) => self.started(session, *begun),
@@ -609,6 +860,32 @@ impl Chat {
                 }
                 None => vec![],
             },
+            Event::Picked(session, paths) => {
+                let sources = paths.into_iter().map(Source::File).collect();
+                let mut effects = self.attach(session, sources);
+                effects.push(Effect::FocusComposer);
+                effects
+            }
+            Event::Pasted(session, pasted) => self.pasted(session, pasted, settings),
+            Event::Attached(session, chip, result) => {
+                let unused = match self.composing(session) {
+                    Some(mut composing) => composing.attached(chip, result),
+                    None => result.ok().as_ref().map(discard_unused),
+                };
+                unused.into_iter().collect()
+            }
+            Event::ImageLoaded(session, id, size, image) => {
+                if let Some(open) = self.open_as(session) {
+                    open.image_loaded(id, size, image);
+                }
+                vec![]
+            }
+            Event::LeftOut(session, notice) => {
+                if let Some(open) = self.open_as(session) {
+                    open.notice = Some(notice);
+                }
+                vec![]
+            }
             Event::Failed(session, error) => {
                 if let Some(open) = self.open_as(session) {
                     open.error = Some(error);
@@ -652,15 +929,11 @@ impl Chat {
         self.open.as_mut().filter(|open| open.id == session)
     }
 
-    fn loaded(
-        &mut self,
-        load: u64,
-        result: Result<(Session, Vec<ChatMessage>), String>,
-    ) -> Vec<Effect> {
+    fn loaded(&mut self, load: u64, result: Result<Contents, String>) -> Vec<Effect> {
         let Some(open) = self.open.as_mut().filter(|open| open.load == load) else {
             return vec![];
         };
-        let (session, mut messages) = match result {
+        let (session, mut messages, attachments) = match result {
             Ok(loaded) => loaded,
             Err(error) => {
                 open.error = Some(format!("Could not load the chat: {error}"));
@@ -668,6 +941,14 @@ impl Chat {
             }
         };
         let active = self.replies.get(&open.id);
+        if let Some(ActiveReply {
+            state: State::Starting { history, .. },
+            ..
+        }) = active
+        {
+            // The store may not have the turn yet; `started` adds its messages.
+            messages.clone_from(history);
+        }
         for message in &mut messages {
             if active.is_none() && message.status == MessageStatus::Streaming {
                 // Its end could not be saved.
@@ -684,7 +965,9 @@ impl Chat {
             open.show(&streaming.message, streaming.thinking);
         }
         open.settings = Some(session.settings);
-        open.follow()
+        let mut effects = open.add_files(attachments);
+        effects.extend(open.follow());
+        effects
     }
 
     fn started(&mut self, session: SessionId, begun: BegunTurn) -> Vec<Effect> {
@@ -692,12 +975,18 @@ impl Chat {
             return vec![];
         };
         let State::Starting {
-            history, stopped, ..
+            history,
+            sent,
+            stopped,
         } = &mut active.state
         else {
             return vec![];
         };
         let stopped = *stopped;
+        let sent = match sent.take() {
+            Some(Sent::New(sent)) => sent,
+            Some(Sent::Edit(_)) | None => Unsent::default(),
+        };
         let mut history = std::mem::take(history);
         history.extend(begun.user.clone());
         active.state = State::Streaming(Streaming {
@@ -707,13 +996,17 @@ impl Chat {
             work: None,
         });
         let mut effects = Vec::new();
-        if let Some(open) = self.open_as(session)
-            && open.settings.is_some()
-        {
-            for message in begun.user.into_iter().chain([begun.reply]) {
-                open.add(message);
+        if let Some(open) = self.open_as(session) {
+            if open.settings.is_none() {
+                // What is being loaded may be behind.
+                effects.extend(self.load());
+            } else {
+                for message in begun.user.into_iter().chain([begun.reply]) {
+                    open.add(message);
+                }
+                effects.extend(open.add_files(stored(&sent.chips).cloned()));
+                effects.extend(open.grown());
             }
-            effects.extend(open.grown());
         }
         if stopped {
             effects.extend(self.finish(session, MessageStatus::Stopped));
@@ -742,26 +1035,32 @@ impl Chat {
 
     fn not_started(&mut self, session: SessionId, error: String) -> Vec<Effect> {
         let Some(ActiveReply {
-            state: State::Starting { text, edit, .. },
+            state: State::Starting { sent, .. },
             ..
         }) = self.replies.remove(&session)
         else {
             // Deleted.
             return vec![];
         };
-        if let Some(edit) = edit {
-            self.editors.insert(session, Editor::new(edit));
-        }
-        let Some(open) = self.open_as(session) else {
-            if let Some(text) = text {
-                let draft = self.drafts.remove(&session).unwrap_or_default();
-                self.drafts.insert(session, before(text, &draft));
+        let unsent = match sent {
+            Some(Sent::New(unsent)) => unsent,
+            Some(Sent::Edit(edit)) => {
+                self.editors.insert(session, Editor::new(edit));
+                Unsent::default()
             }
+            None => Unsent::default(),
+        };
+        let Some(open) = self.open_as(session) else {
+            let draft = self.drafts.entry(session).or_default();
+            draft.unsent = unsent.followed_by(std::mem::take(&mut draft.unsent));
+            draft.error = Some(error);
             return vec![];
         };
         open.error = Some(error);
-        if let Some(text) = text {
-            open.composer = typed(&before(text, &open.composer.text()));
+        if !unsent.is_empty() {
+            let unsent = unsent.followed_by(open.take_unsent());
+            open.composer = typed(&unsent.text);
+            open.chips = unsent.chips;
         }
         // Shows a reply again that should have been replaced.
         self.load()
@@ -856,36 +1155,32 @@ fn typed(text: &str) -> text_editor::Content {
     content
 }
 
-/// The text of a message that was not sent, and what was typed since.
-fn before(unsent: String, newer: &str) -> String {
-    if newer.trim().is_empty() {
-        unsent
-    } else {
-        unsent + "\n\n" + newer
-    }
-}
-
 /// Turns an effect into a task. Store calls are made here, in order. Streams are
 /// for [`stream_reply`].
 pub fn perform(effect: Effect, store: &Store, services: &Services) -> Task<Message> {
     match effect {
         Effect::Load(load, id) => {
             let (session, messages) = (store.session(id), store.list_messages(id));
-            let loaded = async move { Ok((session.await?, messages.await?)) };
+            let attachments = store.list_attachments(id);
+            let loaded = async move { Ok((session.await?, messages.await?, attachments.await?)) };
             Task::perform(loaded, move |result: Result<_, StoreError>| {
                 Message::ChatEvent(Event::Loaded(load, result.map_err(|e| e.to_string())))
             })
         }
-        Effect::Start(session, turn) => {
+        Effect::Start(session, turn, None) => {
             Task::perform(store.begin_turn(session, *turn), move |result| {
-                Message::ChatEvent(match result {
-                    Ok(begun) => Event::Started(session, Box::new(begun)),
-                    Err(error) => {
-                        let error = format!("Could not store the message: {error}");
-                        Event::NotStarted(session, error)
-                    }
-                })
+                Message::ChatEvent(begun(session, result))
             })
+        }
+        Effect::Start(session, turn, Some(check)) => {
+            let (store, services) = (store.clone(), services.clone());
+            let start = async move {
+                match check.refusal(&services).await {
+                    Some(refusal) => Event::NotStarted(session, refusal),
+                    None => begun(session, store.begin_turn(session, *turn).await),
+                }
+            };
+            Task::perform(start, Message::ChatEvent)
         }
         Effect::SaveLater(session, reply) => {
             Task::perform(tokio::time::sleep(SAVE_INTERVAL), move |()| {
@@ -906,14 +1201,64 @@ pub fn perform(effect: Effect, store: &Store, services: &Services) -> Task<Messa
                 Task::done(Message::ChatEvent(Event::Failed(session, error)))
             })
         }
+        Effect::Paste(session) => {
+            let services = services.clone();
+            Task::future(async move { services.read_clipboard().await })
+                .then(|clip| match clip {
+                    Some(clip) => Task::done(Pasted::from_clip(clip, &ZonedDateTime::now())),
+                    None => {
+                        iced::clipboard::read().map(|text| Pasted::Text(text.unwrap_or_default()))
+                    }
+                })
+                .map(move |pasted| Message::ChatEvent(Event::Pasted(session, pasted)))
+        }
+        Effect::Attach(session, chip, source) => {
+            Task::perform(source.store(store.clone()), move |result| {
+                Message::ChatEvent(Event::Attached(session, chip, result))
+            })
+        }
+        Effect::Discard(ids) => Task::future(store.discard_attachments(ids)).then(|result| {
+            if let Err(error) = result {
+                // They are removed at a later start.
+                tracing::warn!(%error, "could not remove attachments");
+            }
+            Task::none()
+        }),
+        Effect::LoadImage(session, attachment, size) => {
+            let id = attachment.id;
+            let image = load_image(store.attachment_path(&attachment), size);
+            Task::perform(image, move |image| {
+                Message::ChatEvent(Event::ImageLoaded(session, id, size, image))
+            })
+        }
         Effect::ScrollToEnd => operation::snap_to_end(MESSAGES_ID),
         Effect::ScrollTo(y) => {
             operation::scroll_to(MESSAGES_ID, operation::AbsoluteOffset { x: 0.0, y })
         }
         Effect::FocusComposer => operation::focus(COMPOSER_ID),
         Effect::FocusEditor => operation::focus(EDITOR_ID),
-        // Handled by the app, which owns the running tasks and the dialog.
-        Effect::Stream(_) | Effect::EndStream(_) | Effect::AskResend { .. } => Task::none(),
+        // Handled by the app, which owns the running tasks, the dialog and the window.
+        Effect::Stream(_)
+        | Effect::EndStream(_)
+        | Effect::AskResend { .. }
+        | Effect::PickFiles(_) => Task::none(),
+    }
+}
+
+/// Lets the user choose files to attach.
+pub fn pick_files(session: SessionId, window: window::Id, services: &Services) -> Task<Message> {
+    let dialogs = services.dialogs.clone();
+    window::run(window, move |window| {
+        dialogs.pick_files("Attach files", &window)
+    })
+    .then(Task::future)
+    .map(move |paths| Message::ChatEvent(Event::Picked(session, paths)))
+}
+
+fn begun(session: SessionId, result: Result<BegunTurn, StoreError>) -> Event {
+    match result {
+        Ok(begun) => Event::Started(session, Box::new(begun)),
+        Err(error) => Event::NotStarted(session, format!("Could not store the message: {error}")),
     }
 }
 
@@ -940,7 +1285,7 @@ fn save(message: ChatMessage, store: &Store) -> Task<Message> {
 
 /// Sends the request and reports the reply. Dropping the stream cancels the
 /// request.
-pub fn stream_reply(step: Step, services: Services) -> BoxStream<'static, Message> {
+pub fn stream_reply(step: Step, services: Services, store: Store) -> BoxStream<'static, Message> {
     let Step {
         session,
         reply,
@@ -950,17 +1295,25 @@ pub fn stream_reply(step: Step, services: Services) -> BoxStream<'static, Messag
         history,
     } = step;
     let events = async move {
-        let protocol = services.protocol(&endpoint).await?;
-        let request = chat::build_request(&model, &settings, &history);
-        Ok(protocol.stream(request))
+        let protocol = services.protocol(&endpoint).await;
+        let protocol = protocol.map_err(|error| error.to_string())?;
+        let loaded = attachment::load(&store, &*protocol, &model, &history).await;
+        let loaded = loaded.map_err(|error| format!("Could not load the attachments: {error}"))?;
+        let request = chat::build_request(&model, &settings, &history, &loaded.parts);
+        // The files are large, and the request has what it needs.
+        drop(loaded.parts);
+        Ok((loaded.notice, protocol.stream(request)))
     };
     stream::once(events)
-        .flat_map(move |events: Result<_, SecretError>| match events {
-            Ok(events) => chat::coalesce(events)
-                .map(move |batch| Event::Reply(session, reply, batch))
-                .boxed(),
+        .flat_map(move |events: Result<_, String>| match events {
+            Ok((notice, events)) => {
+                let notice = notice.map(|notice| Event::LeftOut(session, notice));
+                let batches =
+                    chat::coalesce(events).map(move |batch| Event::Reply(session, reply, batch));
+                stream::iter(notice).chain(batches).boxed()
+            }
             Err(error) => {
-                let failed = Event::ReplyFailed(session, reply, error.to_string());
+                let failed = Event::ReplyFailed(session, reply, error);
                 stream::once(std::future::ready(failed)).boxed()
             }
         })

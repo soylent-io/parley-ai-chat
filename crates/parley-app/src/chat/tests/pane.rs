@@ -37,7 +37,11 @@ impl Fixture {
         }
     }
 
-    fn press(&self, key: Named, modifiers: Modifiers) -> (Vec<Message>, bool) {
+    pub fn press(
+        &self,
+        key: impl Into<keyboard::Key>,
+        modifiers: Modifiers,
+    ) -> (Vec<Message>, bool) {
         self.press_in(COMPOSER_ID, key, modifiers)
     }
 
@@ -45,7 +49,7 @@ impl Fixture {
     pub fn press_in(
         &self,
         field: &'static str,
-        key: Named,
+        key: impl Into<keyboard::Key>,
         modifiers: Modifiers,
     ) -> (Vec<Message>, bool) {
         let mut ui = self.ui();
