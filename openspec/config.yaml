@@ -2,7 +2,7 @@ schema: spec-driven
 
 context: |
   Greenfield desktop AI chat client named "Parley - AI Chat" (short name `parley`, binary `parley`, app id `io.soylent.parley`), MIT licensed. Native Rust app, no Electron and no webview.
-  UI: iced 0.14 (`iced::daemon`, markdown + highlighter features). macOS is the primary platform; Windows 10/11 x64 and Linux x86_64 (X11 and Wayland) are supported.
+  UI: iced 0.14 (`iced::daemon`, markdown feature, code colours with iced_highlighter). macOS is the primary platform; Windows 10/11 x64 and Linux x86_64 (X11 and Wayland) are supported.
   Providers are reached through genai adapters (Gemini, OpenRouter, Groq, Ollama native, OpenAI-compatible, Anthropic). The first release ships free-tier presets only: Gemini (AI Studio key), OpenRouter (free models, key or sign-in), Groq, Ollama (local), custom OpenAI-compatible endpoint. Anthropic, OpenAI, DeepSeek and Qwen follow after the first release.
   Provider-specific behavior stays behind the protocol trait; UI and core never build HTTP requests.
   Secrets (API keys) live only in the OS keychain, never in config files, the database or logs.
