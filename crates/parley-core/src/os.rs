@@ -8,6 +8,8 @@ pub enum Os {
 }
 
 impl Os {
+    pub const ALL: [Self; 3] = [Self::MacOs, Self::Windows, Self::Linux];
+
     /// The OS this binary was built for.
     pub const fn current() -> Self {
         if cfg!(target_os = "macos") {

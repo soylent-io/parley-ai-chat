@@ -11,6 +11,8 @@ pub enum Shortcut {
     Quit,
     /// Cmd-, (macOS) or Ctrl-,.
     Settings,
+    /// Cmd-W. Not bound elsewhere: closing the main window quits there.
+    CloseWindow,
     Escape,
 }
 
@@ -34,6 +36,7 @@ impl Shortcut {
         let character = key.to_latin(physical).or(is_comma_key.then_some(','))?;
         match character.to_ascii_lowercase() {
             'q' if os != Os::MacOs => Some(Self::Quit),
+            'w' if os == Os::MacOs => Some(Self::CloseWindow),
             ',' => Some(Self::Settings),
             _ => None,
         }
@@ -45,8 +48,6 @@ mod tests {
     use iced::keyboard::key::NativeCode;
 
     use super::*;
-
-    const ALL: [Os; 3] = [Os::MacOs, Os::Windows, Os::Linux];
 
     fn press(os: Os, key: &str, modifiers: Modifiers) -> Option<Shortcut> {
         let unknown = Physical::Unidentified(NativeCode::Unidentified);
@@ -67,8 +68,28 @@ mod tests {
     }
 
     #[test]
+    fn close_window_is_cmd_w_only_on_macos() {
+        assert_eq!(
+            press(Os::MacOs, "w", Modifiers::LOGO),
+            Some(Shortcut::CloseWindow)
+        );
+        for modifiers in [
+            Modifiers::empty(),
+            Modifiers::CTRL,
+            Modifiers::LOGO | Modifiers::SHIFT,
+        ] {
+            assert_eq!(press(Os::MacOs, "w", modifiers), None);
+        }
+        for os in [Os::Windows, Os::Linux] {
+            for modifiers in [Modifiers::CTRL, Modifiers::LOGO] {
+                assert_eq!(press(os, "w", modifiers), None, "{os:?}");
+            }
+        }
+    }
+
+    #[test]
     fn settings_is_cmd_or_ctrl_comma() {
-        for os in ALL {
+        for os in Os::ALL {
             let (command, other) = match os {
                 Os::MacOs => (Modifiers::LOGO, Modifiers::CTRL),
                 Os::Windows | Os::Linux => (Modifiers::CTRL, Modifiers::LOGO),
@@ -82,7 +103,7 @@ mod tests {
     #[test]
     fn escape_has_no_modifiers() {
         let unknown = Physical::Unidentified(NativeCode::Unidentified);
-        for os in ALL {
+        for os in Os::ALL {
             let key = Key::Named(Named::Escape);
             assert_eq!(
                 Shortcut::for_key(os, &key, unknown, Modifiers::empty()),

@@ -33,6 +33,7 @@ pub enum Message {
     /// macOS: Quit from the app menu, Dock or logout; needs a terminate reply.
     TerminateRequested,
     WindowOpened(WindowKind, window::Id),
+    /// The window's close button; may quit ([`on_close_requested`]).
     CloseRequested(window::Id),
     /// Close this kind of window if it is open, never quitting (About's
     /// Close button, single-instance `close-window` request).
@@ -48,6 +49,7 @@ pub enum Message {
     GeometrySettled,
     OsThemeDetected(Theme),
     ThemeChanged(ThemePreference),
+    KeepInDockChanged(bool),
     Quit,
     QuitTimedOut,
     /// Open or focus a window (About button, tests).
@@ -177,8 +179,24 @@ enum Lifecycle {
     Done,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseAction {
+    CloseWindow,
+    Quit,
+}
+
+/// What closing the main window does.
+fn on_close_requested(os: Os, keep_in_dock: bool) -> CloseAction {
+    match os {
+        Os::MacOs if keep_in_dock => CloseAction::CloseWindow,
+        Os::MacOs | Os::Windows | Os::Linux => CloseAction::Quit,
+    }
+}
+
 /// Everything [`App::new`] needs from the outside world.
 pub struct Deps {
+    /// The current one, except in tests.
+    pub os: Os,
     pub store: SettingsStore,
     pub settings: Settings,
     /// Shown in the Settings view.
@@ -193,6 +211,7 @@ impl Deps {
     /// Default settings, normal launch.
     pub fn new(dirs: &AppDirs) -> Self {
         Self {
+            os: Os::current(),
             store: SettingsStore::new(dirs.settings_file()),
             settings: Settings::default(),
             log_dir: dirs.log_dir(),
@@ -205,6 +224,7 @@ impl Deps {
 // Independent facts, not states of one machine.
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
+    os: Os,
     windows: Windows,
     lifecycle: Lifecycle,
     /// macOS asked to terminate and waits for our reply.
@@ -236,6 +256,7 @@ pub struct App {
 impl App {
     pub fn new(deps: Deps) -> Self {
         Self {
+            os: deps.os,
             windows: Windows::default(),
             lifecycle: Lifecycle::Running,
             terminate_pending: false,
@@ -322,7 +343,9 @@ impl App {
                 });
                 effects
             }
-            Message::CloseRequested(id) => self.close_window(id),
+            Message::CloseRequested(id) | Message::Shortcut(id, Shortcut::CloseWindow) => {
+                self.close_requested(id)
+            }
             Message::CloseWindow(kind) => match self.windows.get(kind) {
                 WindowState::Open(id) => self.close_window(id),
                 _ => vec![],
@@ -358,6 +381,11 @@ impl App {
                 self.settings.theme = preference;
                 self.save(SaveScope::Settings);
                 self.detect_theme()
+            }
+            Message::KeepInDockChanged(keep) => {
+                self.settings.keep_in_dock = keep;
+                self.save(SaveScope::Settings);
+                vec![]
             }
             Message::Quit | Message::Shortcut(_, Shortcut::Quit) => self.quit(),
             Message::QuitTimedOut => {
@@ -524,6 +552,19 @@ impl App {
             // A background (dev/test) instance never takes focus.
             WindowState::Open(_) if self.background => vec![],
             WindowState::Open(id) => vec![Effect::FocusWindow(id)],
+        }
+    }
+
+    /// Only the main window can quit the app.
+    fn close_requested(&mut self, id: window::Id) -> Vec<Effect> {
+        let kind = self.windows.kind_of(id);
+        // An unknown window is the main one if its `WindowOpened` is on the way.
+        let is_main = kind == Some(WindowKind::Main)
+            || (kind.is_none() && self.window(WindowKind::Main) == WindowState::Opening);
+        if is_main && on_close_requested(self.os, self.settings.keep_in_dock) == CloseAction::Quit {
+            self.quit()
+        } else {
+            self.close_window(id)
         }
     }
 
@@ -720,6 +761,7 @@ impl App {
 
     fn main_view(&self) -> Element<'_, Message> {
         ui::main_window(&ui::MainView {
+            os: self.os,
             settings_open: self.settings_open,
             settings: &self.settings,
             log_dir: &self.log_dir,
@@ -780,8 +822,12 @@ mod tests {
     }
 
     fn app() -> (App, tempfile::TempDir) {
+        app_on(Os::current())
+    }
+
+    fn app_on(os: Os) -> (App, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        (App::new(deps(&dir)), dir)
+        (App::new(Deps { os, ..deps(&dir) }), dir)
     }
 
     /// Opens the main window and returns its id.
@@ -874,8 +920,63 @@ mod tests {
     }
 
     #[test]
-    fn close_request_closes_window_and_keeps_running() {
-        let (mut app, _dir) = app();
+    fn close_quits_except_in_dock_mode() {
+        for (os, keep_in_dock, expected) in [
+            (Os::MacOs, true, CloseAction::CloseWindow),
+            (Os::MacOs, false, CloseAction::Quit),
+            (Os::Windows, true, CloseAction::Quit),
+            (Os::Windows, false, CloseAction::Quit),
+            (Os::Linux, true, CloseAction::Quit),
+            (Os::Linux, false, CloseAction::Quit),
+        ] {
+            let case = format!("{os:?} {keep_in_dock}");
+            assert_eq!(on_close_requested(os, keep_in_dock), expected, "{case}");
+            for close in [Message::CloseRequested as fn(window::Id) -> Message, |id| {
+                Message::Shortcut(id, Shortcut::CloseWindow)
+            }] {
+                let (mut app, _dir) = app_on(os);
+                app.update(Message::KeepInDockChanged(keep_in_dock));
+                let about = open_about(&mut app);
+                let id = open(&mut app);
+                assert_eq!(app.update(close(about)), [Effect::CloseWindow(about)]);
+                assert_eq!(app.lifecycle, Lifecycle::Running, "{case}: About");
+                let mut effects = vec![Effect::CloseWindow(id)];
+                if expected == CloseAction::Quit {
+                    effects.push(Effect::StartQuitTimer);
+                }
+                assert_eq!(app.update(close(id)), effects, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn closing_a_window_not_yet_known_quits() {
+        let (mut app, _dir) = app_on(Os::Linux);
+        app.update(Message::Activate);
+        assert_eq!(
+            app.update(Message::CloseRequested(window::Id::unique())),
+            [Effect::StartQuitTimer]
+        );
+    }
+
+    /// `cargo xtask footprint` measures the app without a window this way.
+    #[test]
+    fn close_window_message_never_quits() {
+        for os in Os::ALL {
+            let (mut app, _dir) = app_on(os);
+            app.update(Message::KeepInDockChanged(false));
+            let id = open(&mut app);
+            assert_eq!(
+                app.update(Message::CloseWindow(WindowKind::Main)),
+                [Effect::CloseWindow(id)]
+            );
+            assert_eq!(app.lifecycle, Lifecycle::Running, "{os:?}");
+        }
+    }
+
+    #[test]
+    fn close_request_in_dock_mode_keeps_running() {
+        let (mut app, _dir) = app_on(Os::MacOs);
         let id = open(&mut app);
         assert_eq!(
             app.update(Message::CloseRequested(id)),
@@ -1090,7 +1191,7 @@ mod tests {
 
     #[test]
     fn burst_of_moves_and_resizes_is_saved_once() {
-        let (mut app, _dir) = app();
+        let (mut app, _dir) = app_on(Os::MacOs);
         let mut rx = with_core(&mut app);
         let id = open(&mut app);
         place(&mut app, id, geometry::DEFAULT_SIZE, Some(Point::ORIGIN));
@@ -1260,7 +1361,7 @@ mod tests {
 
     #[test]
     fn untouched_and_other_windows_save_nothing() {
-        let (mut app, _dir) = app();
+        let (mut app, _dir) = app_on(Os::MacOs);
         let mut rx = with_core(&mut app);
         let main = open(&mut app);
         place(&mut app, main, geometry::DEFAULT_SIZE, Some(MOVED));
@@ -1309,7 +1410,7 @@ mod tests {
 
     #[test]
     fn settings_view_survives_reopening_the_window() {
-        let (mut app, _dir) = app();
+        let (mut app, _dir) = app_on(Os::MacOs);
         let id = open(&mut app);
         app.update(Message::OpenSettings);
         app.update(Message::CloseRequested(id));
@@ -1472,6 +1573,35 @@ mod tests {
             rx.try_recv(),
             Ok(Command::SaveSettings(settings)) if settings.theme == ThemePreference::Dark
         ));
+    }
+
+    #[test]
+    fn dock_setting_is_shown_only_on_macos() {
+        let label = ui::settings::KEEP_IN_DOCK_LABEL;
+        for os in Os::ALL {
+            let (mut app, _dir) = app_on(os);
+            let id = open(&mut app);
+            app.update(Message::OpenSettings);
+            assert_eq!(finds(&app, id, label), os == Os::MacOs, "{os:?}");
+        }
+    }
+
+    #[test]
+    fn dock_setting_toggles_and_saves() {
+        let (mut app, _dir) = app_on(Os::MacOs);
+        let mut rx = with_core(&mut app);
+        let id = open(&mut app);
+        app.update(Message::OpenSettings);
+        for expected in [false, true] {
+            for message in click(&app, id, ui::settings::KEEP_IN_DOCK_LABEL) {
+                app.update(message);
+            }
+            assert_eq!(app.settings().keep_in_dock, expected);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Command::SaveSettings(settings)) if settings.keep_in_dock == expected
+            ));
+        }
     }
 
     #[test]

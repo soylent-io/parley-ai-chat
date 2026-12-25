@@ -10,14 +10,27 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 /// Non-secret user settings. Missing keys take their default; unknown keys are ignored.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub theme: ThemePreference,
+    /// macOS: closing the main window keeps the app running in the Dock.
+    #[serde(deserialize_with = "lenient_on")]
+    pub keep_in_dock: bool,
     /// Main window size and position; `None` until the user changes them.
     #[serde(deserialize_with = "lenient")]
     pub window: Option<WindowGeometry>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::default(),
+            keep_in_dock: true,
+            window: None,
+        }
+    }
 }
 
 /// Main window geometry in logical pixels.
@@ -55,6 +68,11 @@ where
     T: serde::de::DeserializeOwned + Default,
 {
     Ok(toml::Value::deserialize(d)?.try_into().unwrap_or_default())
+}
+
+/// [`lenient`] for a switch that is on by default.
+fn lenient_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(lenient::<_, Option<bool>>(d)?.unwrap_or(true))
 }
 
 impl std::fmt::Display for ThemePreference {
@@ -333,6 +351,7 @@ mod tests {
         let (_dir, store) = store();
         let settings = Settings {
             theme: ThemePreference::Dark,
+            keep_in_dock: false,
             window: Some(GEOMETRY),
         };
         store.save(&settings).unwrap();
@@ -436,7 +455,7 @@ mod tests {
         let dir = store.path().parent().unwrap();
         assert_eq!(files(dir), ["settings.toml"]);
         let text = std::fs::read_to_string(store.path()).unwrap();
-        assert_eq!(text, "theme = \"dark\"\n");
+        assert_eq!(text, "theme = \"dark\"\nkeep_in_dock = true\n");
     }
 
     #[test]
@@ -494,7 +513,7 @@ mod tests {
             write_raw(&store, &format!("theme = \"dark\"\n{window}\n"));
             let expected = Settings {
                 theme: ThemePreference::Dark,
-                window: None,
+                ..Settings::default()
             };
             assert_eq!(store.load(), expected, "{window}");
         }
@@ -503,6 +522,21 @@ mod tests {
     #[test]
     fn theme_defaults_to_system() {
         assert_eq!(Settings::default().theme, ThemePreference::System);
+    }
+
+    #[test]
+    fn keep_in_dock_is_on_unless_turned_off() {
+        let (_dir, store) = store();
+        assert!(Settings::default().keep_in_dock);
+        for (raw, expected) in [
+            ("", true),
+            ("keep_in_dock = true", true),
+            ("keep_in_dock = false", false),
+            ("keep_in_dock = \"no\"", true),
+        ] {
+            write_raw(&store, raw);
+            assert_eq!(store.load().keep_in_dock, expected, "{raw}");
+        }
     }
 
     #[test]

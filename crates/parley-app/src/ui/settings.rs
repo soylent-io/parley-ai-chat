@@ -2,13 +2,16 @@
 
 use std::path::Path;
 
-use iced::widget::{Column, button, column, pick_list, row, scrollable, space, text};
+use iced::widget::{Column, button, checkbox, column, pick_list, row, scrollable, space, text};
 use iced::{Alignment, Element, Length};
+use parley_core::os::Os;
 use parley_core::settings::ThemePreference;
 
 use super::style::STYLE;
 use super::{MainView, about};
 use crate::app::{Message, WindowKind};
+
+pub const KEEP_IN_DOCK_LABEL: &str = "Keep running in the Dock when the window is closed";
 
 pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let header = row![
@@ -26,6 +29,7 @@ pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
             header,
             save_error,
             appearance(view.settings.theme),
+            (view.os == Os::MacOs).then(|| window(view.settings.keep_in_dock)),
             diagnostics(view.log_dir),
             about_section(),
         ]
@@ -50,6 +54,16 @@ fn appearance<'a>(theme: ThemePreference) -> Column<'a, Message> {
         ]
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center),
+    )
+}
+
+/// Only macOS keeps an app running without a window.
+fn window<'a>(keep_in_dock: bool) -> Column<'a, Message> {
+    section("Window").push(
+        checkbox(keep_in_dock)
+            .label(KEEP_IN_DOCK_LABEL)
+            .text_size(STYLE.text_size)
+            .on_toggle(Message::KeepInDockChanged),
     )
 }
 

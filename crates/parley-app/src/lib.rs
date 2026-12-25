@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use iced::Task;
 use parley_core::dirs::{APP_ID, AppDirs};
 use parley_core::launch::LaunchOptions;
+use parley_core::os::Os;
 use parley_core::settings::SettingsStore;
 use parley_platform::single_instance::{self, Instance, InstanceKey, Request};
 
@@ -86,6 +87,7 @@ pub fn run() -> ExitCode {
                 log_dir: dirs.log_dir(),
                 background: launch.background,
                 instance: instance.clone(),
+                os: Os::current(),
             });
             let events = os_events.lock().ok().and_then(|mut rx| rx.take());
             let task = Task::batch(

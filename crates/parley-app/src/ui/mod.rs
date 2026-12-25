@@ -1,7 +1,7 @@
 //! Views.
 
 pub mod about;
-mod settings;
+pub mod settings;
 mod sidebar;
 pub mod style;
 
@@ -9,6 +9,7 @@ use std::path::Path;
 
 use iced::widget::{center, row, rule, text};
 use iced::{Element, Length};
+use parley_core::os::Os;
 use parley_core::settings::Settings;
 
 use crate::app::Message;
@@ -21,6 +22,7 @@ pub const SHORT_NAME: &str = "parley";
 
 /// What the main window shows.
 pub struct MainView<'a> {
+    pub os: Os,
     pub settings_open: bool,
     pub settings: &'a Settings,
     pub log_dir: &'a Path,
