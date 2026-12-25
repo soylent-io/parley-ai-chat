@@ -9,7 +9,7 @@ The foundation (workspace, app lifecycle, settings, logging, single instance, fo
 | Concern | Choice | Why |
 |---|---|---|
 | Language | Rust stable (pinned in `rust-toolchain.toml`) | Small native binary, no runtime |
-| UI | iced 0.14 (`iced::daemon`; features `advanced`, `tokio`, `tiny-skia`, `crisp`, `x11`, `wayland`; `markdown`, `highlighter`, `image`, `svg` added by the changes that need them), `tiny-skia` software renderer only (`wgpu` behind a dev feature for measurements) | MIT, Elm architecture (testable `update`), redraws only on change, app keeps running with zero windows (Dock mode); built-in markdown widget with code highlighting |
+| UI | iced 0.14 (`iced::daemon`; features `advanced`, `tokio`, `tiny-skia`, `crisp`, `x11`, `wayland`; `markdown`, `highlighter`, `image`, `svg` added by the changes that need them), `tiny-skia` software renderer only (`wgpu` behind a dev feature for measurements) | MIT, Elm architecture (testable `update`), redraws only on change, app keeps running with zero windows; built-in markdown widget with code highlighting |
 | Async / HTTP | `tokio` via iced's executor + `reqwest` 0.13 (`rustls`), one shared client injected into genai (`ClientBuilder::with_reqwest`) and rmcp | One runtime; no OpenSSL; one major version in the tree |
 | LLM clients | `genai` `=0.7.6` (exact pin; patch releases add enum variants) behind our `ChatProtocol` trait: its Gemini, OpenRouter, Groq and Ollama adapters for those presets; its OpenAI adapter with per-endpoint base URL for Custom (and, after the first release, OpenAI, DeepSeek, Qwen); its Anthropic adapter for Anthropic (after the first release) | Native protocol per provider without hand-written HTTP/SSE clients; streaming, images/PDF, reasoning, signed thinking and tool calls already covered. Our trait keeps genai types out of core and UI, so it can be replaced or bypassed per provider |
 | Local storage | SQLite via `rusqlite` (`bundled`), FTS5 available | Sessions, messages, attachment metadata; single file |
@@ -20,6 +20,7 @@ The foundation (workspace, app lifecycle, settings, logging, single instance, fo
 | Theme | iced `Light`/`Dark`; OS mode via `dark-light`, re-read when a window opens or gains focus | No polling while no window is open |
 | Single instance | `interprocess` local socket (Unix socket / named pipe) | Forwards `activate` to the running instance |
 | File dialogs | `rfd` (async; `xdg-portal` backend on Linux) | Native open/save panels on all three platforms |
+| Tray icon | `tray-icon` (macOS, Windows), `ksni` (Linux, D-Bus) behind the `Tray` trait | Native icon and menu on each platform without GTK; no timers |
 | macOS integration | `objc2` + `objc2-app-kit` (versions shared with winit) | Dock reopen and `applicationShouldTerminate:` added to winit's app delegate at runtime; focus hand-back for background launches |
 | Clipboard | iced clipboard for text; `arboard` for pasted images and files | iced's clipboard is text-only |
 | MCP | `rmcp` 3.x (official Rust MCP SDK; `default-features = false`): `client`, `transport-child-process` (stdio), `transport-streamable-http-client-reqwest` + `reqwest` (HTTP), `auth` (OAuth) | Planned after the first release (M4): tools from local and remote MCP servers usable with every provider |
@@ -39,10 +40,10 @@ parley/
 │   ├── parley-mcp/              # MCP client: server config, lifecycle, tools, resources, prompts, OAuth (rmcp)
 │   ├── parley-typst/            # Typst shared by PDF export and on-screen math: World, fonts, mitex conversion and checks, formula SVG
 │   ├── parley-pdf/              # PDF export: bundled template, compile to PDF via parley-typst
-│   ├── parley-platform/         # single instance (per-user pipe on Windows), macOS app hooks, focus hand-back; later keychain, file dialogs, URL opener, OAuth loopback listener
+│   ├── parley-platform/         # single instance (per-user pipe on Windows), tray icon, macOS app hooks, focus hand-back; later keychain, file dialogs, URL opener, OAuth loopback listener
 │   └── parley-app/              # binary `parley`: iced UI (src/ui/*.rs), app lifecycle
 ├── xtask/                       # `cargo xtask footprint` (targets in `footprint-targets.md`, results in `docs/footprint.md`)
-├── docs/                        # footprint, troubleshooting
+├── docs/                        # footprint, troubleshooting, tray
 ├── packaging/                   # icons, Info.plist, installers
 ├── scripts/                     # packaging, icon rendering, signing settings
 └── .github/workflows/
@@ -58,7 +59,8 @@ Dependency direction: `parley-app` → everything; `parley-providers` → `parle
 - **Store access**: `rusqlite` is blocking; the store lives on its own thread behind a `Store` handle. Calls run in the order the methods are called, also if the returned future is dropped; Quit waits for them through a shutdown hook. The UI keeps an in-memory view model (session list, open session's messages) and updates it from store results.
 - **Streaming**: a reply is a stream of `ChatEvent`s (`TextDelta`, `ThinkingDelta`, `ThinkingSignature`, `ToolCallStart`, `ToolCall`, `Usage`, `Done{stop_reason}`); errors arrive as the stream's `Err` arm (`ProviderError`, with `user_message()` for the UI). The UI appends deltas to the in-memory message and re-parses its markdown incrementally; the store persists the message when the stream ends (and every few seconds while streaming, so a crash loses little).
 - **Math worker**: a thread started on the first display formula renders SVGs via `parley-typst` and returns them through a `Subscription`.
-- **Tool loop**: when a reply ends with tool calls, the app (not the protocol) runs them through the tool registry — after approval where policy requires — appends the results, and sends the next request; the loop stops on a final answer, Stop, or a per-turn tool-call limit. MCP stdio servers are child processes owned by `parley-mcp`; they start on first use and stop on quit (they keep running while the window is closed in Dock mode).
+- **Tool loop**: when a reply ends with tool calls, the app (not the protocol) runs them through the tool registry — after approval where policy requires — appends the results, and sends the next request; the loop stops on a final answer, Stop, or a per-turn tool-call limit. MCP stdio servers are child processes owned by `parley-mcp`; they start on first use and stop on quit (they keep running while the window is closed).
+- **Tray**: the icon is created on the main thread after boot; clicks and menu picks arrive through a channel as `Message::Tray`. On Linux `ksni` runs on its own D-Bus thread.
 - Windows are opened/closed with `window::open`/`window::close`; closing destroys the window and its renderer surface.
 
 ## Domain model (parley-core)
@@ -103,8 +105,9 @@ First release: Gemini, OpenRouter, Groq, Ollama, Custom (free tiers). After the 
 
 | Feature | macOS | Windows | Linux |
 |---|---|---|---|
-| Close last window | App stays running in the Dock (Dock mode); click on Dock icon reopens | App quits | App quits |
-| Quit | Cmd-Q, app menu, Dock menu, logout | Window close, Alt-F4, Ctrl-Q | Window close, Ctrl-Q |
+| Close main window ("Keep running" on) | App stays running in the Dock and menu bar; Dock icon or tray menu reopens | App stays running in the tray; without a tray icon it quits | Same as Windows |
+| Tray icon | `tray-icon`; any click opens the menu | `tray-icon`; primary click opens the window, secondary the menu | `ksni` (StatusNotifierItem); as Windows; GNOME needs the AppIndicator extension |
+| Quit | Cmd-Q, app menu, Dock menu, tray menu, logout | Tray menu, Ctrl-Q | Tray menu, Ctrl-Q |
 | Second launch | Focuses/reopens the running instance | Same | Same |
 | File drop onto window | Yes | Yes | X11 and XWayland only (winit 0.30 has no native Wayland drop); picker and paste elsewhere |
 | Keychain | Keychain | Credential Manager | Secret Service (fallback: error shown, no plain-text storage) |

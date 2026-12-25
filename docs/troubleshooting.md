@@ -30,6 +30,10 @@ Missing keys take their defaults and unknown keys are ignored, as is an unusable
 
 The main window reopens with its last size and position (`[window]` in `settings.toml`, logical pixels), saved 1 s after the last change and when the window closes. It opens centered when no position is saved or, on macOS and Windows, when the saved one is on no connected monitor (on Linux X11 the window manager decides). Under Wayland the compositor places the window. To reset it, quit the app and delete the `[window]` section.
 
+## Tray icon
+
+No icon: on Windows look in the overflow area; on GNOME an extension is needed (see [tray.md](tray.md)). If the icon could not be created, the log contains `running without a tray icon` with the reason; if the Linux tray disappears later, `tray host went away`.
+
 ## Single instance
 
 A second launch hands over to the running instance (which shows its window) and exits. The running instance listens on:
@@ -50,7 +54,7 @@ For tests and measurements only.
 
 | Variable | Effect |
 |---|---|
-| `PARLEY_PROFILE_DIR=<dir>` | Keeps settings (`<dir>/config`), logs (`<dir>/data/logs`) and the single-instance socket (`<dir>/instance.sock`; a pipe named after the dir on Windows) inside `<dir>`. Lets a test instance run next to your real one. |
+| `PARLEY_PROFILE_DIR=<dir>` | Keeps settings (`<dir>/config`), logs (`<dir>/data/logs`) and the single-instance socket (`<dir>/instance.sock`; a pipe named after the dir on Windows) inside `<dir>`. Lets a test instance run next to your real one; it has its own tray icon. |
 | `PARLEY_BACKGROUND=1` | Opens windows without keeping focus, also when a second launch activates the app. On macOS and Windows the app hands focus back to the previously active app once a window is shown. On Linux it requests no focus; whether a new window gets it is up to the window manager. |
 
 `cargo xtask footprint` sets both; the integration tests use `PARLEY_PROFILE_DIR`. A running instance also accepts `close-window` on its socket (Unix: `echo close-window | nc -U <socket>`), which `cargo xtask footprint` uses to close the window.

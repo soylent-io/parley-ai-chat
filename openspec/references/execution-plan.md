@@ -23,7 +23,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 13 | ⬜ | [add-message-editing](../changes/add-message-editing/proposal.md) | Edit and resend a user message, regenerate a reply | 8 |
 | 14 | ⬜ | [add-session-search](../changes/add-session-search/proposal.md) | Full-text search over sessions (FTS5) in the sidebar | 7, 8 |
 | 15 | ✅ | [add-installers](../changes/archive/2026-12-25-add-installers/proposal.md) | `.dmg` (signed, notarized), `.msi`, `.deb`, `.rpm`; tag-driven release workflow; adapts Lurky's packaging and release scripts. Open: launch on Apple Silicon, `.msi` build and install on Windows, signing and notarization, release dry run on a tag, clean macOS account check | 2, 3 |
-| 24 | ⬜ | [add-tray](../changes/add-tray/proposal.md) | Tray icon on macOS, Windows and Linux with Open Parley, Settings…, About Parley, Quit; closing the window keeps the app running in the tray; from Lurky | 3 |
+| 24 | ⏳ | [add-tray](../changes/add-tray/proposal.md) | Tray icon on macOS, Windows and Linux with Open Parley, Settings…, About Parley, Quit; closing the window keeps the app running in the tray; from Lurky | 3 |
 | 16 | ⬜ | [add-auto-update](../changes/add-auto-update/proposal.md) | Signed update manifest, periodic check, install per platform | 15 |
 | 6 | ⬜ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors | 5 |
 | 23 | ⬜ | [add-paid-presets](../changes/add-paid-presets/proposal.md) | OpenAI, DeepSeek and Qwen presets (paid APIs) | 5 |

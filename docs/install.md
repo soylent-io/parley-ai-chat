@@ -30,7 +30,7 @@ Settings, chats and logs live in your user data folders, API keys in the system 
 2. Run it. It installs for your user only, to `%LOCALAPPDATA%\Programs\Parley`, and needs no administrator rights.
 3. Start **Parley - AI Chat** from the Start menu.
 
-A newer `.msi` replaces the installed version; Installed apps keeps one entry.
+A newer `.msi` replaces the installed version; Installed apps keeps one entry. Before updating or uninstalling, quit Parley from its tray menu: closing the window leaves it running.
 
 **Unsigned build (`-unsigned.msi`):** Microsoft Defender SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
 

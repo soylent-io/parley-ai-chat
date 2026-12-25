@@ -19,6 +19,10 @@ Closing the main window SHALL destroy the window and release its rendering resou
 - **WHEN** the user closes the main window with the setting off, or on Windows or Linux without a tray icon
 - **THEN** the application quits as with the Quit action
 
+#### Scenario: Close window without chats
+- **WHEN** the user closes the main window while it shows that the chats cannot be opened
+- **THEN** the application quits, whatever the setting, so that the next launch opens the chats again
+
 #### Scenario: Cmd-W
 - **WHEN** the main window is focused on macOS and the user presses Cmd-W
 - **THEN** the window closes as if its close button was clicked

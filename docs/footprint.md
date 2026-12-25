@@ -40,6 +40,7 @@ Result: tiny-skia stays. Its own memory with the window open is half of wgpu's. 
 
 | OS | RSS, window open | RSS, no window | Idle CPU | Missed targets |
 |---|---|---|---|---|
-| macOS 26.7.3 x86_64 | 90.6 MB | 90.7 MB | 0.01 % | RSS with the window open (~80 MB) and with no window (~50 MB). The physical footprint is 26.5 MB in both states; the rest is mostly shared system framework pages. |
+| macOS 26.7.3 x86_64, with tray icon | 104.4 MB | 104.5 MB | 0.00 % | RSS with the window open (~80 MB) and with no window (~50 MB). The physical footprint is 27.4 MB and 27.5 MB; the rest is mostly shared system framework pages. |
+| macOS 26.7.3 x86_64, before the tray icon | 90.6 MB | 90.7 MB | 0.01 % | The same; physical footprint 26.5 MB in both states. |
 | Windows 11 x64 | — | — | — | not measured yet |
 | Linux x86_64 | — | — | — | not measured yet |

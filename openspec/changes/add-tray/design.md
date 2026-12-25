@@ -65,6 +65,18 @@ Tray glyphs derived from `packaging/icons/parley.svg`: a black template image on
 - **Windows:** `tray-icon`; new icons may start in the overflow area.
 - **Linux:** `ksni` (StatusNotifierItem over D-Bus, X11 and Wayland). KDE works as is; GNOME needs the AppIndicator extension (preinstalled on Ubuntu).
 
+### Implementation notes
+- The icon is removed at the start of `quit()`, together with the windows; every quit path goes through it.
+- `ksni` reports when the tray host goes away or returns (`TrayEvent::HostChanged`); the icon counts as absent in between. A host that is missing at startup is not waited for: Parley must be restarted, as the hint says.
+- The Linux hint is shown for any missing icon, also when D-Bus is not available; the log has the reason. On Windows without an icon the section "Window" is hidden.
+- Focusing a window activates the app first, or on macOS "Open Parley" would do nothing while the app is hidden (Cmd-H).
+- While a confirmation dialog is open, Settings… cancels it (it would cover the Settings view); Open Parley and About Parley leave it open; Quit quits.
+- If the chats could not be opened, closing the window quits on every platform: they are opened once per start, so a kept instance would show the old error on every launch.
+- Wayland: winit cannot focus an open window (no activation tokens for existing windows), so the tray only opens a closed one there; documented in `docs/tray.md`.
+- macOS icons are drawn at 2 pixels per point (`Icon::from_rgba_with_scale`), 18 pt.
+- Windows: an installer meets a running app after the window was closed; `docs/install.md` says to quit from the tray first.
+- `window_icon.rs` uses the tray module's PNG decoder.
+
 ## Risks / Trade-offs
 
 - [Windows and Linux users expect closing to quit] → the setting turns it off; the tray menu has Quit; documented in the README.

@@ -9,7 +9,7 @@ A small, native AI chat app for macOS, Windows and Linux, built with Rust and [i
 - Chat history on the left; archive or delete chats (see [docs/sessions.md](docs/sessions.md))
 - Markdown rendering with code highlighting, streaming replies
 - Attachments (images, text files, PDFs) and downloads (attachments, code blocks, Markdown/JSON export)
-- Dock mode on macOS: closing the window keeps the app in the Dock
+- Tray icon; closing the window keeps the app running in the Dock (macOS) or the tray
 - Per-chat model switching, system prompts, edit and regenerate, search
 - API keys stored in the OS keychain; chats stay on this computer (see [docs/data.md](docs/data.md))
 
@@ -19,13 +19,14 @@ Installers for macOS (`.dmg`), Windows (`.msi`) and Linux (`.deb`, `.rpm`): see 
 
 ## Closing and quitting
 
-| | macOS | Windows | Linux |
-|---|---|---|---|
-| Close the main window | Keeps running in the Dock, replies continue; a click on the Dock icon or a second launch reopens the window | Quits | Quits |
-| Close shortcut | Cmd-W | Alt-F4 | That of the desktop |
-| Quit | Cmd-Q, app menu, Dock menu, logout | Close the main window, Ctrl-Q | Close the main window, Ctrl-Q |
+| | macOS | Windows, Linux |
+|---|---|---|
+| Close the main window | Keeps running in the Dock and the menu bar | Keeps running in the tray; without a tray icon quits |
+| Reopen | Dock icon, tray menu, second launch | Tray icon, second launch |
+| Close shortcut | Cmd-W | Alt-F4 (Windows); that of the desktop (Linux) |
+| Quit | Cmd-Q, app menu, Dock menu, tray menu, logout | Tray menu, Ctrl-Q |
 
-On macOS, turn off Settings → Window → "Keep running in the Dock when the window is closed" to quit on close. Quitting stops replies in progress and everything the app started; it takes at most 5 seconds.
+While the app runs without a window, replies continue. Turn off Settings → Window → "Keep running when the window is closed" to quit on close. Quitting stops replies in progress and everything the app started; it takes at most 5 seconds. On GNOME the tray icon needs an extension: see [docs/tray.md](docs/tray.md).
 
 ## Supported providers
 

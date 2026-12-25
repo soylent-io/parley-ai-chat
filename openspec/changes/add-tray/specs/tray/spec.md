@@ -20,7 +20,7 @@ The tray menu SHALL offer, in this order, "Open Parley", "Settings…", "About P
 
 #### Scenario: Open Parley
 - **WHEN** the user chooses "Open Parley"
-- **THEN** the main window opens, or comes to the front if already open
+- **THEN** the main window opens, or comes to the front if already open (on Wayland as far as the compositor allows)
 
 #### Scenario: Settings
 - **WHEN** the user chooses "Settings…"
