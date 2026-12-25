@@ -4,7 +4,7 @@ Ordered list of OpenSpec changes. Implement in table order (numbers are stable I
 
 Status legend: ⬜ not started · ⏳ in progress · ✅ done
 
-**Current target: M3** (changes 1–5, 7–15 and 22, without 6). Stop when they are merged; 6, 16–21, 23 and 24 wait until the maintainer moves the target.
+**Current target: M3** (changes 1–5, 7–15, 22 and 24, without 6). Stop when they are merged; 6, 16–21 and 23 wait until the maintainer moves the target.
 
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
@@ -47,8 +47,8 @@ Lanes join at 8 (needs 3, 5 and 7). After 8: **attachments lane** 9 → 10 → 2
 
 - **M1 — Basic chat (1, 3–5, 7–10, 22):** session history on the left, archive/delete, markdown chat with free-tier providers only (Ollama, Gemini, OpenRouter, Groq, custom), photo and document attachments, downloads and PDF export, math rendering, Dock mode.
 - **M2 — Power user (11–14):** model switching, system prompts, edit/regenerate, search.
-- **M3 — Shippable (2, 15):** CI, signed installers. The first release has no MCP and no auto-update.
-- **After the first release:** 16 auto-update; 24 tray; paid providers 6 (Anthropic) and 23 (OpenAI, DeepSeek, Qwen); then M4.
+- **M3 — Shippable (2, 15, 24):** CI, signed installers, tray. The first release has no MCP and no auto-update.
+- **After the first release:** 16 auto-update; paid providers 6 (Anthropic) and 23 (OpenAI, DeepSeek, Qwen); then M4.
 - **M4 — MCP (17–21), after the first release:** tool calling with every provider, local (stdio) and remote (HTTP, OAuth) MCP servers, MCP resources, prompts, sampling and elicitation. Change 17 then also extends editing (13) to tool turns and the model picker (11) with a tools mark.
 
 ## Later ideas (not planned yet)
