@@ -4,7 +4,7 @@ Ordered list of OpenSpec changes. Implement in table order (numbers are stable I
 
 Status legend: ⬜ not started · ⏳ in progress · ✅ done
 
-**Current target: M3** (changes 1–5, 7–11, 13–15, 22 and 24, without 6 and 12). Stop when they are merged; 6, 12, 16–21 and 23 wait until the maintainer moves the target.
+**Current target: M3** (changes 1–5, 7–11, 13–15 and 24, without 6 and 12). Stop when they are merged; 6, 12 and 16–23 wait until the maintainer moves the target.
 
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
@@ -17,7 +17,6 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 8 | ✅ | [add-chat-view](../changes/archive/2026-12-25-add-chat-view/proposal.md) | Text chat per session: markdown rendering, composer, streaming replies, stop, retry, copy, auto title, code colours that follow light/dark theme. Open: a link click on macOS, Windows and Linux, auto-scroll by hand on one of them, a walk-through of `docs/chat.md` | 3, 5, 7 |
 | 9 | ✅ | [add-attachments](../changes/archive/2026-12-25-add-attachments/proposal.md) | Attach files (picker, drag-and-drop, paste), mapping via genai, capability checks, display in history. Open: manual checks of picker, drop and paste on macOS, Windows and Linux (X11 and Wayland); an image and a PDF sent to real models; a walk-through of `docs/attachments.md` | 5, 8 |
 | 10 | ⬜ | [add-downloads](../changes/add-downloads/proposal.md) | Save attachments and code blocks; export a whole chat or a single reply as Markdown, JSON or PDF | 9 |
-| 22 | ⬜ | [add-math-rendering](../changes/add-math-rendering/proposal.md) | LaTeX math in replies on screen: display math as typeset images, inline math as Unicode approximation; light/dark aware; shared `parley-typst` with PDF export | 8, 10 |
 | 11 | ✅ | [add-model-switching](../changes/archive/2026-12-25-add-model-switching/proposal.md) | Per-session endpoint/model picker, model list cache, temperature/max tokens/reasoning effort. Open: a walk-through of `docs/models.md`; parameters with a live provider | 8 |
 | 13 | ✅ | [add-message-editing](../changes/archive/2026-12-25-add-message-editing/proposal.md) | Edit and resend a user message, regenerate a reply. Open: a walk-through of "Edit and regenerate" in `docs/chat.md` | 8 |
 | 14 | ⬜ | [add-session-search](../changes/add-session-search/proposal.md) | Full-text search over sessions (FTS5) in the sidebar | 7, 8 |
@@ -25,6 +24,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 24 | ✅ | [add-tray](../changes/archive/2026-12-25-add-tray/proposal.md) | Tray icon on macOS, Windows and Linux with Open Parley, Settings…, About Parley, Quit; closing the window keeps the app running in the tray; from Lurky. Open: icon, menu and clicks on macOS (light and dark menu bar), Windows 11 (also no dead icon after quit), KDE, GNOME with and without the AppIndicator extension | 3 |
 | 16 | ⬜ | [add-auto-update](../changes/add-auto-update/proposal.md) | Signed update manifest, periodic check, install per platform | 15 |
 | 12 | ⬜ | [add-system-prompts](../changes/add-system-prompts/proposal.md) | Prompt library, default prompt, per-session system prompt | 8 |
+| 22 | ⬜ | [add-math-rendering](../changes/add-math-rendering/proposal.md) | LaTeX math in replies on screen: display math as typeset images, inline math as Unicode approximation; light/dark aware; shared `parley-typst` with PDF export | 8, 10 |
 | 6 | ⬜ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors | 5 |
 | 23 | ⬜ | [add-paid-presets](../changes/add-paid-presets/proposal.md) | OpenAI, DeepSeek and Qwen presets (paid APIs) | 5 |
 | 17 | ⬜ | [add-tool-calling](../changes/add-tool-calling/proposal.md) | Tool definitions and tool calls via genai for every provider, tool messages in the store, tool loop with approval and limits, tool call display in the chat | 6, 8 |
@@ -41,14 +41,14 @@ After 1, three lanes can run independently:
 - **Data lane:** 4 → 7 (14 follows once 8 is done)
 - **Provider lane:** 5, plus 3 any time
 
-Lanes join at 8 (needs 3, 5 and 7). After 8: **attachments lane** 9 → 10 → 22, and 11 and 13 any time. After the first release: 12 any time, **MCP lane** 17 → 18 → 19, 20 (also needs 9) and 21.
+Lanes join at 8 (needs 3, 5 and 7). After 8: **attachments lane** 9 → 10, and 11 and 13 any time. After the first release: 12 and 22 any time, **MCP lane** 17 → 18 → 19, 20 (also needs 9) and 21.
 
 ## Milestones
 
-- **M1 — Basic chat (1, 3–5, 7–10, 22):** session history on the left, archive/delete, markdown chat with free-tier providers only (Ollama, Gemini, OpenRouter, Groq, custom), photo and document attachments, downloads and PDF export, math rendering, Dock mode.
+- **M1 — Basic chat (1, 3–5, 7–10):** session history on the left, archive/delete, markdown chat with free-tier providers only (Ollama, Gemini, OpenRouter, Groq, custom), photo and document attachments, downloads and PDF export, Dock mode.
 - **M2 — Power user (11, 13, 14):** model switching, edit/regenerate, search.
 - **M3 — Shippable (2, 15, 24):** CI, signed installers, tray. The first release has no MCP and no auto-update.
-- **After the first release:** 16 auto-update; 12 system prompts; paid providers 6 (Anthropic) and 23 (OpenAI, DeepSeek, Qwen); then M4.
+- **After the first release:** 16 auto-update; 12 system prompts; 22 math rendering on screen; paid providers 6 (Anthropic) and 23 (OpenAI, DeepSeek, Qwen); then M4.
 - **M4 — MCP (17–21), after the first release:** tool calling with every provider, local (stdio) and remote (HTTP, OAuth) MCP servers, MCP resources, prompts, sampling and elicitation. Change 17 then also extends editing (13) to tool turns and the model picker (11) with a tools mark.
 
 ## Later ideas (not planned yet)
