@@ -8,7 +8,7 @@ Measure with:
 cargo xtask footprint
 ```
 
-It builds the release binary and launches it with a throwaway profile (`PARLEY_PROFILE_DIR`) in the background (`PARLEY_BACKGROUND=1`). It samples RSS after 10 s, idle CPU over 60 s with the window open, closes the window through the single-instance socket, and samples RSS again 10 s later. A missed target prints a warning; the tool still exits 0.
+It builds the release binary and launches it with a throwaway profile (`PARLEY_PROFILE_DIR`) in the background (`PARLEY_BACKGROUND=1`). It samples RSS after 10 s, idle CPU over 60 s with the window open, closes the window through the single-instance socket, and samples RSS again 10 s later. A missed target prints a warning; the tool still exits 0. With `--long-chat` the profile has a chat with 200 messages and 100 code blocks, which the app opens.
 
 On macOS it also prints the physical footprint (Activity Monitor's "Memory"). macOS RSS counts shared AppKit/system-framework pages that any Cocoa app maps, so the footprint is the better measure of the app's own memory there.
 
@@ -34,6 +34,8 @@ tiny-skia full-redraw time (headless, includes pixel readback; `cargo test --rel
 
 Scrolling through 5,000 chats in the sidebar (`long_session_list` in the same file, Linux builder): 0.5 ms per update and layout, 12.9 ms per frame, RSS of the test process 39 MB at the end. Only visible rows are built.
 
+The chat of `--long-chat` (`long_chat` in the same file, macOS, default size @2×): opening it takes 0.7 s once, for code colours, the first layout and the first frame; after that 3.6 ms per update and layout and 29 ms per frame. All messages are built, also those out of view.
+
 Result: tiny-skia stays. Its own memory with the window open is half of wgpu's. At the default size the median full redraw fits in a 60 Hz frame. A full-screen 4K window would take ~38 ms per full redraw. iced only redraws on change, so this matters only for views that animate at full screen size. Revisit wgpu if that happens. wgpu frame time was not measured: there is no headless harness for it.
 
 ## Baselines and missed targets
@@ -41,6 +43,8 @@ Result: tiny-skia stays. Its own memory with the window open is half of wgpu's. 
 | OS | RSS, window open | RSS, no window | Idle CPU | Missed targets |
 |---|---|---|---|---|
 | macOS 26.7.3 x86_64, with tray icon | 104.4 MB | 104.5 MB | 0.00 % | RSS with the window open (~80 MB) and with no window (~50 MB). The physical footprint is 27.4 MB and 27.5 MB; the rest is mostly shared system framework pages. |
+| macOS 26.7.3 x86_64, with the chat pane, no messages | 95.2 MB | 95.2 MB | 0.01 % | The same; physical footprint 28.1 MB in both states. |
+| macOS 26.7.3 x86_64, with a long chat open (`--long-chat`) | 151.1 MB | 76.6 MB | 0.00 % | The same; physical footprint 80.9 MB and 65.2 MB. macOS had reclaimed some of the memory in the second state. |
 | macOS 26.7.3 x86_64, before the tray icon | 90.6 MB | 90.7 MB | 0.01 % | The same; physical footprint 26.5 MB in both states. |
 | Windows 11 x64 | — | — | — | not measured yet |
 | Linux x86_64 | — | — | — | not measured yet |

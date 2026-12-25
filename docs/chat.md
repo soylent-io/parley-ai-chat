@@ -1,0 +1,30 @@
+# Chatting
+
+Choose a chat in the sidebar or press **+ New chat**, type at the bottom and press Enter. New chats use the default provider and its default model (Settings → Providers, see [providers.md](providers.md)). If a chat's provider was removed, the default one answers and stays with the chat.
+
+| In the message field | |
+|---|---|
+| Send | Enter or the Send button |
+| New line | Shift-Enter |
+| Stop the reply | Esc or the Stop button |
+
+The first message names the chat, unless you renamed it. Text you have not sent stays with its chat until Parley quits.
+
+## Replies
+
+- **Streaming:** replies continue when you open another chat, open Settings or close the window. One reply at a time per chat.
+- **Stop:** keeps the text received so far. The model sees it as part of the conversation.
+- **Quitting** during a reply also keeps its text and marks it as stopped. After a crash up to 3 seconds of it may be missing.
+- **Retry:** a failed reply shows what went wrong and the provider's own message. Retry replaces the last reply, if it failed, with a new one.
+- **Thinking:** some models send their reasoning. Click "Thinking…" or "Thought" above the answer to read it.
+- **Tokens:** the line below a reply shows the model and the tokens it reported, for example "llama3.2 · 1.2k in · 340 out".
+
+## Copy, links and scrolling
+
+- **Copy** below a message copies its text; for replies that is the Markdown source. **Copy** on a code block copies only the code. Text cannot be selected with the mouse.
+- Links open in the browser or mail app. Only `http`, `https` and `mailto` links do.
+- The view follows a reply while you are at the end. Scroll up to read earlier text; **Jump to latest** or scrolling back to the end follows it again.
+
+## Not shown
+
+Images in replies are not loaded; their description is shown. Raw HTML and code blocks that are indented instead of fenced may be missing or look wrong. Copy always has the full text.

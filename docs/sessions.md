@@ -2,7 +2,7 @@
 
 The sidebar lists your chats, the most recently active first, under Today, Yesterday, Previous 7 days and Older. More chats load while you scroll.
 
-- **New chat:** the button at the top. A chat without messages is used again instead of creating a second one.
+- **New chat:** the button at the top. A chat without messages is used again instead of creating a second one, with the current default provider and model.
 - **Open:** click a chat. At startup the most recent one is open.
 - **Rename:** double-click the title, or choose Rename. Enter or clicking elsewhere saves; Esc or an empty title keeps the old one. The chat stays where it is in the list.
 - **More actions:** point at a chat and click ⋯, or right-click it (on macOS also Ctrl-click).
