@@ -3,18 +3,25 @@
 //! `update` returns [`Effect`]s instead of iced tasks so lifecycle decisions are
 //! unit-testable; [`App::perform`] turns them into tasks.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
-use iced::{Element, Size, Subscription, Task, Theme, window};
-use parley_core::settings::{Settings, SettingsStore, ThemePreference};
-use parley_core::worker::{self, AppState, Command};
+use iced::{Element, Point, Rectangle, Size, Subscription, Task, Theme, window};
+use parley_core::dirs::AppDirs;
+use parley_core::os::Os;
+use parley_core::settings::{Settings, SettingsStore, ThemePreference, WindowGeometry};
+use parley_core::worker::{self, AppState, Command, SaveScope};
+use parley_platform::display;
 use parley_platform::single_instance::InstanceHandle;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{theme, ui};
+use crate::shortcut::Shortcut;
+use crate::{geometry, theme, ui};
 
 /// How long Quit waits for the core worker before exiting anyway.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Moving or resizing the main window is saved this long after its last change.
+const GEOMETRY_SAVE_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -32,22 +39,53 @@ pub enum Message {
     CloseWindow(WindowKind),
     WindowClosed(window::Id),
     WindowFocused,
+    /// Answer to [`Effect::ReadGeometry`].
+    WindowPlaced(window::Id, Placement),
+    WindowRescaled(window::Id, f32),
+    WindowResized(window::Id, Size),
+    WindowMoved(window::Id, Point),
+    /// No move or resize for [`GEOMETRY_SAVE_DELAY`].
+    GeometrySettled,
     OsThemeDetected(Theme),
     ThemeChanged(ThemePreference),
     Quit,
     QuitTimedOut,
     /// Open or focus a window (About button, tests).
     ShowWindow(WindowKind),
-    StartAtLoginToggled(bool),
-    StartAtLoginApplied(Result<(), String>),
+    OpenSettings,
+    CloseSettings,
+    /// A shortcut pressed in this window.
+    Shortcut(window::Id, Shortcut),
+}
+
+/// A window's geometry as read from the OS.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub size: Size,
+    pub position: Option<Point>,
+    pub scale: f32,
+    /// `App::geometry_events` when the reading started.
+    pub as_of: u64,
+}
+
+impl Message {
+    /// The variant's name: payloads may hold text that must not be logged.
+    fn name(&self) -> String {
+        let mut text = format!("{self:?}");
+        let end = text.find(|c: char| !c.is_alphanumeric());
+        text.truncate(end.unwrap_or(text.len()));
+        text
+    }
 }
 
 /// Side effects requested by [`App::update`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     OpenWindow(WindowKind),
     FocusWindow(window::Id),
     CloseWindow(window::Id),
+    /// Move, then read the geometry.
+    MoveWindow(window::Id, Point),
     DetectTheme,
     /// Background launch: give focus back to the previously active app.
     ReturnFocus,
@@ -56,7 +94,10 @@ pub enum Effect {
     Exit,
     /// macOS: allow the pending `applicationShouldTerminate:`.
     ReplyTerminate,
-    ApplyStartAtLogin(bool),
+    /// Ask for the window's size, position and scale ([`Message::WindowPlaced`]).
+    ReadGeometry(window::Id),
+    /// (Re)start the [`GEOMETRY_SAVE_DELAY`] timer.
+    ScheduleGeometrySave,
 }
 
 /// The app's windows, at most one of each.
@@ -77,15 +118,17 @@ impl WindowKind {
         }
     }
 
-    fn settings(self) -> window::Settings {
-        let (size, min_size, resizable) = match self {
-            Self::Main => (Size::new(480.0, 360.0), Some(Size::new(360.0, 280.0)), true),
-            Self::About => (Size::new(360.0, 440.0), None, false),
+    /// `saved` is the main window's last geometry.
+    fn settings(self, saved: Option<WindowGeometry>) -> window::Settings {
+        let ((size, position), min_size) = match self {
+            Self::Main => (restore_geometry(saved), Some(geometry::MIN_SIZE)),
+            Self::About => ((Size::new(360.0, 440.0), window::Position::default()), None),
         };
         window::Settings {
             size,
+            position,
             min_size,
-            resizable,
+            resizable: self == Self::Main,
             exit_on_close_request: false,
             // Wayland app_id / X11 WM_CLASS: links the window to `<APP_ID>.desktop`
             // (icon and name in the dock and window switcher).
@@ -134,36 +177,33 @@ enum Lifecycle {
     Done,
 }
 
-/// Launch-time behavior switches.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Options {
-    /// Register/unregister the OS login item (off for isolated profiles).
-    pub manage_login_items: bool,
-    /// Open windows without taking focus.
-    pub background: bool,
-}
-
 /// Everything [`App::new`] needs from the outside world.
 pub struct Deps {
     pub store: SettingsStore,
     pub settings: Settings,
-    pub options: Options,
+    /// Shown in the Settings view.
+    pub log_dir: PathBuf,
+    /// Open windows without taking focus.
+    pub background: bool,
     /// Released on Quit so a relaunch during shutdown starts a fresh instance.
     pub instance: Option<InstanceHandle>,
 }
 
 impl Deps {
-    /// Default settings and options.
-    pub fn new(store: SettingsStore) -> Self {
+    /// Default settings, normal launch.
+    pub fn new(dirs: &AppDirs) -> Self {
         Self {
-            store,
+            store: SettingsStore::new(dirs.settings_file()),
             settings: Settings::default(),
-            options: Options::default(),
+            log_dir: dirs.log_dir(),
+            background: false,
             instance: None,
         }
     }
 }
 
+// Independent facts, not states of one machine.
+#[allow(clippy::struct_excessive_bools)]
 pub struct App {
     windows: Windows,
     lifecycle: Lifecycle,
@@ -173,13 +213,23 @@ pub struct App {
     core_state: AppState,
     store: SettingsStore,
     settings: Settings,
-    /// Settings changed before the core worker was ready.
-    unsaved: bool,
-    start_at_login_error: Option<String>,
+    /// Settings changed before the core worker was ready, or saving failed.
+    unsaved: Option<SaveScope>,
     save_error: Option<String>,
+    /// The Settings view covers the chat pane.
+    settings_open: bool,
+    /// Geometry of the open main window, once known.
+    geometry: Option<geometry::Tracker>,
+    /// Number of move, resize and scale events, to spot outdated readings.
+    geometry_events: u64,
+    /// The open main window was moved to its saved position (at most once).
+    geometry_corrected: bool,
+    /// Pending [`Message::GeometrySettled`]; dropping it cancels the timer.
+    geometry_timer: Option<iced::task::Handle>,
+    log_dir: PathBuf,
     /// Detected OS theme; `None` until detected.
     os_theme: Option<Theme>,
-    options: Options,
+    background: bool,
     instance: Option<InstanceHandle>,
 }
 
@@ -192,24 +242,25 @@ impl App {
             core: None,
             core_state: AppState::default(),
             store: deps.store,
+            geometry: None,
+            geometry_events: 0,
+            geometry_corrected: false,
+            geometry_timer: None,
             settings: deps.settings,
-            unsaved: false,
-            start_at_login_error: None,
+            unsaved: None,
             save_error: None,
+            settings_open: false,
+            log_dir: deps.log_dir,
             os_theme: None,
-            options: deps.options,
+            background: deps.background,
             instance: deps.instance,
         }
     }
 
-    /// Initial state plus the effects of launching: open the main window and
-    /// reconcile the login item with the settings.
+    /// Initial state plus the effects of launching: open the main window.
     pub fn boot(deps: Deps) -> (Self, Vec<Effect>) {
         let mut app = Self::new(deps);
-        let mut effects = app.show(WindowKind::Main);
-        if app.options.manage_login_items {
-            effects.push(Effect::ApplyStartAtLogin(app.settings.start_at_login));
-        }
+        let effects = app.show(WindowKind::Main);
         (app, effects)
     }
 
@@ -241,7 +292,7 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
-        tracing::debug!(?message, "update");
+        tracing::debug!(message = %message.name(), "update");
         match message {
             Message::Core(event) => self.on_core_event(event),
             Message::Activate | Message::Reopen => self.show(WindowKind::Main),
@@ -259,9 +310,12 @@ impl App {
             Message::WindowOpened(kind, id) => {
                 self.windows.set(kind, WindowState::Open(id));
                 let mut effects = self.detect_theme();
+                if kind == WindowKind::Main {
+                    effects.push(Effect::ReadGeometry(id));
+                }
                 // macOS does not activate the app for a new window: opened while
                 // another app is active, it would sit behind that app.
-                effects.push(if self.options.background {
+                effects.push(if self.background {
                     Effect::ReturnFocus
                 } else {
                     Effect::FocusWindow(id)
@@ -278,16 +332,34 @@ impl App {
                 vec![]
             }
             Message::WindowFocused => self.detect_theme(),
+            Message::WindowPlaced(id, placement) => self.on_window_placed(id, &placement),
+            Message::WindowRescaled(id, scale) => {
+                let mut effects = self.track_geometry(id, |g| {
+                    g.rescaled(position_scale(scale));
+                    false
+                });
+                // The position reported before this event may use the old scale.
+                if self.geometry.is_some() && self.is_main(id) {
+                    effects.push(Effect::ReadGeometry(id));
+                }
+                effects
+            }
+            Message::WindowResized(id, size) => self.track_geometry(id, |g| g.resized(size)),
+            Message::WindowMoved(id, position) => self.track_geometry(id, |g| g.moved(position)),
+            Message::GeometrySettled => {
+                self.save_geometry();
+                vec![]
+            }
             Message::OsThemeDetected(theme) => {
                 self.os_theme = Some(theme);
                 vec![]
             }
             Message::ThemeChanged(preference) => {
                 self.settings.theme = preference;
-                self.save_settings();
+                self.save(SaveScope::Settings);
                 self.detect_theme()
             }
-            Message::Quit => self.quit(),
+            Message::Quit | Message::Shortcut(_, Shortcut::Quit) => self.quit(),
             Message::QuitTimedOut => {
                 if self.lifecycle == Lifecycle::Quitting {
                     tracing::warn!("core worker did not stop in time; exiting anyway");
@@ -295,23 +367,122 @@ impl App {
                 self.finish_quit()
             }
             Message::ShowWindow(kind) => self.show(kind),
-            Message::StartAtLoginToggled(enabled) => {
-                self.settings.start_at_login = enabled;
-                self.start_at_login_error = None;
-                self.save_settings();
-                if self.options.manage_login_items {
-                    vec![Effect::ApplyStartAtLogin(enabled)]
-                } else {
-                    vec![]
-                }
+            Message::OpenSettings | Message::Shortcut(_, Shortcut::Settings) => {
+                self.settings_open = true;
+                // The shortcut may come from the About window.
+                self.show(WindowKind::Main)
             }
-            Message::StartAtLoginApplied(result) => {
-                if let Err(e) = &result {
-                    tracing::error!(error = %e, "updating login item failed");
-                }
-                self.start_at_login_error = result.err();
+            Message::CloseSettings => {
+                self.settings_open = false;
                 vec![]
             }
+            Message::Shortcut(id, Shortcut::Escape) => {
+                if self.is_main(id) {
+                    self.settings_open = false;
+                }
+                vec![]
+            }
+        }
+    }
+
+    fn is_main(&self, id: window::Id) -> bool {
+        self.windows.kind_of(id) == Some(WindowKind::Main)
+    }
+
+    fn on_window_placed(&mut self, id: window::Id, placement: &Placement) -> Vec<Effect> {
+        if !self.is_main(id) {
+            return vec![];
+        }
+        if placement.as_of != self.geometry_events {
+            // The window changed while it was being read.
+            return vec![Effect::ReadGeometry(id)];
+        }
+        let &Placement {
+            size,
+            position,
+            scale,
+            ..
+        } = placement;
+        if let Some(tracker) = &mut self.geometry {
+            tracker.rescaled(position_scale(scale));
+            let resized = tracker.resized(size);
+            let moved = position.is_some_and(|p| tracker.moved(p));
+            return Self::schedule_geometry_save(resized || moved);
+        }
+        self.track_opened(id, placement, self.opening_correction(placement))
+    }
+
+    /// Where to move the just opened window: winit used the scale of the monitor
+    /// the window was created on, which need not be the primary one.
+    fn opening_correction(&self, placement: &Placement) -> Option<Point> {
+        let new_scale = display::new_window_scale()?;
+        let window::Position::Specific(requested) = restore_geometry(self.settings.window).1 else {
+            return None;
+        };
+        geometry::correction(
+            requested,
+            new_scale,
+            &display::monitor_scales(),
+            placement.position?,
+            placement.scale,
+        )
+    }
+
+    /// Starts tracking from the first reading, or from the one after the
+    /// correction, whose events must not count as changes.
+    fn track_opened(
+        &mut self,
+        id: window::Id,
+        placement: &Placement,
+        correction: Option<Point>,
+    ) -> Vec<Effect> {
+        if let Some(to) = correction.filter(|_| !self.geometry_corrected) {
+            self.geometry_corrected = true;
+            return vec![Effect::MoveWindow(id, to)];
+        }
+        self.geometry = Some(geometry::Tracker::new(
+            self.settings.window,
+            placement.size,
+            placement.position,
+            position_scale(placement.scale),
+        ));
+        vec![]
+    }
+
+    /// Applies `change` to the main window's tracker and schedules a save if
+    /// it reports a new geometry.
+    fn track_geometry(
+        &mut self,
+        id: window::Id,
+        change: impl FnOnce(&mut geometry::Tracker) -> bool,
+    ) -> Vec<Effect> {
+        if !self.is_main(id) {
+            return vec![];
+        }
+        self.geometry_events += 1;
+        let changed = self.geometry.as_mut().is_some_and(change);
+        Self::schedule_geometry_save(changed)
+    }
+
+    fn schedule_geometry_save(changed: bool) -> Vec<Effect> {
+        if changed {
+            vec![Effect::ScheduleGeometrySave]
+        } else {
+            vec![]
+        }
+    }
+
+    fn save_geometry(&mut self) {
+        self.geometry_timer = None;
+        let unsaved = self
+            .geometry
+            .as_mut()
+            .and_then(geometry::Tracker::take_unsaved);
+        if unsaved.is_some() {
+            self.settings.window = unsaved;
+            self.save(SaveScope::Window);
+        } else {
+            self.retry_save();
         }
     }
 
@@ -319,9 +490,7 @@ impl App {
         match event {
             worker::Event::Ready(tx) => {
                 self.core = Some(tx);
-                if self.unsaved {
-                    self.save_settings();
-                }
+                self.retry_save();
                 if self.lifecycle == Lifecycle::Quitting {
                     return self.stop_core();
                 }
@@ -331,8 +500,9 @@ impl App {
                 self.core_state = state;
                 vec![]
             }
-            worker::Event::SaveFailed(error) => {
+            worker::Event::SaveFailed(scope, error) => {
                 self.save_error = Some(error);
+                self.unsaved = self.unsaved.max(Some(scope));
                 vec![]
             }
             worker::Event::Stopped => {
@@ -352,7 +522,7 @@ impl App {
             }
             WindowState::Opening => vec![],
             // A background (dev/test) instance never takes focus.
-            WindowState::Open(_) if self.options.background => vec![],
+            WindowState::Open(_) if self.background => vec![],
             WindowState::Open(id) => vec![Effect::FocusWindow(id)],
         }
     }
@@ -364,19 +534,36 @@ impl App {
 
     fn forget_window(&mut self, id: window::Id) {
         if let Some(kind) = self.windows.kind_of(id) {
+            if kind == WindowKind::Main {
+                self.save_geometry();
+                self.geometry = None;
+                self.geometry_corrected = false;
+            }
             self.windows.set(kind, WindowState::Closed);
         }
     }
 
     /// The core worker is the only settings writer; changes made before it is
     /// ready are sent once it is.
-    fn save_settings(&mut self) {
+    fn save(&mut self, scope: SaveScope) {
+        // Include what is still unsaved.
+        let scope = self.unsaved.map_or(scope, |unsaved| unsaved.max(scope));
+        let command = match (scope, self.settings.window) {
+            (SaveScope::Window, Some(window)) => Command::SaveWindow(window),
+            _ => Command::SaveSettings(self.settings.clone()),
+        };
         self.save_error = None;
-        let command = Command::SaveSettings(self.settings.clone());
-        self.unsaved = self
+        let sent = self
             .core
             .as_ref()
-            .is_none_or(|tx| tx.send(command).is_err());
+            .is_some_and(|tx| tx.send(command).is_ok());
+        self.unsaved = (!sent).then_some(scope);
+    }
+
+    fn retry_save(&mut self) {
+        if let Some(scope) = self.unsaved {
+            self.save(scope);
+        }
     }
 
     fn quit(&mut self) -> Vec<Effect> {
@@ -393,6 +580,7 @@ impl App {
                 effects.extend(self.close_window(id));
             }
         }
+        self.retry_save();
         effects.push(Effect::StartQuitTimer);
         // Without a core yet, `Ready` stops it.
         if self.core.is_some() {
@@ -426,15 +614,46 @@ impl App {
         }
     }
 
+    fn read_geometry(&self, id: window::Id) -> Task<Message> {
+        let as_of = self.geometry_events;
+        window::size(id).then(move |size| {
+            window::position(id).then(move |position| {
+                window::scale_factor(id).map(move |scale| {
+                    let placement = Placement {
+                        size,
+                        position,
+                        scale,
+                        as_of,
+                    };
+                    Message::WindowPlaced(id, placement)
+                })
+            })
+        })
+    }
+
     /// Turns effects into iced tasks.
-    pub fn perform(effects: Vec<Effect>) -> Task<Message> {
+    pub fn perform(&mut self, effects: Vec<Effect>) -> Task<Message> {
         Task::batch(effects.into_iter().map(|effect| match effect {
             Effect::OpenWindow(kind) => {
-                let (_, open) = window::open(kind.settings());
+                if self.background {
+                    parley_platform::focus::remember_frontmost_app();
+                }
+                let (_, open) = window::open(kind.settings(self.settings.window));
                 open.map(move |id| Message::WindowOpened(kind, id))
             }
-            Effect::FocusWindow(id) => window::gain_focus(id),
+            // A minimized window ignores focus requests.
+            Effect::FocusWindow(id) => window::is_minimized(id).then(move |minimized| {
+                let restore = if minimized == Some(true) {
+                    // On macOS focusing still fails while the window is restored.
+                    parley_platform::focus::activate_app();
+                    window::minimize(id, false)
+                } else {
+                    Task::none()
+                };
+                restore.chain(window::gain_focus(id))
+            }),
             Effect::CloseWindow(id) => window::close(id),
+            Effect::MoveWindow(id, to) => window::move_to(id, to).chain(self.read_geometry(id)),
             Effect::DetectTheme => Task::perform(
                 async {
                     tokio::task::spawn_blocking(theme::detect)
@@ -444,8 +663,7 @@ impl App {
                 Message::OsThemeDetected,
             ),
             Effect::ReturnFocus => {
-                #[cfg(target_os = "macos")]
-                parley_platform::macos::restore_frontmost_app();
+                parley_platform::focus::restore_frontmost_app();
                 Task::none()
             }
             Effect::StartQuitTimer => {
@@ -460,28 +678,26 @@ impl App {
                 parley_platform::macos::reply_to_terminate();
                 Task::none()
             }
-            Effect::ApplyStartAtLogin(enabled) => {
-                Task::perform(apply_start_at_login(enabled), Message::StartAtLoginApplied)
+            Effect::ReadGeometry(id) => self.read_geometry(id),
+            Effect::ScheduleGeometrySave => {
+                let (task, timer) = Task::perform(tokio::time::sleep(GEOMETRY_SAVE_DELAY), |()| {
+                    Message::GeometrySettled
+                })
+                .abortable();
+                self.geometry_timer = Some(timer.abort_on_drop());
+                task
             }
         }))
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let core = Subscription::run_with(self.store.clone(), |store| worker::run(store.clone()))
-            .map(Message::Core);
-        let windows = [
+        Subscription::batch([
+            Subscription::run_with(self.store.clone(), |store| worker::run(store.clone()))
+                .map(Message::Core),
             window::close_requests().map(Message::CloseRequested),
             window::close_events().map(Message::WindowClosed),
-            window::events().filter_map(|(_, event)| {
-                matches!(event, window::Event::Focused).then_some(Message::WindowFocused)
-            }),
-        ];
-        // On macOS Cmd+Q belongs to the app menu and arrives as `TerminateRequested`.
-        #[cfg(not(target_os = "macos"))]
-        let keys = Some(iced::keyboard::listen().filter_map(quit_shortcut));
-        #[cfg(target_os = "macos")]
-        let keys = None;
-        Subscription::batch([core].into_iter().chain(windows).chain(keys))
+            iced::event::listen_with(on_event),
+        ])
     }
 
     pub fn title(&self, id: window::Id) -> String {
@@ -504,50 +720,63 @@ impl App {
 
     fn main_view(&self) -> Element<'_, Message> {
         ui::main_window(&ui::MainView {
+            settings_open: self.settings_open,
             settings: &self.settings,
-            start_at_login_error: self.start_at_login_error.as_deref(),
+            log_dir: &self.log_dir,
             save_error: self.save_error.as_deref(),
         })
     }
 }
 
-async fn apply_start_at_login(enabled: bool) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || crate::reconcile_start_at_login(enabled))
-        .await
-        .map_err(|e| e.to_string())?
-        .map(drop)
-        .map_err(|e| e.to_string())
+fn restore_geometry(saved: Option<WindowGeometry>) -> (Size, window::Position) {
+    let desktop = geometry::Desktop {
+        work_area: display::work_area().map(|area| Rectangle {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: area.height,
+        }),
+        new_window_scale: display::new_window_scale(),
+    };
+    geometry::restore(saved, desktop, |p| display::point_visible(p.x, p.y))
 }
 
-#[cfg(not(target_os = "macos"))]
-fn quit_shortcut(event: iced::keyboard::Event) -> Option<Message> {
+/// The window scale, where positions need it to be restored.
+fn position_scale(window_scale: f32) -> Option<f32> {
+    display::new_window_scale().map(|_| window_scale)
+}
+
+/// Window changes and shortcuts.
+fn on_event(event: iced::Event, status: iced::event::Status, id: window::Id) -> Option<Message> {
+    use iced::{Event, event, keyboard};
     match event {
-        iced::keyboard::Event::KeyPressed { key, modifiers, .. }
-            if is_quit_shortcut(&key, modifiers) =>
-        {
-            Some(Message::Quit)
-        }
+        Event::Window(window::Event::Focused) => Some(Message::WindowFocused),
+        Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(id, size)),
+        Event::Window(window::Event::Rescaled(scale)) => Some(Message::WindowRescaled(id, scale)),
+        Event::Window(window::Event::Moved(position)) => Some(Message::WindowMoved(id, position)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        }) => Shortcut::for_key(Os::current(), &key, physical_key, modifiers)
+            // Esc belongs to a widget that used it; command shortcuts also work
+            // while a text field has the focus.
+            .filter(|s| *s != Shortcut::Escape || status == event::Status::Ignored)
+            .map(|shortcut| Message::Shortcut(id, shortcut)),
         _ => None,
     }
-}
-
-/// Ctrl+Q (Windows, Linux).
-pub fn is_quit_shortcut(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> bool {
-    use iced::keyboard::{Key, Modifiers};
-    modifiers == Modifiers::CTRL
-        && matches!(key.as_ref(), Key::Character(c) if c.eq_ignore_ascii_case("q"))
 }
 
 #[cfg(test)]
 mod tests {
     use futures::StreamExt;
-    use iced::keyboard::key::Named;
-    use iced::keyboard::{Key, Modifiers};
+    use tokio::sync::mpsc::UnboundedReceiver;
 
     use super::*;
 
     fn deps(dir: &tempfile::TempDir) -> Deps {
-        Deps::new(SettingsStore::new(dir.path().join("settings.toml")))
+        Deps::new(&AppDirs::in_profile(dir.path()))
     }
 
     fn app() -> (App, tempfile::TempDir) {
@@ -564,12 +793,16 @@ mod tests {
         let id = window::Id::unique();
         assert_eq!(
             app.update(Message::WindowOpened(WindowKind::Main, id)),
-            [Effect::DetectTheme, Effect::FocusWindow(id)]
+            [
+                Effect::DetectTheme,
+                Effect::ReadGeometry(id),
+                Effect::FocusWindow(id)
+            ]
         );
         id
     }
 
-    fn with_core(app: &mut App) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
+    fn with_core(app: &mut App) -> UnboundedReceiver<Command> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         assert_eq!(app.update(Message::Core(worker::Event::Ready(tx))), []);
         rx
@@ -580,29 +813,18 @@ mod tests {
     fn windows_use_the_desktop_entry_id() {
         for kind in WindowKind::ALL {
             assert_eq!(
-                kind.settings().platform_specific.application_id,
+                kind.settings(None).platform_specific.application_id,
                 parley_core::dirs::APP_ID
             );
         }
     }
 
     #[test]
-    fn boot_opens_window_and_reconciles_login_item() {
+    fn boot_opens_main_window() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             App::boot(deps(&dir)).1,
             [Effect::OpenWindow(WindowKind::Main)]
-        );
-
-        let mut managed = deps(&dir);
-        managed.options.manage_login_items = true;
-        managed.settings.start_at_login = true;
-        assert_eq!(
-            App::boot(managed).1,
-            [
-                Effect::OpenWindow(WindowKind::Main),
-                Effect::ApplyStartAtLogin(true)
-            ]
         );
     }
 
@@ -635,19 +857,18 @@ mod tests {
     fn background_launch_never_takes_focus() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App::new(Deps {
-            options: Options {
-                background: true,
-                ..Options::default()
-            },
+            background: true,
             ..deps(&dir)
         });
         app.update(Message::Activate);
+        let id = window::Id::unique();
         assert_eq!(
-            app.update(Message::WindowOpened(
-                WindowKind::Main,
-                window::Id::unique()
-            )),
-            [Effect::DetectTheme, Effect::ReturnFocus]
+            app.update(Message::WindowOpened(WindowKind::Main, id)),
+            [
+                Effect::DetectTheme,
+                Effect::ReadGeometry(id),
+                Effect::ReturnFocus
+            ]
         );
         assert_eq!(app.update(Message::Activate), []);
     }
@@ -705,7 +926,7 @@ mod tests {
         let id = window::Id::unique();
         assert_eq!(
             app.update(Message::WindowOpened(WindowKind::Main, id)),
-            [Effect::FocusWindow(id)]
+            [Effect::ReadGeometry(id), Effect::FocusWindow(id)]
         );
     }
 
@@ -765,13 +986,13 @@ mod tests {
     #[test]
     fn quit_before_core_ready_stops_core_once_ready() {
         let (mut app, _dir) = app();
-        app.update(Message::StartAtLoginToggled(true));
+        app.update(Message::ThemeChanged(ThemePreference::Dark));
         assert_eq!(app.update(Message::Quit), [Effect::StartQuitTimer]);
         let mut rx = with_core(&mut app);
         assert_eq!(
             rx.try_recv().unwrap(),
             Command::SaveSettings(Settings {
-                start_at_login: true,
+                theme: ThemePreference::Dark,
                 ..Settings::default()
             })
         );
@@ -795,7 +1016,10 @@ mod tests {
     fn save_failure_is_shown_until_next_save() {
         let (mut app, _dir) = app();
         let _rx = with_core(&mut app);
-        app.update(Message::Core(worker::Event::SaveFailed("disk full".into())));
+        app.update(Message::Core(worker::Event::SaveFailed(
+            SaveScope::Settings,
+            "disk full".into(),
+        )));
         assert_eq!(app.save_error.as_deref(), Some("disk full"));
         app.update(Message::ThemeChanged(ThemePreference::Dark));
         assert_eq!(app.save_error, None);
@@ -845,50 +1069,311 @@ mod tests {
     }
 
     #[test]
-    fn toggle_start_at_login_saves_via_core_and_applies() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(Deps {
-            options: Options {
-                manage_login_items: true,
-                ..Options::default()
-            },
-            ..deps(&dir)
-        });
-        let mut rx = with_core(&mut app);
+    fn ctrl_q_quits() {
+        let (mut app, _dir) = app();
+        let id = open(&mut app);
         assert_eq!(
-            app.update(Message::StartAtLoginToggled(true)),
-            [Effect::ApplyStartAtLogin(true)]
+            app.update(Message::Shortcut(id, Shortcut::Quit)),
+            [Effect::CloseWindow(id), Effect::StartQuitTimer]
         );
-        assert!(app.settings().start_at_login);
+    }
+
+    const MOVED: Point = Point::new(40.0, 50.0);
+    const RESIZED: Size = Size::new(900.0, 650.0);
+
+    fn saved_window(rx: &mut UnboundedReceiver<Command>) -> Option<WindowGeometry> {
+        match rx.try_recv() {
+            Ok(Command::SaveWindow(window)) => Some(window),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn burst_of_moves_and_resizes_is_saved_once() {
+        let (mut app, _dir) = app();
+        let mut rx = with_core(&mut app);
+        let id = open(&mut app);
+        place(&mut app, id, geometry::DEFAULT_SIZE, Some(Point::ORIGIN));
+        for x in [10.0, 20.0, 40.0] {
+            assert_eq!(
+                app.update(Message::WindowMoved(id, Point::new(x, 50.0))),
+                [Effect::ScheduleGeometrySave]
+            );
+        }
         assert_eq!(
-            rx.try_recv().unwrap(),
-            Command::SaveSettings(Settings {
-                start_at_login: true,
-                ..Settings::default()
+            app.update(Message::WindowResized(id, RESIZED)),
+            [Effect::ScheduleGeometrySave]
+        );
+        assert_eq!(app.update(Message::WindowResized(id, RESIZED)), []);
+        assert!(rx.try_recv().is_err(), "nothing saved before the delay");
+
+        app.update(Message::GeometrySettled);
+        assert_eq!(
+            saved_window(&mut rx),
+            Some(WindowGeometry {
+                width: RESIZED.width,
+                height: RESIZED.height,
+                x: Some(MOVED.x),
+                y: Some(MOVED.y),
+                scale: position_scale(1.0),
             })
         );
+        app.update(Message::GeometrySettled);
+        app.update(Message::CloseRequested(id));
+        assert!(rx.try_recv().is_err(), "saved once");
+    }
+
+    /// Answers a geometry reading that started now.
+    fn place(app: &mut App, id: window::Id, size: Size, position: Option<Point>) -> Vec<Effect> {
+        let placement = Placement {
+            size,
+            position,
+            scale: 1.0,
+            as_of: app.geometry_events,
+        };
+        app.update(Message::WindowPlaced(id, placement))
     }
 
     #[test]
-    fn toggle_in_isolated_profile_leaves_login_items_alone() {
+    fn outdated_readings_are_repeated() {
         let (mut app, _dir) = app();
-        let _rx = with_core(&mut app);
-        assert_eq!(app.update(Message::StartAtLoginToggled(true)), []);
+        let mut rx = with_core(&mut app);
+        let id = open(&mut app);
+        let outdated = Message::WindowPlaced(
+            id,
+            Placement {
+                size: geometry::DEFAULT_SIZE,
+                position: None,
+                scale: 1.0,
+                as_of: app.geometry_events,
+            },
+        );
+        // Not tracked yet; the reading on its way is repeated instead.
+        assert_eq!(app.update(Message::WindowResized(id, RESIZED)), []);
+        assert_eq!(app.update(outdated.clone()), [Effect::ReadGeometry(id)]);
+        assert_eq!(place(&mut app, id, RESIZED, Some(Point::ORIGIN)), []);
+
+        // Nor may it overwrite a newer position.
+        app.update(Message::WindowMoved(id, MOVED));
+        assert_eq!(app.update(outdated), [Effect::ReadGeometry(id)]);
+        app.update(Message::GeometrySettled);
+        let saved = saved_window(&mut rx).expect("saved");
+        assert_eq!((saved.width, saved.height), (RESIZED.width, RESIZED.height));
+        assert_eq!((saved.x, saved.y), (Some(MOVED.x), Some(MOVED.y)));
     }
 
     #[test]
-    fn quit_shortcut_is_ctrl_q() {
-        let q = Key::Character("q".into());
-        assert!(is_quit_shortcut(&q, Modifiers::CTRL));
-        assert!(is_quit_shortcut(
-            &Key::Character("Q".into()),
-            Modifiers::CTRL
+    fn scale_change_reads_the_geometry_again() {
+        let (mut app, _dir) = app();
+        let id = open(&mut app);
+        assert_eq!(app.update(Message::WindowRescaled(id, 2.0)), []);
+        place(&mut app, id, RESIZED, Some(MOVED));
+        assert_eq!(
+            app.update(Message::WindowRescaled(id, 1.0)),
+            [Effect::ReadGeometry(id)]
+        );
+        assert_eq!(
+            place(&mut app, id, RESIZED, Some(Point::ORIGIN)),
+            [Effect::ScheduleGeometrySave]
+        );
+    }
+
+    #[test]
+    fn closing_saves_pending_geometry() {
+        for close in [
+            Message::CloseRequested as fn(window::Id) -> Message,
+            Message::WindowClosed,
+            |_| Message::Quit,
+        ] {
+            let (mut app, _dir) = app();
+            let mut rx = with_core(&mut app);
+            let id = open(&mut app);
+            place(&mut app, id, RESIZED, None);
+            app.update(Message::WindowMoved(id, MOVED));
+            app.update(close(id));
+            let saved = saved_window(&mut rx).expect("saved on close");
+            assert_eq!((saved.x, saved.y), (Some(MOVED.x), Some(MOVED.y)));
+        }
+    }
+
+    #[test]
+    fn failed_save_is_retried_on_close_or_quit() {
+        for retry in [Message::CloseRequested as fn(window::Id) -> Message, |_| {
+            Message::Quit
+        }] {
+            let (mut app, _dir) = app();
+            let mut rx = with_core(&mut app);
+            let id = open(&mut app);
+            app.update(Message::ThemeChanged(ThemePreference::Dark));
+            assert!(matches!(rx.try_recv(), Ok(Command::SaveSettings(_))));
+            app.update(Message::Core(worker::Event::SaveFailed(
+                SaveScope::Settings,
+                "busy".into(),
+            )));
+            app.update(retry(id));
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Command::SaveSettings(settings)) if settings.theme == ThemePreference::Dark
+            ));
+            assert!(!matches!(rx.try_recv(), Ok(Command::SaveSettings(_))));
+        }
+    }
+
+    #[test]
+    fn correcting_the_opening_position_is_not_a_change() {
+        let (mut app, _dir) = app();
+        let mut rx = with_core(&mut app);
+        let id = open(&mut app);
+        let placement = |position, app: &App| Placement {
+            size: geometry::DEFAULT_SIZE,
+            position: Some(position),
+            scale: 1.0,
+            as_of: app.geometry_events,
+        };
+        let opened = placement(Point::ORIGIN, &app);
+        assert_eq!(
+            app.track_opened(id, &opened, Some(MOVED)),
+            [Effect::MoveWindow(id, MOVED)]
+        );
+        assert_eq!(app.update(Message::WindowMoved(id, MOVED)), []);
+        let moved = placement(MOVED, &app);
+        assert_eq!(app.track_opened(id, &moved, Some(MOVED)), [], "only once");
+        app.update(Message::CloseRequested(id));
+        assert_eq!(saved_window(&mut rx), None);
+    }
+
+    #[test]
+    fn failed_geometry_save_is_retried_alone() {
+        let (mut app, _dir) = app();
+        let mut rx = with_core(&mut app);
+        let id = open(&mut app);
+        place(&mut app, id, geometry::DEFAULT_SIZE, Some(MOVED));
+        app.update(Message::WindowResized(id, RESIZED));
+        app.update(Message::GeometrySettled);
+        let first = saved_window(&mut rx);
+        assert!(first.is_some());
+        let failed = worker::Event::SaveFailed(SaveScope::Window, "busy".into());
+        app.update(Message::Core(failed));
+        app.update(Message::CloseRequested(id));
+        assert_eq!(saved_window(&mut rx), first);
+    }
+
+    #[test]
+    fn untouched_and_other_windows_save_nothing() {
+        let (mut app, _dir) = app();
+        let mut rx = with_core(&mut app);
+        let main = open(&mut app);
+        place(&mut app, main, geometry::DEFAULT_SIZE, Some(MOVED));
+        let about = open_about(&mut app);
+        assert_eq!(app.update(Message::WindowMoved(about, MOVED)), []);
+        assert_eq!(app.update(Message::WindowResized(about, RESIZED)), []);
+        app.update(Message::CloseRequested(about));
+        app.update(Message::CloseRequested(main));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn main_window_reopens_with_its_geometry() {
+        let saved = WindowGeometry {
+            width: RESIZED.width,
+            height: RESIZED.height,
+            x: None,
+            y: None,
+            scale: None,
+        };
+        let main = WindowKind::Main.settings(Some(saved));
+        assert_eq!(main.size, RESIZED);
+        assert_eq!(main.min_size, Some(geometry::MIN_SIZE));
+        assert_ne!(WindowKind::About.settings(Some(saved)).size, RESIZED);
+    }
+
+    #[test]
+    fn settings_open_and_close_paths() {
+        let (mut app, _dir) = app();
+        let id = open(&mut app);
+        for open in [
+            Message::OpenSettings,
+            Message::Shortcut(id, Shortcut::Settings),
+        ] {
+            for close in [
+                Message::CloseSettings,
+                Message::Shortcut(id, Shortcut::Escape),
+            ] {
+                app.update(open.clone());
+                assert!(app.settings_open, "{open:?}");
+                app.update(close.clone());
+                assert!(!app.settings_open, "{close:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_view_survives_reopening_the_window() {
+        let (mut app, _dir) = app();
+        let id = open(&mut app);
+        app.update(Message::OpenSettings);
+        app.update(Message::CloseRequested(id));
+        open(&mut app);
+        assert!(app.settings_open);
+    }
+
+    #[test]
+    fn shortcuts_in_the_about_window() {
+        let (mut app, _dir) = app();
+        let about = open_about(&mut app);
+        assert_eq!(
+            app.update(Message::Shortcut(about, Shortcut::Settings)),
+            [Effect::OpenWindow(WindowKind::Main)]
+        );
+        app.update(Message::Shortcut(about, Shortcut::Escape));
+        assert!(app.settings_open, "Esc belongs to the About window");
+    }
+
+    #[test]
+    fn logged_name_has_no_payload() {
+        let error = Message::Core(worker::Event::SaveFailed(
+            SaveScope::Settings,
+            "secret".into(),
         ));
-        assert!(!is_quit_shortcut(&q, Modifiers::CTRL | Modifiers::SHIFT));
-        assert!(!is_quit_shortcut(&q, Modifiers::empty()));
-        assert!(!is_quit_shortcut(
-            &Key::Named(Named::Escape),
-            Modifiers::CTRL
+        assert_eq!(error.name(), "Core");
+        assert_eq!(Message::Quit.name(), "Quit");
+    }
+
+    #[test]
+    fn events_become_messages() {
+        use iced::event::Status;
+        use iced::keyboard::key::Named;
+
+        let id = window::Id::unique();
+        let escape = iced_test::simulator::press_key(Named::Escape, None);
+        assert!(matches!(
+            on_event(escape.clone(), Status::Ignored, id),
+            Some(Message::Shortcut(i, Shortcut::Escape)) if i == id
+        ));
+        assert!(on_event(escape, Status::Captured, id).is_none());
+        let command_comma = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Character(",".into()),
+            modified_key: iced::keyboard::Key::Character(",".into()),
+            physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::Comma),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::COMMAND,
+            text: Some(",".into()),
+            repeat: false,
+        });
+        assert!(
+            matches!(
+                on_event(command_comma, Status::Captured, id),
+                Some(Message::Shortcut(_, Shortcut::Settings))
+            ),
+            "works while a text field has the focus"
+        );
+        assert!(matches!(
+            on_event(
+                iced::Event::Window(window::Event::Moved(MOVED)),
+                Status::Ignored,
+                id
+            ),
+            Some(Message::WindowMoved(i, MOVED)) if i == id
         ));
     }
 
@@ -908,6 +1393,97 @@ mod tests {
 
     fn finds(app: &App, id: window::Id, text: &str) -> bool {
         iced_test::simulator(app.view(id)).find(text).is_ok()
+    }
+
+    /// Clicks `text` and returns the messages it sends.
+    fn click(app: &App, id: window::Id, text: &str) -> Vec<Message> {
+        let mut ui = iced_test::simulator(app.view(id));
+        ui.click(text).unwrap();
+        ui.into_messages().collect()
+    }
+
+    #[test]
+    fn main_window_shows_sidebar_and_empty_pane() {
+        let (mut app, _dir) = app();
+        let id = open(&mut app);
+        for text in ["No chats yet", "No chat selected", "⚙ Settings"] {
+            assert!(finds(&app, id, text), "{text}");
+        }
+        assert!(matches!(
+            click(&app, id, "⚙ Settings")[..],
+            [Message::OpenSettings]
+        ));
+    }
+
+    #[test]
+    fn settings_view_shows_sections_and_buttons() {
+        let (mut app, _dir) = app();
+        let id = open(&mut app);
+        app.update(Message::OpenSettings);
+        let log_dir = app.log_dir.display().to_string();
+        let version = ui::about::VERSION_LABEL;
+        for text in [
+            "Appearance",
+            "Diagnostics",
+            "About",
+            &log_dir,
+            version,
+            "⚙ Settings",
+        ] {
+            assert!(finds(&app, id, text), "{text}");
+        }
+        assert!(!finds(&app, id, "No chat selected"));
+        assert!(matches!(
+            click(&app, id, ui::about::TITLE)[..],
+            [Message::ShowWindow(WindowKind::About)]
+        ));
+        assert!(matches!(
+            click(&app, id, "Close")[..],
+            [Message::CloseSettings]
+        ));
+    }
+
+    /// Picks the last theme with the mouse and saves it through the core.
+    #[test]
+    fn theme_picker_saves_through_the_core() {
+        let (mut app, _dir) = app();
+        let mut rx = with_core(&mut app);
+        let id = open(&mut app);
+        app.update(Message::OpenSettings);
+        let mut ui = iced_test::simulator(app.view(id));
+        // The picker's own texts are not selectable: go by its label's position.
+        let label = ui.find("Theme").unwrap().bounds();
+        let picker = Point::new(label.x + label.width + 30.0, label.center_y());
+        ui.point_at(picker);
+        ui.simulate(iced_test::simulator::click());
+        // One row per theme below the picker, each as high as the picker.
+        let dark = picker + iced::Vector::new(0.0, 3.0 * (label.height + 10.0));
+        ui.point_at(dark);
+        let hover = iced::mouse::Event::CursorMoved { position: dark };
+        ui.simulate([iced::Event::Mouse(hover)]);
+        ui.simulate(iced_test::simulator::click());
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        for message in messages {
+            app.update(message);
+        }
+        assert_eq!(app.settings().theme, ThemePreference::Dark);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::SaveSettings(settings)) if settings.theme == ThemePreference::Dark
+        ));
+    }
+
+    #[test]
+    fn save_failure_is_shown_in_settings() {
+        let (mut app, _dir) = app();
+        let id = open(&mut app);
+        app.update(Message::OpenSettings);
+        app.update(Message::Core(worker::Event::SaveFailed(
+            SaveScope::Settings,
+            "disk full".into(),
+        )));
+        assert!(finds(&app, id, "Could not save settings: disk full"));
     }
 
     #[test]
@@ -950,16 +1526,14 @@ mod tests {
             "main window untouched"
         );
         assert_eq!(app.title(id), ui::about::TITLE);
-        let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
-        assert!(finds(&app, id, &version), "About shows {version}");
+        let version = ui::about::VERSION_LABEL;
+        assert!(finds(&app, id, version), "About shows {version}");
         assert_eq!(
             app.update(Message::ShowWindow(WindowKind::About)),
             [Effect::FocusWindow(id)]
         );
 
-        let mut ui = iced_test::simulator(app.view(id));
-        ui.click("Close").unwrap();
-        for message in ui.into_messages() {
+        for message in click(&app, id, "Close") {
             assert_eq!(app.update(message), [Effect::CloseWindow(id)]);
         }
         assert_eq!(app.lifecycle, Lifecycle::Running);

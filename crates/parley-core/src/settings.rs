@@ -1,19 +1,36 @@
 //! User settings persisted as TOML.
 
+use std::hash::{Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 /// Non-secret user settings. Missing keys take their default; unknown keys are ignored.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Register the app with the OS login items.
-    pub start_at_login: bool,
-    #[serde(deserialize_with = "lenient_theme")]
+    #[serde(deserialize_with = "lenient")]
     pub theme: ThemePreference,
+    /// Main window size and position; `None` until the user changes them.
+    #[serde(deserialize_with = "lenient")]
+    pub window: Option<WindowGeometry>,
+}
+
+/// Main window geometry in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    pub width: f32,
+    pub height: f32,
+    /// Position; absent where the platform does not report it (Wayland).
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    /// Windows: scale of the monitor `x` and `y` were reported on. Times this
+    /// they are physical pixels.
+    pub scale: Option<f32>,
 }
 
 /// Window theme. Unknown values in the file fall back to [`ThemePreference::System`].
@@ -31,13 +48,13 @@ impl ThemePreference {
     pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 }
 
-/// Any value other than `"light"` or `"dark"` (including non-strings) is `System`.
-fn lenient_theme<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ThemePreference, D::Error> {
-    Ok(match toml::Value::deserialize(d)? {
-        toml::Value::String(s) if s == "light" => ThemePreference::Light,
-        toml::Value::String(s) if s == "dark" => ThemePreference::Dark,
-        _ => ThemePreference::System,
-    })
+/// A value that does not fit takes its default instead of failing the file.
+fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    Ok(toml::Value::deserialize(d)?.try_into().unwrap_or_default())
 }
 
 impl std::fmt::Display for ThemePreference {
@@ -50,81 +67,221 @@ impl std::fmt::Display for ThemePreference {
     }
 }
 
+/// Sets or removes a number and keeps the comments around it.
+fn set_number(table: &mut dyn toml_edit::TableLike, key: &str, number: Option<f32>) {
+    let Some(number) = number else {
+        table.remove(key);
+        return;
+    };
+    let mut value = toml_edit::Value::from(f64::from(number));
+    match table.get_mut(key) {
+        // `insert` would drop the comment above the key.
+        Some(item) => {
+            if let Some(old) = item.as_value() {
+                *value.decor_mut() = old.decor().clone();
+            }
+            *item = value.into();
+        }
+        None => {
+            table.insert(key, value.into());
+        }
+    }
+}
+
 /// Loads and saves [`Settings`] at a fixed path.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct SettingsStore {
     path: PathBuf,
+    /// The file could not be read, or not be set aside: [`Self::save`] must set
+    /// it aside before replacing it. Shared by clones.
+    set_aside_pending: Arc<AtomicBool>,
+}
+
+/// By path, which identifies the store.
+impl Hash for SettingsStore {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.path.hash(state);
+    }
 }
 
 impl SettingsStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            set_aside_pending: Arc::default(),
+        }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Loads the settings. A missing or unreadable file yields defaults; a file that
-    /// fails to parse is renamed to `settings.toml.corrupt-<unix seconds>` first.
+    /// Loads the settings; defaults if the file is missing or unusable. A file
+    /// that cannot be parsed is renamed to `settings.toml.corrupt-<unix seconds>`.
+    /// One that cannot be read may be fine at the next launch, so it stays until
+    /// a save replaces it, and is renamed then.
     pub fn load(&self) -> Settings {
-        let bytes = match std::fs::read(&self.path) {
-            Ok(bytes) => bytes,
+        let parsed = match self.read() {
+            Ok(bytes) => std::str::from_utf8(&bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|text| toml::from_str(text).map_err(|e| e.to_string())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Settings::default(),
             Err(e) => {
-                tracing::warn!(path = %self.path.display(), error = %e, "cannot read settings, using defaults");
+                self.set_aside_pending.store(true, Ordering::Relaxed);
+                tracing::warn!(
+                    path = %self.path.display(),
+                    error = %e,
+                    "settings file cannot be read, using defaults"
+                );
                 return Settings::default();
             }
         };
-        let parsed = std::str::from_utf8(&bytes)
-            .map_err(|e| e.to_string())
-            .and_then(|text| toml::from_str(text).map_err(|e| e.to_string()));
         match parsed {
             Ok(settings) => settings,
             Err(e) => {
                 let backup = self.quarantine();
+                self.set_aside_pending
+                    .store(backup.is_err(), Ordering::Relaxed);
                 tracing::warn!(
                     path = %self.path.display(),
-                    backup = ?backup.as_ref().map(|p| p.display().to_string()),
+                    ?backup,
                     error = %e,
-                    "settings file is corrupt, using defaults"
+                    "settings file is unusable, using defaults"
                 );
                 Settings::default()
             }
         }
     }
 
-    /// Writes the settings atomically: a temp file in the same directory is
-    /// fully written and synced, then renamed over the settings file.
+    /// Replaces the file with the settings. A file that was unusable when loaded,
+    /// or is broken now, is set aside first.
     pub fn save(&self, settings: &Settings) -> io::Result<()> {
-        let dir = self
-            .path
-            .parent()
-            .ok_or_else(|| io::Error::other("settings path has no parent directory"))?;
-        std::fs::create_dir_all(dir)?;
+        let is_broken = || {
+            self.read_document()
+                .is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
+        };
+        let set_aside = self.set_aside_pending.load(Ordering::Relaxed) || is_broken();
         let text = toml::to_string_pretty(settings).map_err(io::Error::other)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(text.as_bytes())?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(&self.path).map_err(|e| e.error)?;
+        self.write(&text, set_aside)?;
+        self.set_aside_pending.store(false, Ordering::Relaxed);
         Ok(())
     }
 
-    fn quarantine(&self) -> Option<PathBuf> {
+    /// Updates only the window geometry and keeps the rest of the file, comments
+    /// included. Fails if the file is unusable: this is saved without the user
+    /// changing a setting, so it must not replace it.
+    pub fn save_window(&self, window: WindowGeometry) -> io::Result<()> {
+        let mut file = self.read_document()?;
+        let item = file.entry("window").or_insert_with(toml_edit::table);
+        if !item.is_table_like() {
+            *item = toml_edit::table();
+        }
+        if let Some(table) = item.as_table_like_mut() {
+            for (key, number) in [
+                ("width", Some(window.width)),
+                ("height", Some(window.height)),
+                ("x", window.x),
+                ("y", window.y),
+                ("scale", window.scale),
+            ] {
+                set_number(table, key, number);
+            }
+        }
+        self.write(&file.to_string(), false)
+    }
+
+    /// The file as it is now; empty if missing, `InvalidData` if not TOML.
+    fn read_document(&self) -> io::Result<toml_edit::DocumentMut> {
+        let bytes = match self.read() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(toml_edit::DocumentMut::default());
+            }
+            result => result?,
+        };
+        std::str::from_utf8(&bytes)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+            .parse()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    /// Writes atomically: a temp file in the same directory is fully written
+    /// and synced, then renamed over the settings file. With `set_aside` the old
+    /// file is kept under another name, but only once the new one is ready.
+    fn write(&self, text: &str, set_aside: bool) -> io::Result<()> {
+        // Follow a link (dotfiles) instead of replacing it.
+        let path = self.target();
+        let dir = path
+            .parent()
+            .ok_or_else(|| io::Error::other("settings path has no parent directory"))?;
+        std::fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(text.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        if set_aside {
+            match self.quarantine() {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        tmp.persist(&path).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    /// Retries briefly: on Windows a virus scanner or backup tool may hold the
+    /// file open.
+    fn read(&self) -> io::Result<Vec<u8>> {
+        for _ in 0..3 {
+            match std::fs::read(&self.path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                result => return result,
+            }
+        }
+        std::fs::read(&self.path)
+    }
+
+    /// The file behind the path, if that is a link. It need not exist: a broken
+    /// one was set aside.
+    fn target(&self) -> PathBuf {
+        let mut path = self.path.clone();
+        // Bounded in case links form a loop.
+        for _ in 0..16 {
+            match std::fs::read_link(&path) {
+                Ok(link) => path = path.with_file_name("").join(link),
+                Err(_) => break,
+            }
+        }
+        path
+    }
+
+    fn quarantine(&self) -> io::Result<PathBuf> {
+        let path = self.target();
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let mut name = self.path.file_name()?.to_os_string();
+        let mut name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("settings path has no file name"))?
+            .to_os_string();
         name.push(format!(".corrupt-{secs}"));
-        let backup = self.path.with_file_name(name);
-        std::fs::rename(&self.path, &backup).ok()?;
-        Some(backup)
+        let backup = path.with_file_name(name);
+        std::fs::rename(&path, &backup)?;
+        Ok(backup)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GEOMETRY: WindowGeometry = WindowGeometry {
+        width: 900.0,
+        height: 600.0,
+        x: Some(10.0),
+        y: Some(-20.0),
+        scale: None,
+    };
 
     fn store() -> (tempfile::TempDir, SettingsStore) {
         let dir = tempfile::tempdir().unwrap();
@@ -163,19 +320,107 @@ mod tests {
     #[test]
     fn unknown_key_is_ignored() {
         let (_dir, store) = store();
-        write_raw(&store, "future_option = 3\nstart_at_login = true\n");
-        assert!(store.load().start_at_login);
+        // `start_at_login` was a setting of the imported template.
+        write_raw(
+            &store,
+            "future_option = 3\nstart_at_login = true\ntheme = \"dark\"\n",
+        );
+        assert_eq!(store.load().theme, ThemePreference::Dark);
     }
 
     #[test]
     fn save_then_load_round_trips() {
         let (_dir, store) = store();
         let settings = Settings {
-            start_at_login: true,
             theme: ThemePreference::Dark,
+            window: Some(GEOMETRY),
         };
         store.save(&settings).unwrap();
         assert_eq!(store.load(), settings);
+    }
+
+    #[test]
+    fn geometry_without_position_round_trips() {
+        let (_dir, store) = store();
+        let settings = Settings {
+            window: Some(WindowGeometry {
+                x: None,
+                y: None,
+                ..GEOMETRY
+            }),
+            ..Settings::default()
+        };
+        store.save(&settings).unwrap();
+        assert_eq!(store.load(), settings);
+    }
+
+    #[test]
+    fn saving_the_window_keeps_the_rest_of_the_file() {
+        let (_dir, store) = store();
+        store.save_window(GEOMETRY).unwrap();
+        assert_eq!(store.load().window, Some(GEOMETRY));
+
+        write_raw(
+            &store,
+            "# mine\ntheme = \"Dark\" # typo\nfuture = 3\n\n[window]\n# mine too\nx = 1 # left\nscale = 2.0\n",
+        );
+        store.save_window(GEOMETRY).unwrap();
+        assert_eq!(store.load().window, Some(GEOMETRY));
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert_eq!(
+            text,
+            "# mine\ntheme = \"Dark\" # typo\nfuture = 3\n\n[window]\n# mine too\nx = 10.0 # left\n\
+             width = 900.0\nheight = 600.0\ny = -20.0\n"
+        );
+
+        for window in ["window = 1", "window = { x = 1 }"] {
+            write_raw(&store, window);
+            store.save_window(GEOMETRY).unwrap();
+            assert_eq!(store.load().window, Some(GEOMETRY), "{window}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_file_stays_a_link() {
+        let (dir, store) = store();
+        let target = dir.path().join("dotfile.toml");
+        std::fs::write(&target, "theme = \"dark\"").unwrap();
+        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, store.path()).unwrap();
+
+        store.save_window(GEOMETRY).unwrap();
+        assert!(store.path().is_symlink());
+        assert!(std::fs::read_to_string(&target).unwrap().contains("900"));
+
+        // Setting a broken file aside keeps the link too, on load and on save.
+        std::fs::write(&target, "[broken").unwrap();
+        assert_eq!(store.load(), Settings::default());
+        store.save_window(GEOMETRY).unwrap();
+        assert!(store.path().is_symlink());
+        assert_eq!(store.load().window, Some(GEOMETRY));
+        std::fs::write(&target, "[broken").unwrap();
+        store.save(&Settings::default()).unwrap();
+        assert!(store.path().is_symlink());
+        assert_eq!(store.load(), Settings::default());
+    }
+
+    #[test]
+    fn saving_the_window_leaves_a_broken_file_alone() {
+        let (_dir, store) = store();
+        write_raw(&store, "theme = [half edited");
+        assert!(store.save_window(GEOMETRY).is_err());
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert_eq!(text, "theme = [half edited");
+
+        // Works again once the edit is finished.
+        write_raw(&store, "theme = \"dark\"");
+        store.save_window(GEOMETRY).unwrap();
+        assert_eq!(store.load().theme, ThemePreference::Dark);
+
+        write_raw(&store, "theme = [half edited");
+        store.save(&Settings::default()).unwrap();
+        assert_eq!(files(store.path().parent().unwrap()).len(), 2);
     }
 
     #[test]
@@ -184,20 +429,20 @@ mod tests {
         store.save(&Settings::default()).unwrap();
         store
             .save(&Settings {
-                start_at_login: true,
+                theme: ThemePreference::Dark,
                 ..Settings::default()
             })
             .unwrap();
         let dir = store.path().parent().unwrap();
         assert_eq!(files(dir), ["settings.toml"]);
         let text = std::fs::read_to_string(store.path()).unwrap();
-        assert_eq!(text, "start_at_login = true\ntheme = \"system\"\n");
+        assert_eq!(text, "theme = \"dark\"\n");
     }
 
     #[test]
     fn corrupt_file_is_kept_aside_and_defaults_used() {
         let (_dir, store) = store();
-        write_raw(&store, "start_at_login = [not toml");
+        write_raw(&store, "theme = [not toml");
         let dir = store.path().parent().unwrap();
 
         assert_eq!(store.load(), Settings::default());
@@ -206,15 +451,53 @@ mod tests {
         assert_eq!(names.len(), 1, "{names:?}");
         assert!(names[0].starts_with("settings.toml.corrupt-"), "{names:?}");
         let kept = std::fs::read_to_string(dir.join(&names[0])).unwrap();
-        assert_eq!(kept, "start_at_login = [not toml");
+        assert_eq!(kept, "theme = [not toml");
     }
 
     #[test]
-    fn wrong_type_counts_as_corrupt() {
+    fn unreadable_file_is_set_aside_only_when_saving() {
         let (_dir, store) = store();
-        write_raw(&store, "start_at_login = \"yes\"");
+        // Reading a directory fails on every platform.
+        std::fs::create_dir_all(store.path()).unwrap();
+        let dir = store.path().parent().unwrap();
         assert_eq!(store.load(), Settings::default());
-        assert!(!store.path().exists());
+        assert_eq!(files(dir), ["settings.toml"]);
+        assert!(store.save_window(GEOMETRY).is_err());
+        assert_eq!(files(dir), ["settings.toml"]);
+
+        store.save(&Settings::default()).unwrap();
+        let names = files(dir);
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names[1].starts_with("settings.toml.corrupt-"), "{names:?}");
+    }
+
+    #[test]
+    fn file_that_could_not_be_set_aside_is_not_overwritten() {
+        let (_dir, store) = store();
+        write_raw(&store, "theme = \"dark\"");
+        // As after a load that could neither read nor rename the file.
+        store.set_aside_pending.store(true, Ordering::Relaxed);
+        for _ in 0..2 {
+            store.clone().save(&Settings::default()).unwrap();
+        }
+        let dir = store.path().parent().unwrap();
+        let names = files(dir);
+        assert_eq!(names.len(), 2, "set aside once: {names:?}");
+        let kept = std::fs::read_to_string(dir.join(&names[1])).unwrap();
+        assert_eq!(kept, "theme = \"dark\"");
+    }
+
+    #[test]
+    fn unusable_window_keeps_other_settings() {
+        let (_dir, store) = store();
+        for window in ["window = \"big\"", "[window]\nwidth = 900"] {
+            write_raw(&store, &format!("theme = \"dark\"\n{window}\n"));
+            let expected = Settings {
+                theme: ThemePreference::Dark,
+                window: None,
+            };
+            assert_eq!(store.load(), expected, "{window}");
+        }
     }
 
     #[test]
@@ -239,10 +522,13 @@ mod tests {
     #[test]
     fn non_string_theme_keeps_other_settings() {
         let (_dir, store) = store();
-        write_raw(&store, "start_at_login = true\ntheme = 1\n");
+        write_raw(
+            &store,
+            "theme = 1\n[window]\nwidth = 900\nheight = 600\nx = 10\ny = -20\n",
+        );
         let settings = store.load();
-        assert!(settings.start_at_login);
         assert_eq!(settings.theme, ThemePreference::System);
+        assert_eq!(settings.window, Some(GEOMETRY));
     }
 
     #[test]

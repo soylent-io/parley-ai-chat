@@ -7,17 +7,28 @@
 use futures::Stream;
 use tokio::sync::mpsc;
 
-use crate::settings::{Settings, SettingsStore};
+use crate::settings::{Settings, SettingsStore, WindowGeometry};
 
 /// UI → core requests.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Liveness probe; answered with a [`Event::State`] snapshot.
     Ping,
     /// Persist the settings.
     SaveSettings(Settings),
+    /// Persist only the main window geometry.
+    SaveWindow(WindowGeometry),
     /// Finish pending work and stop.
     Quit,
+}
+
+/// What a save command covers; the larger one includes the smaller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SaveScope {
+    /// [`Command::SaveWindow`]
+    Window,
+    /// [`Command::SaveSettings`]
+    Settings,
 }
 
 /// Snapshot of core state for the UI.
@@ -32,8 +43,8 @@ pub struct AppState {
 pub enum Event {
     Ready(mpsc::UnboundedSender<Command>),
     State(AppState),
-    /// Saving the settings failed; the message is for the user.
-    SaveFailed(String),
+    /// Saving failed; the error text is for the user.
+    SaveFailed(SaveScope, String),
     /// The worker handled [`Command::Quit`]; no more events follow.
     Stopped,
 }
@@ -60,19 +71,36 @@ impl Worker {
                     return Some(Event::State(self.state.clone()));
                 }
                 Command::SaveSettings(settings) => {
-                    let store = self.store.clone();
-                    let error =
-                        match tokio::task::spawn_blocking(move || store.save(&settings)).await {
-                            Ok(Ok(())) => continue,
-                            Ok(Err(e)) => e.to_string(),
-                            Err(e) => e.to_string(),
-                        };
-                    tracing::error!(%error, "saving settings failed");
-                    return Some(Event::SaveFailed(error));
+                    let save = move |store: SettingsStore| store.save(&settings);
+                    if let Some(failed) = self.save(SaveScope::Settings, save).await {
+                        return Some(failed);
+                    }
+                }
+                Command::SaveWindow(window) => {
+                    let save = move |store: SettingsStore| store.save_window(window);
+                    if let Some(failed) = self.save(SaveScope::Window, save).await {
+                        return Some(failed);
+                    }
                 }
                 Command::Quit => return Some(Event::Stopped),
             }
         }
+    }
+
+    /// Runs `save` on a blocking thread; returns an event if it fails.
+    async fn save(
+        &self,
+        scope: SaveScope,
+        save: impl FnOnce(SettingsStore) -> std::io::Result<()> + Send + 'static,
+    ) -> Option<Event> {
+        let store = self.store.clone();
+        let error = match tokio::task::spawn_blocking(move || save(store)).await {
+            Ok(Ok(())) => return None,
+            Ok(Err(e)) => e.to_string(),
+            Err(e) => e.to_string(),
+        };
+        tracing::error!(%error, "saving settings failed");
+        Some(Event::SaveFailed(scope, error))
     }
 }
 
@@ -101,6 +129,7 @@ pub fn run(store: SettingsStore) -> impl Stream<Item = Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::ThemePreference;
     use futures::StreamExt;
 
     async fn start(
@@ -139,7 +168,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut events, tx, store) = start(&dir).await;
         let settings = Settings {
-            start_at_login: true,
+            theme: ThemePreference::Dark,
             ..Settings::default()
         };
         tx.send(Command::SaveSettings(settings.clone())).unwrap();
@@ -159,7 +188,10 @@ mod tests {
             panic!("first event must be Ready");
         };
         tx.send(Command::SaveSettings(Settings::default())).unwrap();
-        assert!(matches!(events.next().await, Some(Event::SaveFailed(_))));
+        assert!(matches!(
+            events.next().await,
+            Some(Event::SaveFailed(SaveScope::Settings, _))
+        ));
     }
 
     #[tokio::test]

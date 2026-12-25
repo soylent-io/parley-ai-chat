@@ -14,7 +14,6 @@ publish = false
 parley-core = { path = "crates/parley-core" }
 parley-platform = { path = "crates/parley-platform" }
 
-auto-launch = "0.6"
 dark-light = "3"
 directories = "6"
 futures = "0.3"
@@ -26,6 +25,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tempfile = "3"
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
 toml = "1"
+toml_edit = "0.25"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

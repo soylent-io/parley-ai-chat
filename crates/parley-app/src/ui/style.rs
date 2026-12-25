@@ -8,6 +8,8 @@ pub struct Style {
     pub padding: f32,
     pub text_size: f32,
     pub small_text_size: f32,
+    /// Section headings.
+    pub heading_size: f32,
     pub title_size: f32,
 }
 
@@ -19,6 +21,7 @@ pub const fn for_os(os: Os) -> Style {
             padding: 20.0,
             text_size: 13.0,
             small_text_size: 11.0,
+            heading_size: 15.0,
             title_size: 20.0,
         },
         // Fluent: 14 px body, 12 px caption.
@@ -27,6 +30,7 @@ pub const fn for_os(os: Os) -> Style {
             padding: 16.0,
             text_size: 14.0,
             small_text_size: 12.0,
+            heading_size: 16.0,
             title_size: 20.0,
         },
         // GNOME/KDE: ~14.7 px (11 pt) body.
@@ -35,6 +39,7 @@ pub const fn for_os(os: Os) -> Style {
             padding: 18.0,
             text_size: 14.0,
             small_text_size: 12.0,
+            heading_size: 16.0,
             title_size: 20.0,
         },
     }

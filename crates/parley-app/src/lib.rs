@@ -1,7 +1,9 @@
 //! Parley desktop app: startup, lifecycle and UI.
 
 pub mod app;
+pub mod geometry;
 pub mod logging;
+pub mod shortcut;
 pub mod theme;
 pub mod ui;
 
@@ -12,10 +14,9 @@ use iced::Task;
 use parley_core::dirs::{APP_ID, AppDirs};
 use parley_core::launch::LaunchOptions;
 use parley_core::settings::SettingsStore;
-use parley_platform::autostart::{self, AutoLaunchItems};
 use parley_platform::single_instance::{self, Instance, InstanceKey, Request};
 
-use crate::app::{App, Deps, Message, Options};
+use crate::app::{App, Deps, Message};
 
 pub fn run() -> ExitCode {
     let launch = LaunchOptions::from_env();
@@ -73,34 +74,31 @@ pub fn run() -> ExitCode {
             .inspect_err(|e| tracing::warn!(error = %e, "single-instance listener failed"))
             .ok()
     });
-    #[cfg(target_os = "macos")]
-    if launch.background {
-        parley_platform::macos::remember_frontmost_app();
-    }
     let os_events = Arc::new(Mutex::new(Some(rx)));
 
     let result = iced::daemon(
         move || {
             #[cfg(target_os = "macos")]
             install_macos_hooks(tx.clone());
-            let (app, effects) = App::boot(Deps {
+            let (mut app, effects) = App::boot(Deps {
                 store: store.clone(),
                 settings: settings.clone(),
-                options: Options {
-                    manage_login_items: launch.profile_dir.is_none(),
-                    background: launch.background,
-                },
+                log_dir: dirs.log_dir(),
+                background: launch.background,
                 instance: instance.clone(),
             });
             let events = os_events.lock().ok().and_then(|mut rx| rx.take());
             let task = Task::batch(
-                [App::perform(effects)]
+                [app.perform(effects)]
                     .into_iter()
                     .chain(events.map(Task::stream)),
             );
             (app, task)
         },
-        |app: &mut App, message| App::perform(app.update(message)),
+        |app: &mut App, message| {
+            let effects = app.update(message);
+            app.perform(effects)
+        },
         App::view,
     )
     .title(App::title)
@@ -121,16 +119,6 @@ pub fn run() -> ExitCode {
     };
     logging::flush();
     code
-}
-
-/// Makes the OS login item (named by the app id) match the setting. Blocking.
-pub(crate) fn reconcile_start_at_login(enabled: bool) -> std::io::Result<autostart::Reconciled> {
-    let items = AutoLaunchItems::for_current_exe(APP_ID)?;
-    let change = autostart::reconcile(enabled, &items)?;
-    if change != autostart::Reconciled::Unchanged {
-        tracing::info!(?change, "login item reconciled with settings");
-    }
-    Ok(change)
 }
 
 #[cfg(target_os = "macos")]

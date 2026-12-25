@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 /// Keeps all app state (settings, logs, single-instance socket) under this
-/// directory and leaves OS login items alone. Used by tests and `cargo xtask`.
+/// directory. Used by tests and `cargo xtask`.
 pub const PROFILE_DIR_ENV: &str = "PARLEY_PROFILE_DIR";
-/// `1` opens the main window without taking focus (macOS only).
+/// `1` opens windows without keeping keyboard focus.
 pub const BACKGROUND_ENV: &str = "PARLEY_BACKGROUND";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

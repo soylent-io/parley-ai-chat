@@ -11,8 +11,8 @@ use crate::app::{Message, WindowKind};
 pub const TITLE: &str = "About Parley";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const VERSION_LABEL: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
-const COPYRIGHT: &str = "© soylent.io · MIT License";
+pub(crate) const VERSION_LABEL: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
+pub(super) const COPYRIGHT: &str = "© soylent.io · MIT License";
 
 /// Main third-party components and their licenses.
 const THIRD_PARTY: &[&str] = &[
@@ -23,7 +23,6 @@ const THIRD_PARTY: &[&str] = &[
     "toml — MIT OR Apache-2.0",
     "directories — MIT OR Apache-2.0",
     "dark-light — MIT OR Apache-2.0",
-    "auto-launch — MIT",
     "interprocess — 0BSD OR Apache-2.0",
 ];
 

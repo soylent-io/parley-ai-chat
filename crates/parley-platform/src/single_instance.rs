@@ -79,7 +79,7 @@ pub struct InstanceKey {
 impl InstanceKey {
     /// Per-user key. Linux: `$XDG_RUNTIME_DIR/<app_id>.sock`, else
     /// `<private_dir>/instance.sock`. macOS: always `<private_dir>/instance.sock`
-    /// (`$TMPDIR` differs between Finder and login-item launches). Windows: a
+    /// (`$TMPDIR` can differ between launches). Windows: a
     /// named pipe per user SID (else user name, else private dir).
     pub fn for_app(app_id: &str, private_dir: &Path) -> Self {
         #[cfg(unix)]

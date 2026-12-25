@@ -8,7 +8,6 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
-auto-launch.workspace = true
 interprocess.workspace = true
 tracing.workspace = true
 

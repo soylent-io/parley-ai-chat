@@ -8,20 +8,19 @@ use std::time::{Duration, Instant};
 
 use iced::{Size, Theme};
 use parley_app::app::{App, Deps, Message, WindowKind};
-use parley_core::settings::SettingsStore;
+use parley_app::geometry;
+use parley_core::dirs::AppDirs;
 
 #[test]
 #[ignore = "manual benchmark"]
 fn main_window_redraw_time() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = App::new(Deps::new(SettingsStore::new(
-        dir.path().join("settings.toml"),
-    )));
+    let mut app = App::new(Deps::new(&AppDirs::in_profile(dir.path())));
     let id = iced::window::Id::unique();
     app.update(Message::WindowOpened(WindowKind::Main, id));
 
     for (label, size) in [
-        ("480x360 @2x", Size::new(480.0, 360.0)),
+        ("1000x700 @2x", geometry::DEFAULT_SIZE),
         ("1920x1080 @2x (4K)", Size::new(1920.0, 1080.0)),
     ] {
         let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, app.view(id));
