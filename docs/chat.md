@@ -19,6 +19,14 @@ The first message names the chat, unless you renamed it. Text you have not sent 
 - **Thinking:** some models send their reasoning. Click "Thinking…" or "Thought" above the answer to read it.
 - **Tokens:** the line below a reply shows the model and the tokens it reported, for example "llama3.2 · 1.2k in · 340 out".
 
+## Edit and regenerate
+
+- **Edit** below your message opens it for changes. Enter or **Save & send** sends it again, Shift-Enter starts a new line, Esc or **Cancel** leaves everything as it was. Attachments can be removed, not added.
+- Sending deletes all messages after the edited one and asks first if there is more than its reply. The message keeps its place, and the chat its name.
+- **Regenerate** below the last reply replaces it with a new one, using the chat's current provider and model.
+- A chat is one line of messages: there are no branches, and deleted messages and earlier replies cannot be brought back.
+- Neither is offered while a reply streams. A change you have not sent stays with its chat until Parley quits.
+
 ## Copy, links and scrolling
 
 - **Copy** below a message copies its text; for replies that is the Markdown source. **Copy** on a code block copies only the code. Text cannot be selected with the mouse.
