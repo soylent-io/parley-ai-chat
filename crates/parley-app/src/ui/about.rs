@@ -28,6 +28,12 @@ const THIRD_PARTY: &[&str] = &[
     "interprocess — 0BSD OR Apache-2.0",
     "tray-icon — MIT OR Apache-2.0",
     "ksni — Unlicense",
+    "genai — MIT OR Apache-2.0",
+    "reqwest — MIT OR Apache-2.0",
+    "rustls — Apache-2.0 OR ISC OR MIT",
+    "keyring — MIT OR Apache-2.0",
+    "opener — MIT OR Apache-2.0",
+    "jiff — Unlicense OR MIT",
 ];
 
 pub fn view<'a>() -> Element<'a, Message> {

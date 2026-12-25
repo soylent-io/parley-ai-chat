@@ -15,6 +15,7 @@ use iced::{Element, Length};
 use parley_core::settings::Settings;
 
 use crate::app::Message;
+use crate::providers::Providers;
 use crate::sidebar::{Sidebar, title};
 use confirm::Confirm;
 use style::STYLE;
@@ -31,6 +32,7 @@ pub struct MainView<'a> {
     pub dialog: Option<&'a Confirm>,
     pub settings_open: bool,
     pub settings: &'a Settings,
+    pub providers: &'a Providers,
     pub log_dir: &'a Path,
     pub save_error: Option<&'a str>,
     pub window_section: settings::WindowSection,

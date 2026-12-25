@@ -4,6 +4,7 @@ pub mod app;
 pub mod background;
 pub mod geometry;
 pub mod logging;
+pub mod providers;
 pub mod shortcut;
 pub mod sidebar;
 pub mod theme;
@@ -14,6 +15,7 @@ mod window_icon;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
+use futures::FutureExt;
 use iced::Task;
 use parley_core::dirs::{APP_ID, AppDirs};
 use parley_core::launch::LaunchOptions;
@@ -22,6 +24,8 @@ use parley_core::settings::SettingsStore;
 use parley_platform::single_instance::{self, Instance, InstanceKey, Request};
 
 use crate::app::{App, Deps, Message};
+use crate::background::ShutdownHooks;
+use crate::providers::Services;
 
 pub fn run() -> ExitCode {
     let launch = LaunchOptions::from_env();
@@ -79,6 +83,10 @@ pub fn run() -> ExitCode {
             .inspect_err(|e| tracing::warn!(error = %e, "single-instance listener failed"))
             .ok()
     });
+    let services = Services::system();
+    let mut shutdown_hooks = ShutdownHooks::default();
+    let key_changes = services.clone();
+    shutdown_hooks.register(move || key_changes.clone().changes_finished().boxed());
     let os_events = Arc::new(Mutex::new(Some(rx)));
 
     let result = iced::daemon(
@@ -89,6 +97,8 @@ pub fn run() -> ExitCode {
                 store: store.clone(),
                 settings: settings.clone(),
                 background: launch.background,
+                services: services.clone(),
+                shutdown_hooks: shutdown_hooks.clone(),
                 instance: instance.clone(),
                 tray: tray_factory(tx.clone()),
                 ..Deps::new(&dirs)

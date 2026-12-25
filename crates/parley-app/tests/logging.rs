@@ -12,6 +12,7 @@ fn creates_log_file_in_data_dir() {
     logging::init(&dirs.log_dir()).unwrap();
     let key = parley_core::Redacted::new("sk-secret");
     tracing::info!(%key, ?key, "hello from the log test");
+    tracing::error!(target: "genai::client", "response body");
     logging::flush();
 
     let files: Vec<_> = std::fs::read_dir(dirs.log_dir())
@@ -26,6 +27,7 @@ fn creates_log_file_in_data_dir() {
     );
     let text = std::fs::read_to_string(&files[0]).unwrap();
     assert!(text.contains("hello from the log test"), "{text}");
+    assert!(!text.contains("response body"), "{text}");
     assert!(text.contains("<redacted>"), "{text}");
     assert!(!text.contains("sk-secret"), "{text}");
 }

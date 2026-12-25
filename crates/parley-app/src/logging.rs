@@ -4,9 +4,12 @@ use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
+use parley_providers::UNSAFE_LOG_TARGET;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{Builder, Rotation};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 pub const LOG_FILE_PREFIX: &str = "parley";
 pub const MAX_LOG_FILES: usize = 7;
@@ -27,10 +30,15 @@ pub fn init(log_dir: &Path) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let (writer, guard) = tracing_appender::non_blocking(appender);
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(writer)
-        .with_ansi(false)
+    tracing_subscriber::registry()
+        .with(filter)
+        // Not part of the filter above, where `RUST_LOG` could turn it on.
+        .with(filter_fn(|m| !m.target().starts_with(UNSAFE_LOG_TARGET)))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(writer)
+                .with_ansi(false),
+        )
         .try_init()
         .map_err(io::Error::other)?;
     if let Ok(mut slot) = GUARD.lock() {

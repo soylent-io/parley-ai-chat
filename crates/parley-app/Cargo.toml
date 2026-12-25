@@ -20,6 +20,8 @@ wgpu = ["iced/wgpu"]
 [dependencies]
 parley-core.workspace = true
 parley-platform.workspace = true
+parley-providers.workspace = true
+async-stream.workspace = true
 dark-light.workspace = true
 futures.workspace = true
 iced.workspace = true
@@ -28,6 +30,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 
 # Embeds the app icon and version info in parley.exe (Start-menu and Explorer icons).
 # Not host-gated: scripts/dist.sh cross-builds the Windows exe on Linux (cargo xwin).
@@ -39,6 +42,7 @@ winresource = "0.1"
 memchr = "2"
 
 [dev-dependencies]
+async-trait.workspace = true
 iced_test.workspace = true
 parley-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

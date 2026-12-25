@@ -23,6 +23,7 @@ use parley_platform::tray::{Recorder, Tray, TrayEvent, Unavailable};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::background::{InFlight, ShutdownHooks};
+use crate::providers::{self, Providers, Services};
 use crate::shortcut::Shortcut;
 use crate::sidebar::{self, Sidebar};
 use crate::tray::{self, MenuAction};
@@ -64,6 +65,7 @@ pub enum Message {
     OsThemeDetected(Theme),
     ThemeChanged(ThemePreference),
     KeepRunningChanged(bool),
+    Providers(providers::Message),
     Quit,
     /// Answer to [`Effect::RunShutdownHooks`].
     ShutdownHooksDone,
@@ -141,6 +143,7 @@ pub enum Effect {
     Unfocus,
     /// Deliver [`Message::CreateTray`] once the event loop runs.
     CreateTray,
+    Providers(providers::Effect),
 }
 
 /// The app's windows, at most one of each.
@@ -299,10 +302,13 @@ pub struct Deps {
     pub clock: Arc<dyn Clock>,
     /// Decides which day a chat belongs to.
     pub time_zone: fn() -> TimeZone,
+    /// Keychain, network and browser.
+    pub services: Services,
 }
 
 impl Deps {
-    /// Default settings, normal launch, a recording tray (tests).
+    /// Default settings, normal launch, a recording tray and keys kept in memory
+    /// only (tests).
     pub fn new(dirs: &AppDirs) -> Self {
         Self {
             os: Os::current(),
@@ -320,6 +326,7 @@ impl Deps {
             shutdown_hooks: ShutdownHooks::default(),
             clock: Arc::new(SystemClock),
             time_zone: TimeZone::system,
+            services: Services::in_memory(),
         }
     }
 }
@@ -365,6 +372,7 @@ pub struct App {
     /// While it is open, only it, the tray, Quit and closing the window react.
     /// The tray's Settings… cancels it.
     dialog: Option<Confirm>,
+    providers: Providers,
 }
 
 impl App {
@@ -397,6 +405,7 @@ impl App {
             shutdown_hooks: deps.shutdown_hooks,
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
             dialog: None,
+            providers: Providers::new(deps.services),
         }
     }
 
@@ -517,6 +526,7 @@ impl App {
                 self.save(SaveScope::Settings);
                 vec![]
             }
+            Message::Providers(message) => self.update_providers(message),
             Message::Quit => self.quit(),
             Message::QuitTimedOut => self.quit_timed_out(),
             Message::ShutdownHooksDone => self.quit_step_done(|pending| pending.hooks = false),
@@ -593,7 +603,9 @@ impl App {
     fn open_settings(&mut self) -> Vec<Effect> {
         self.settings_open = true;
         // It may be closed: the shortcut also comes from About, the pick from the tray.
-        self.show(WindowKind::Main)
+        let mut effects = self.show(WindowKind::Main);
+        effects.extend(provider_effects(self.providers.refresh(&self.settings)));
+        effects
     }
 
     fn on_shortcut(&mut self, id: window::Id, shortcut: Shortcut) -> Vec<Effect> {
@@ -697,6 +709,15 @@ impl App {
                 vec![]
             }
         }
+    }
+
+    fn update_providers(&mut self, message: providers::Message) -> Vec<Effect> {
+        let before = self.settings.clone();
+        let effects = self.providers.update(message, &mut self.settings);
+        if before != self.settings {
+            self.save(SaveScope::Settings);
+        }
+        provider_effects(effects).collect()
     }
 
     fn is_main(&self, id: window::Id) -> bool {
@@ -910,6 +931,7 @@ impl App {
         let hooks = !self.shutdown_hooks.is_empty();
         self.lifecycle = Lifecycle::Quitting(Pending { core: true, hooks });
         self.in_flight.abort_all();
+        self.providers.stop();
         if let Some(instance) = &self.instance {
             instance.release();
         }
@@ -1061,6 +1083,7 @@ impl App {
                 _ => Task::none(),
             },
             Effect::CreateTray => Task::done(Message::CreateTray),
+            Effect::Providers(effect) => self.providers.perform(effect).map(Message::Providers),
             Effect::ScheduleGeometrySave => {
                 let (task, timer) = Task::perform(tokio::time::sleep(GEOMETRY_SAVE_DELAY), |()| {
                     Message::GeometrySettled
@@ -1126,6 +1149,7 @@ impl App {
             dialog: self.dialog.as_ref(),
             settings_open: self.settings_open,
             settings: &self.settings,
+            providers: &self.providers,
             log_dir: &self.log_dir,
             save_error: self.save_error.as_deref(),
             window_section: self.window_section(),
@@ -1138,6 +1162,10 @@ async fn open_chats(open: OpenChats) -> Result<Store, String> {
         Ok(result) => result.map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+fn provider_effects(effects: Vec<providers::Effect>) -> impl Iterator<Item = Effect> {
+    effects.into_iter().map(Effect::Providers)
 }
 
 fn restore_geometry(saved: Option<WindowGeometry>) -> (Size, window::Position) {
@@ -1173,9 +1201,12 @@ fn on_event(event: iced::Event, status: iced::event::Status, id: window::Id) -> 
             repeat,
             ..
         }) => Shortcut::for_key(Os::current(), &key, physical_key, modifiers)
-            // Esc belongs to a widget that used it; command shortcuts also work
-            // while a text field has the focus.
-            .filter(|s| *s != Shortcut::Escape || status == event::Status::Ignored)
+            // Esc and the keys for deleting belong to a widget that used them;
+            // other shortcuts also work while a text field has the focus.
+            .filter(|s| {
+                let shared = matches!(s, Shortcut::Escape | Shortcut::DeleteChat);
+                !shared || status == event::Status::Ignored
+            })
             .filter(|s| !repeat || s.repeats())
             .map(|shortcut| Message::Shortcut(id, shortcut)),
         _ => None,
@@ -1950,6 +1981,20 @@ mod tests {
             Some(Message::Shortcut(i, Shortcut::Escape)) if i == id
         ));
         assert!(on_event(escape, Status::Captured, id).is_none());
+        // Deletes text in a field, not the chat.
+        let named = match Os::current() {
+            Os::MacOs => Named::Backspace,
+            Os::Windows | Os::Linux => Named::Delete,
+        };
+        let mut delete = iced_test::simulator::press_key(named, None);
+        if let iced::Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut delete {
+            *modifiers = keyboard::Modifiers::COMMAND;
+        }
+        assert!(matches!(
+            on_event(delete.clone(), Status::Ignored, id),
+            Some(Message::Shortcut(_, Shortcut::DeleteChat))
+        ));
+        assert!(on_event(delete, Status::Captured, id).is_none());
         let command_comma = |repeat| {
             iced::Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Character(",".into()),
@@ -2103,6 +2148,34 @@ mod tests {
             rx.try_recv(),
             Ok(Command::SaveSettings(settings)) if settings.theme == ThemePreference::Dark
         ));
+    }
+
+    #[test]
+    fn endpoint_changes_are_saved() {
+        let (mut app, _dir) = app();
+        let mut rx = with_core(&mut app);
+        let endpoint = parley_providers::preset::PRESETS[0].endpoint();
+        app.settings.save_endpoint(endpoint.clone());
+        app.update(Message::Providers(providers::Message::Add));
+        assert!(rx.try_recv().is_err());
+        app.update(Message::Providers(providers::Message::Remove(endpoint.id)));
+        app.update(Message::Providers(providers::Message::ConfirmRemove));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SaveSettings(Settings::default())
+        );
+    }
+
+    #[test]
+    fn opening_settings_looks_for_the_keys() {
+        let (mut app, _dir) = app();
+        open(&mut app);
+        let endpoint =
+            parley_providers::preset::info(parley_core::endpoint::PresetId::Groq).endpoint();
+        app.settings.save_endpoint(endpoint.clone());
+        let effects = app.update(Message::OpenSettings);
+        let read = providers::Effect::ReadKey(1, endpoint.id);
+        assert!(effects.contains(&Effect::Providers(read)));
     }
 
     #[test]
