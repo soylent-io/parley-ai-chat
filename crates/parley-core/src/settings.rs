@@ -9,6 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::endpoint::{self, Endpoint, EndpointId};
+
 /// Non-secret user settings. Missing keys take their default; unknown keys are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,6 +23,14 @@ pub struct Settings {
     /// Main window size and position; `None` until the user changes them.
     #[serde(deserialize_with = "lenient")]
     pub window: Option<WindowGeometry>,
+    /// Endpoint for new chats; read it with [`Settings::default_endpoint`].
+    #[serde(deserialize_with = "lenient")]
+    pub default_endpoint: Option<EndpointId>,
+    #[serde(
+        deserialize_with = "endpoint::lenient_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub endpoints: Vec<Endpoint>,
 }
 
 impl Default for Settings {
@@ -29,6 +39,8 @@ impl Default for Settings {
             theme: ThemePreference::default(),
             keep_running: true,
             window: None,
+            default_endpoint: None,
+            endpoints: Vec::new(),
         }
     }
 }
@@ -62,7 +74,7 @@ impl ThemePreference {
 }
 
 /// A value that does not fit takes its default instead of failing the file.
-fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+pub(crate) fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Default,
@@ -82,6 +94,15 @@ impl std::fmt::Display for ThemePreference {
             Self::Light => "Light",
             Self::Dark => "Dark",
         })
+    }
+}
+
+/// A TOML error for the log.
+fn at_line(text: &str, span: Option<std::ops::Range<usize>>, message: &str) -> String {
+    let before = span.and_then(|span| text.get(..span.start));
+    match before {
+        Some(before) => format!("line {}: {message}", before.matches('\n').count() + 1),
+        None => message.to_owned(),
     }
 }
 
@@ -142,7 +163,11 @@ impl SettingsStore {
         let parsed = match self.read() {
             Ok(bytes) => std::str::from_utf8(&bytes)
                 .map_err(|e| e.to_string())
-                .and_then(|text| toml::from_str(text).map_err(|e| e.to_string())),
+                .and_then(|text| {
+                    // The full error quotes the line, which may have a URL with
+                    // credentials.
+                    toml::from_str(text).map_err(|e| at_line(text, e.span(), e.message()))
+                }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Settings::default(),
             Err(e) => {
                 self.set_aside_pending.store(true, Ordering::Relaxed);
@@ -172,14 +197,33 @@ impl SettingsStore {
     }
 
     /// Replaces the file with the settings. A file that was unusable when loaded,
-    /// or is broken now, is set aside first.
+    /// or is broken now, is set aside first. Endpoints that cannot be used stay.
     pub fn save(&self, settings: &Settings) -> io::Result<()> {
-        let is_broken = || {
-            self.read_document()
-                .is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
+        let current = self.read_document();
+        let set_aside = match &current {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => true,
+            _ if self.set_aside_pending.load(Ordering::Relaxed) => true,
+            // It may have endpoints that must stay.
+            Err(_) => return current.map(drop),
+            // `[endpoints]` instead of `[[endpoints]]`.
+            Ok(file) => file
+                .get("endpoints")
+                .is_some_and(|e| !e.is_array_of_tables() && !e.is_array()),
         };
-        let set_aside = self.set_aside_pending.load(Ordering::Relaxed) || is_broken();
-        let text = toml::to_string_pretty(settings).map_err(io::Error::other)?;
+        let current: Option<toml::Table> = current.ok().and_then(|f| f.to_string().parse().ok());
+        let unusable = current.map(|file| endpoint::unusable(&file, &settings.endpoints));
+        let text = match unusable.filter(|endpoints| !endpoints.is_empty()) {
+            None => toml::to_string_pretty(settings),
+            Some(unusable) => toml::Table::try_from(settings).and_then(|mut file| {
+                let usable = file.remove("endpoints");
+                let usable = usable.and_then(|list| list.try_into().ok());
+                let mut endpoints: Vec<toml::Value> = usable.unwrap_or_default();
+                endpoints.extend(unusable);
+                file.insert("endpoints".to_owned(), endpoints.into());
+                toml::to_string_pretty(&file)
+            }),
+        };
+        let text = text.map_err(io::Error::other)?;
         self.write(&text, set_aside)?;
         self.set_aside_pending.store(false, Ordering::Relaxed);
         Ok(())
@@ -216,10 +260,12 @@ impl SettingsStore {
             }
             result => result?,
         };
-        std::str::from_utf8(&bytes)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
-            .parse()
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        text.parse().map_err(|e: toml_edit::TomlError| {
+            let error = at_line(text, e.span(), e.message());
+            io::Error::new(io::ErrorKind::InvalidData, error)
+        })
     }
 
     /// Writes atomically: a temp file in the same directory is fully written
@@ -353,6 +399,7 @@ mod tests {
             theme: ThemePreference::Dark,
             keep_running: false,
             window: Some(GEOMETRY),
+            ..Settings::default()
         };
         store.save(&settings).unwrap();
         assert_eq!(store.load(), settings);
@@ -517,6 +564,88 @@ mod tests {
             };
             assert_eq!(store.load(), expected, "{window}");
         }
+    }
+
+    #[test]
+    fn endpoints_round_trip() {
+        let (_dir, store) = store();
+        write_raw(&store, "theme = \"dark\"\n");
+        assert_eq!(store.load().endpoints, []);
+
+        let mut settings = Settings {
+            window: Some(GEOMETRY),
+            ..Settings::default()
+        };
+        for id in ["a", "b"] {
+            settings.save_endpoint(Endpoint {
+                id: id.into(),
+                name: "Groq".into(),
+                protocol: endpoint::Protocol::OpenAiCompatible,
+                preset: endpoint::PresetId::Groq,
+                base_url: "https://api.groq.com/openai/v1/".into(),
+                default_model: None,
+                needs_key: true,
+            });
+        }
+        store.save(&settings).unwrap();
+        assert_eq!(store.load(), settings);
+    }
+
+    #[test]
+    fn unusable_endpoint_is_skipped() {
+        let (_dir, store) = store();
+        let good = "[[endpoints]]\nid = \"a\"\nname = \"A\"\nprotocol = \"ollama\"\n\
+                    preset = \"ollama\"\nbase_url = \"http://localhost:11434\"\nneeds_key = false\n";
+        let newer = good
+            .replace("preset = \"ollama\"", "preset = \"future\"")
+            .replace("id = \"a\"", "id = \"b\"");
+        write_raw(&store, &format!("default_endpoint = 1\n{newer}{good}"));
+        let settings = store.load();
+        assert_eq!(settings.endpoints.len(), 1);
+        assert_eq!(settings.default_endpoint, None);
+
+        // A save keeps it, once.
+        store.save(&settings).unwrap();
+        store.save(&settings).unwrap();
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert_eq!(text.matches("preset = \"future\"").count(), 1, "{text}");
+        assert_eq!(store.load().endpoints, settings.endpoints);
+
+        // Not if it is a broken copy of a saved one.
+        let broken = newer.replace("id = \"b\"", "id = \"a\"");
+        write_raw(&store, &broken);
+        store.save(&settings).unwrap();
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert!(!text.contains("future"), "{text}");
+
+        // Also as the only one.
+        write_raw(&store, &newer);
+        store.save(&Settings::default()).unwrap();
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert!(text.contains("preset = \"future\""), "{text}");
+
+        write_raw(&store, "theme = \"dark\"\nendpoints = 1");
+        assert_eq!(store.load().theme, ThemePreference::Dark);
+    }
+
+    #[test]
+    fn misshapen_endpoints_are_set_aside() {
+        let (_dir, store) = store();
+        write_raw(&store, "[endpoints]\nid = \"a\"");
+        store.save(&store.load()).unwrap();
+        let names = files(store.path().parent().unwrap());
+        assert!(names[1].starts_with("settings.toml.corrupt-"), "{names:?}");
+    }
+
+    #[test]
+    fn toml_errors_do_not_quote_the_file() {
+        let (_dir, store) = store();
+        write_raw(&store, "theme = \"dark\"\nbase_url = \"http://me:pw@host");
+        let error = store.read_document().unwrap_err().to_string();
+        assert!(
+            error.starts_with("line 2: ") && !error.contains("pw"),
+            "{error}"
+        );
     }
 
     #[test]

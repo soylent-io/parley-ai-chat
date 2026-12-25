@@ -14,14 +14,26 @@ publish = false
 [workspace.dependencies]
 parley-core = { path = "crates/parley-core" }
 parley-platform = { path = "crates/parley-platform" }
+parley-providers = { path = "crates/parley-providers" }
 
+async-stream = "0.3"
+async-trait = "0.1"
+base64 = "0.23"
 dark-light = "3"
 directories = "6"
 futures = "0.3"
+# Exact: patch releases change behaviour Parley relies on (docs/providers.md).
+genai = "=0.7.6"
+getrandom = "0.4"
+httpdate = "1"
 iced = { version = "0.14", default-features = false, features = ["advanced", "tokio", "tiny-skia", "crisp", "x11", "wayland"] }
 iced_test = "0.14"
 interprocess = "2"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+keyring = "4"
+opener = "0.9"
+# Same major as genai, so its transport errors downcast.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "system-proxy"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -34,7 +46,9 @@ toml_edit = "0.25"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-uuid = { version = "1", features = ["serde", "v7"] }
+url = "2"
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
+wiremock = "0.6"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

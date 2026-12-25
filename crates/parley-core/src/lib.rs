@@ -3,7 +3,9 @@
 pub mod clock;
 pub mod dirs;
 pub mod domain;
+pub mod endpoint;
 pub mod launch;
+pub mod llm;
 pub mod os;
 mod redacted;
 pub mod session_list;

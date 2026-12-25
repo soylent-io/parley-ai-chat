@@ -12,6 +12,7 @@ license.workspace = true
 test-support = []
 
 [dependencies]
+async-trait.workspace = true
 directories.workspace = true
 futures.workspace = true
 jiff.workspace = true
