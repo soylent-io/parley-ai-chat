@@ -69,7 +69,7 @@ Windows SHALL use the theme chosen in the theme setting. Changing the setting SH
 - **THEN** the window uses the dark theme
 
 ### Requirement: Footprint targets
-The release build's footprint (resident memory, idle CPU) SHALL be measurable on demand with `cargo xtask footprint` against the targets in `footprint-targets.md` on every supported platform: resident memory (RSS) ~80 MB with the main window open and ~50 MB with no window open, measured 10 s after reaching that state; ~0% CPU when nothing on screen changes. The targets are desired values, not hard limits: a miss is a warning, recorded in `docs/footprint.md`, and never fails a test or build. CI and release builds SHALL NOT measure the footprint.
+The release build's footprint SHALL be measurable on demand with `cargo xtask footprint` on every supported platform against the targets in `footprint-targets.md`: resident memory (RSS) ~80 MB with the main window open and ~50 MB with no window open, 10 s after reaching that state; ~0% CPU when nothing on screen changes.
 
 #### Scenario: Binary size
 - **WHEN** the footprint tool runs against a release binary
@@ -86,6 +86,9 @@ The release build's footprint (resident memory, idle CPU) SHALL be measurable on
 #### Scenario: Idle CPU
 - **WHEN** the application runs for 60 seconds with no user input and no changing content on screen
 - **THEN** the footprint tool reports average CPU usage against the ~0% target (warning at 0.5% of one core or more)
+
+### Requirement: Footprint targets are advisory
+A missed footprint target SHALL be a warning, recorded in `docs/footprint.md`, and never fail a test or build. CI and release builds SHALL NOT measure the footprint.
 
 #### Scenario: Target missed
 - **WHEN** a measurement misses its target
