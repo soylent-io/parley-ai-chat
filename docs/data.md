@@ -12,7 +12,7 @@ With `PARLEY_PROFILE_DIR=<dir>` it is `<dir>/data/`.
 
 | Path in it | Contents |
 |---|---|
-| `parley.sqlite3` | SQLite database: chats, messages, attachment names and types, the providers' model lists. While Parley runs, and after a crash, recent changes are in `parley.sqlite3-wal`, which belongs to exactly this file; `parley.sqlite3-shm` belongs to it. |
+| `parley.sqlite3` | SQLite database: chats, messages, attachment names and types, the providers' model lists, and an index of the message text for the search. While Parley runs, and after a crash, recent changes are in `parley.sqlite3-wal`, which belongs to exactly this file; `parley.sqlite3-shm` belongs to it. |
 | `parley.lock` | Empty; locked while Parley runs. |
 | `attachments/<sha256>` | Contents of attached files, named by their SHA-256. A file attached several times is stored once. |
 
@@ -26,7 +26,7 @@ If Parley starts without `parley.sqlite3`, it creates an empty database and rena
 
 ## Deleting
 
-Deleting a chat removes its messages and attachments. An attached file that another chat also uses stays until that chat is deleted. A file that cannot be removed, for example because another program has it open, is removed at the next start.
+Deleting a chat removes its messages, also from the search index, and its attachments. An attached file that another chat also uses stays until that chat is deleted. A file that cannot be removed, for example because another program has it open, is removed at the next start.
 
 At each start Parley also removes files in `attachments/` that no chat uses, and attachments added more than 24 hours ago to a message that was never sent.
 

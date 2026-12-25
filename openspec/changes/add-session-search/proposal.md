@@ -6,7 +6,7 @@ With hundreds of chats, scrolling the sidebar is not enough to find "that conver
 
 ## What Changes
 
-- Add an SQLite FTS5 index over session titles and message text (user and assistant text, not thinking), kept current by triggers, built for existing data by a migration.
+- Add an SQLite FTS5 index over message text (user and assistant text, not thinking), kept current by triggers, built for existing data by a migration. Titles are read directly.
 - Add a search field at the top of the sidebar (Cmd/Ctrl-K focuses it).
 - Show results instead of the session list: one row per session with title, a snippet with the match highlighted, date and an Archived badge.
 - Opening a result selects the session and scrolls the chat to the matching message (needs the chat view from change 8).
@@ -22,7 +22,6 @@ With hundreds of chats, scrolling the sidebar is not enough to find "that conver
 
 ## Impact
 
-- `parley-core`: migration `0002_search.sql` (FTS5 table, triggers, backfill), `search` query with snippet and ranking, query escaping.
-- `parley-app`: search field and results in `src/ui/sidebar.rs`; `SessionOpened` gains an optional message to scroll to, handled in the chat view.
+- `parley-core`: migration `0003_search.sql` (FTS5 table, triggers, backfill), `search` module: words, matching, ranking and excerpts.
+- `parley-app`: search field and results in `src/ui/sidebar.rs`; the message `MatchOpened` opens a session at a message, handled in the chat view.
 - No new dependencies (`rusqlite` bundled includes FTS5).
-- Execution plan: scroll-to-match uses change 8; see design.md.

@@ -51,11 +51,15 @@ The sidebar SHALL show a search field at the top, focused by Cmd-K on macOS and 
 - **THEN** the field is empty and the sidebar shows the session list as before
 
 ### Requirement: Results
-While a query is entered, the sidebar SHALL show results instead of the session list: one row per session, best matches first (title matches ranked above equal message matches), with title, a snippet with the match highlighted, date of last activity and an Archived badge for archived sessions. Without matches it SHALL say so.
+While a query is entered, the sidebar SHALL show results instead of the session list: one row per session, those with a matching title first, then the best matching messages, with title, a snippet for a message match, the match highlighted in the title or snippet, date of last activity and an Archived badge for archived sessions. Without matches it SHALL say so.
 
 #### Scenario: One row per session
 - **WHEN** five messages of one session match
 - **THEN** that session appears once, with the snippet of its best match
+
+#### Scenario: Title and message match
+- **WHEN** one session has "bread" in its title and another one only in a message
+- **THEN** the one with the title comes first, with the match highlighted in the title
 
 #### Scenario: No results
 - **WHEN** nothing matches "xyzzy"
