@@ -7,7 +7,7 @@ Persists user preferences across restarts in a human-readable file in the platfo
 ## Requirements
 
 ### Requirement: Settings file location
-The application SHALL store non-secret settings as TOML in `settings.toml` inside the platform config directory (macOS `~/Library/Application Support/<app id>`, Windows `%APPDATA%\<org>\<app>\config`, Linux `$XDG_CONFIG_HOME/<app>`).
+The application SHALL store non-secret settings as TOML in `settings.toml` inside the platform config directory (macOS `~/Library/Application Support/io.soylent.parley`, Windows `%APPDATA%\soylent\parley\config`, Linux `$XDG_CONFIG_HOME/parley`). Secrets such as API keys MUST NOT be stored in this file.
 
 #### Scenario: Settings persist
 - **WHEN** the user changes a setting and restarts the application
@@ -49,17 +49,17 @@ The application SHALL offer a theme setting with the values `system` (default, f
 - **WHEN** `settings.toml` contains `theme = "sepia"`
 - **THEN** the theme setting is `system` and the remaining settings load normally
 
-### Requirement: Start at login
-The application SHALL offer a "Start at login" setting, off by default, that registers or removes the app with the OS login items (macOS Login Items/LaunchAgent, Windows Run key, Linux XDG autostart).
+### Requirement: Settings view
+The application SHALL provide a Settings view in the main window's chat pane, opened from a button in the sidebar and with Cmd-, on macOS or Ctrl-, on Windows and Linux, and closed with its Close button or Esc. It SHALL show the theme setting, the log folder location and the app version with license information. Changes SHALL apply immediately and be saved.
 
-#### Scenario: Enable start at login
-- **WHEN** the user enables "Start at login"
-- **THEN** the application starts automatically at the next login
+#### Scenario: Open with shortcut
+- **WHEN** the user presses Cmd-, on macOS or Ctrl-, on Windows or Linux
+- **THEN** the chat pane shows the Settings view
 
-#### Scenario: Disable start at login
-- **WHEN** the user disables "Start at login"
-- **THEN** the OS registration is removed and the application does not start at the next login
+#### Scenario: Close
+- **WHEN** the Settings view is shown and the user presses Esc
+- **THEN** the chat pane shows what it showed before
 
-#### Scenario: Registration drift
-- **WHEN** the setting is enabled but the OS registration was removed externally
-- **THEN** the application restores the registration on its next start
+#### Scenario: Change applies
+- **WHEN** the user picks `dark` in the Settings view
+- **THEN** the window switches to the dark theme and the value is saved
