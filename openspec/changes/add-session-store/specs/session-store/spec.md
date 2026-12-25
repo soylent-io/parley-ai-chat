@@ -17,6 +17,17 @@ The store SHALL keep sessions, messages and attachment metadata in one SQLite da
 - **WHEN** the same file is attached to two messages
 - **THEN** there are two attachment records and one file on disk
 
+### Requirement: One process at a time
+Only one running app SHALL use the chats at a time. A second one MUST wait for an app that is quitting, and otherwise show an error and change nothing.
+
+#### Scenario: Relaunch while quitting
+- **WHEN** the app is started again while the previous one still finishes its work
+- **THEN** it opens the chats once the previous one has stopped
+
+#### Scenario: Chats in use
+- **WHEN** another running app keeps using the chats
+- **THEN** the app shows an error and opens no chat
+
 ### Requirement: Schema migrations
 The store SHALL upgrade older databases to the current schema at startup, one transaction per migration. It MUST refuse to open a database created by a newer app version and leave it unchanged.
 

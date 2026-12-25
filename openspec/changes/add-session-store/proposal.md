@@ -8,7 +8,7 @@ Chats are local-only and must survive restarts and crashes. The sidebar (change 
 
 - Add a SQLite store in `parley-core` for the domain model in `openspec/references/architecture.md` (Domain model): sessions, messages, attachments and message–attachment links.
 - Add versioned, embedded migrations; refuse to open a database with a newer schema.
-- Add an async `Store` handle whose calls run on `spawn_blocking` (architecture: Threads and data flow).
+- Add an async `Store` handle whose calls run in order on the store's own thread (architecture: Threads and data flow).
 - Add session CRUD, listing (active / archived, paged), rename, archive, unarchive and delete.
 - Add message append and update (for streaming flushes) and ordered message loading.
 - Add a content-addressed attachment file store under `<data dir>/attachments/` with garbage collection when a session is deleted.

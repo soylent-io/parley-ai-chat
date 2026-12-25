@@ -33,7 +33,7 @@ Rejected: Tauri/Electron (webview memory), egui (non-native look, per-frame redr
 parley/
 ├── Cargo.toml                   # workspace
 ├── crates/
-│   ├── parley-core/             # settings, dirs, launch options (env), core worker; later domain model, store (SQLite), attachment store, export
+│   ├── parley-core/             # settings, dirs, launch options (env), core worker, domain model, store (SQLite, attachment files); later export
 │   ├── parley-providers/        # ChatProtocol implementation on genai, presets, error mapping
 │   ├── parley-mcp/              # MCP client: server config, lifecycle, tools, resources, prompts, OAuth (rmcp)
 │   ├── parley-typst/            # Typst shared by PDF export and on-screen math: World, fonts, mitex conversion and checks, formula SVG
@@ -53,7 +53,7 @@ Dependency direction: `parley-app` → everything; `parley-providers` → `parle
 - **Main thread**: iced/winit event loop; `update` and `view` run here (required on macOS). `update` returns `Effect`s that `App::perform` turns into tasks, so lifecycle logic is unit-tested without a window.
 - **Core worker**: a `Subscription::run` stream on iced's executor (`parley-core::worker`), commands in, events out, handled in order; the only settings writer; Quit waits for it and for the shutdown hooks (5 s timeout).
 - **Async work**: provider requests run as `Task::run` streams on iced's tokio executor; each in-flight reply has an abort handle so Stop cancels the HTTP request.
-- **Store access**: `rusqlite` is blocking; the store lives behind a `Store` handle whose calls run on `tokio::task::spawn_blocking`. The UI keeps an in-memory view model (session list, open session's messages) and updates it from store results.
+- **Store access**: `rusqlite` is blocking; the store lives on its own thread behind a `Store` handle. Calls run in the order the methods are called, also if the returned future is dropped; Quit waits for them through a shutdown hook. The UI keeps an in-memory view model (session list, open session's messages) and updates it from store results.
 - **Streaming**: a reply is a stream of `ChatEvent`s (`TextDelta`, `ThinkingDelta`, `ThinkingSignature`, `ToolCallStart`, `ToolCall`, `Usage`, `Done{stop_reason}`); errors arrive as the stream's `Err` arm (`ProviderError`, with `user_message()` for the UI). The UI appends deltas to the in-memory message and re-parses its markdown incrementally; the store persists the message when the stream ends (and every few seconds while streaming, so a crash loses little).
 - **Math worker**: a thread started on the first display formula renders SVGs via `parley-typst` and returns them through a `Subscription`.
 - **Tool loop**: when a reply ends with tool calls, the app (not the protocol) runs them through the tool registry — after approval where policy requires — appends the results, and sends the next request; the loop stops on a final answer, Stop, or a per-turn tool-call limit. MCP stdio servers are child processes owned by `parley-mcp`; they start on first use and stop on quit (they keep running while the window is closed in Dock mode).
