@@ -7,6 +7,7 @@ pub mod logging;
 pub mod shortcut;
 pub mod sidebar;
 pub mod theme;
+pub mod tray;
 pub mod ui;
 mod window_icon;
 
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use iced::Task;
 use parley_core::dirs::{APP_ID, AppDirs};
 use parley_core::launch::LaunchOptions;
+use parley_core::os::Os;
 use parley_core::settings::SettingsStore;
 use parley_platform::single_instance::{self, Instance, InstanceKey, Request};
 
@@ -62,7 +64,7 @@ pub fn run() -> ExitCode {
     let store = SettingsStore::new(dirs.settings_file());
     let settings = store.load();
 
-    // OS events (second launch, macOS Dock/Quit) arrive on other threads.
+    // OS events (second launch, tray, macOS Dock/Quit) arrive on other threads.
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let instance = primary.and_then(|primary| {
         let tx = tx.clone();
@@ -88,6 +90,7 @@ pub fn run() -> ExitCode {
                 settings: settings.clone(),
                 background: launch.background,
                 instance: instance.clone(),
+                tray: tray_factory(tx.clone()),
                 ..Deps::new(&dirs)
             });
             let events = os_events.lock().ok().and_then(|mut rx| rx.take());
@@ -131,4 +134,18 @@ fn install_macos_hooks(tx: futures::channel::mpsc::UnboundedSender<Message>) {
         };
         let _ = tx.unbounded_send(message);
     });
+}
+
+/// The platform tray, with its events sent into the OS event channel.
+fn tray_factory(tx: futures::channel::mpsc::UnboundedSender<Message>) -> app::TrayFactory {
+    Box::new(move || {
+        let config = parley_platform::tray::Config {
+            id: ui::SHORT_NAME.to_owned(),
+            tooltip: ui::APP_NAME.to_owned(),
+            icon: tray::icon(Os::current()),
+        };
+        parley_platform::tray::create(&config, move |event| {
+            let _ = tx.unbounded_send(Message::Tray(event));
+        })
+    })
 }

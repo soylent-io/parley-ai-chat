@@ -19,12 +19,15 @@ use parley_core::store::{self, Store, StoreError};
 use parley_core::worker::{self, AppState, Command, SaveScope};
 use parley_platform::display;
 use parley_platform::single_instance::InstanceHandle;
+use parley_platform::tray::{Recorder, Tray, TrayEvent, Unavailable};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::background::{InFlight, ShutdownHooks};
 use crate::shortcut::Shortcut;
 use crate::sidebar::{self, Sidebar};
+use crate::tray::{self, MenuAction};
 use crate::ui::confirm::{Choice, Confirm, DialogKey};
+use crate::ui::settings::WindowSection;
 use crate::{geometry, theme, ui};
 
 /// How long Quit waits for the core worker and the shutdown hooks before exiting anyway.
@@ -60,7 +63,7 @@ pub enum Message {
     GeometrySettled,
     OsThemeDetected(Theme),
     ThemeChanged(ThemePreference),
-    KeepInDockChanged(bool),
+    KeepRunningChanged(bool),
     Quit,
     /// Answer to [`Effect::RunShutdownHooks`].
     ShutdownHooksDone,
@@ -81,6 +84,9 @@ pub enum Message {
     /// A button of the dialog.
     DialogChoice(Choice),
     DialogKey(window::Id, DialogKey),
+    /// Create the tray icon; sent once, right after boot (the event loop runs).
+    CreateTray,
+    Tray(TrayEvent),
 }
 
 /// A window's geometry as read from the OS.
@@ -133,6 +139,8 @@ pub enum Effect {
     /// Take the focus from every text field: keys must not reach them under a
     /// dialog.
     Unfocus,
+    /// Deliver [`Message::CreateTray`] once the event loop runs.
+    CreateTray,
 }
 
 /// The app's windows, at most one of each.
@@ -228,12 +236,35 @@ enum CloseAction {
     Quit,
 }
 
+/// Without a tray icon only macOS (Dock) offers a way back to an app without
+/// a window.
+fn can_keep_running(os: Os, has_tray: bool) -> bool {
+    os == Os::MacOs || has_tray
+}
+
 /// What closing the main window does.
-fn on_close_requested(os: Os, keep_in_dock: bool) -> CloseAction {
-    match os {
-        Os::MacOs if keep_in_dock => CloseAction::CloseWindow,
-        Os::MacOs | Os::Windows | Os::Linux => CloseAction::Quit,
+fn on_close_requested(os: Os, keep_running: bool, has_tray: bool) -> CloseAction {
+    if keep_running && can_keep_running(os, has_tray) {
+        CloseAction::CloseWindow
+    } else {
+        CloseAction::Quit
     }
+}
+
+/// Creates the tray icon; called on the main thread after boot.
+pub type TrayFactory = Box<dyn FnOnce() -> Result<Box<dyn Tray>, Unavailable>>;
+
+enum TrayState {
+    /// Not created yet (before [`Message::CreateTray`]).
+    Pending(TrayFactory),
+    Present {
+        /// Dropping it removes the icon.
+        _icon: Box<dyn Tray>,
+        /// `false` while the Linux tray host is away and shows no icon.
+        shown: bool,
+    },
+    /// Creation failed, or removed at quit.
+    Absent,
 }
 
 /// Opens the chat store; blocks.
@@ -263,6 +294,7 @@ pub struct Deps {
     pub background: bool,
     /// Released on Quit so a relaunch during shutdown starts a fresh instance.
     pub instance: Option<InstanceHandle>,
+    pub tray: TrayFactory,
     pub shutdown_hooks: ShutdownHooks,
     pub clock: Arc<dyn Clock>,
     /// Decides which day a chat belongs to.
@@ -270,7 +302,7 @@ pub struct Deps {
 }
 
 impl Deps {
-    /// Default settings, normal launch.
+    /// Default settings, normal launch, a recording tray (tests).
     pub fn new(dirs: &AppDirs) -> Self {
         Self {
             os: Os::current(),
@@ -284,6 +316,7 @@ impl Deps {
             log_dir: dirs.log_dir(),
             background: false,
             instance: None,
+            tray: Box::new(|| Ok(Box::new(Recorder::default()))),
             shutdown_hooks: ShutdownHooks::default(),
             clock: Arc::new(SystemClock),
             time_zone: TimeZone::system,
@@ -324,11 +357,13 @@ pub struct App {
     os_theme: Option<Theme>,
     background: bool,
     instance: Option<InstanceHandle>,
+    tray: TrayState,
     /// Not tied to a window: replies keep streaming while none is open.
     in_flight: InFlight,
     shutdown_hooks: ShutdownHooks,
     sidebar: Sidebar,
-    /// While it is open, only it, Quit and closing the window react.
+    /// While it is open, only it, the tray, Quit and closing the window react.
+    /// The tray's Settings… cancels it.
     dialog: Option<Confirm>,
 }
 
@@ -357,6 +392,7 @@ impl App {
             os_theme: None,
             background: deps.background,
             instance: deps.instance,
+            tray: TrayState::Pending(deps.tray),
             in_flight: InFlight::default(),
             shutdown_hooks: deps.shutdown_hooks,
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
@@ -364,11 +400,11 @@ impl App {
         }
     }
 
-    /// Initial state plus the effects of launching: open the chats and the main
-    /// window.
+    /// Initial state plus the effects of launching: open the chats, create the
+    /// tray icon and open the main window.
     pub fn boot(deps: Deps) -> (Self, Vec<Effect>) {
         let mut app = Self::new(deps);
-        let mut effects = vec![Effect::OpenChats];
+        let mut effects = vec![Effect::OpenChats, Effect::CreateTray];
         effects.extend(app.show(WindowKind::Main));
         (app, effects)
     }
@@ -476,8 +512,8 @@ impl App {
                 self.save(SaveScope::Settings);
                 self.detect_theme()
             }
-            Message::KeepInDockChanged(keep) => {
-                self.settings.keep_in_dock = keep;
+            Message::KeepRunningChanged(keep) => {
+                self.settings.keep_running = keep;
                 self.save(SaveScope::Settings);
                 vec![]
             }
@@ -501,12 +537,62 @@ impl App {
             Message::SessionChanged(id) => vec![Effect::Sidebar(sidebar::Effect::Reread(id))],
             Message::DialogChoice(choice) => self.close_dialog(choice),
             Message::DialogKey(id, key) => self.on_dialog_key(id, key),
+            Message::CreateTray => {
+                self.create_tray();
+                vec![]
+            }
+            Message::Tray(event) => self.on_tray(&event),
+        }
+    }
+
+    fn create_tray(&mut self) {
+        let TrayState::Pending(factory) = std::mem::replace(&mut self.tray, TrayState::Absent)
+        else {
+            return;
+        };
+        match factory() {
+            Ok(mut icon) => {
+                icon.set_menu(&tray::menu());
+                self.tray = TrayState::Present {
+                    _icon: icon,
+                    shown: true,
+                };
+            }
+            Err(reason) => tracing::warn!(%reason, "running without a tray icon"),
+        }
+    }
+
+    fn has_tray(&self) -> bool {
+        matches!(self.tray, TrayState::Present { shown: true, .. })
+    }
+
+    fn on_tray(&mut self, event: &TrayEvent) -> Vec<Effect> {
+        let action = match event {
+            TrayEvent::Activate => Some(MenuAction::OpenWindow),
+            TrayEvent::Menu(id) => MenuAction::parse(id),
+            TrayEvent::HostChanged(present) => {
+                if let TrayState::Present { shown, .. } = &mut self.tray {
+                    *shown = *present;
+                }
+                return vec![];
+            }
+        };
+        match action {
+            Some(MenuAction::OpenWindow) => self.show(WindowKind::Main),
+            Some(MenuAction::Settings) => {
+                // It would cover the Settings view.
+                self.close_dialog(Choice::Cancel);
+                self.open_settings()
+            }
+            Some(MenuAction::About) => self.show(WindowKind::About),
+            Some(MenuAction::Quit) => self.quit(),
+            None => vec![],
         }
     }
 
     fn open_settings(&mut self) -> Vec<Effect> {
         self.settings_open = true;
-        // The shortcut may come from the About window.
+        // It may be closed: the shortcut also comes from About, the pick from the tray.
         self.show(WindowKind::Main)
     }
 
@@ -761,7 +847,11 @@ impl App {
         // An unknown window is the main one if its `WindowOpened` is on the way.
         let is_main = kind == Some(WindowKind::Main)
             || (kind.is_none() && self.window(WindowKind::Main) == WindowState::Opening);
-        if is_main && on_close_requested(self.os, self.settings.keep_in_dock) == CloseAction::Quit {
+        // Without chats the app is of no use, and only a new start opens them again.
+        let keep_running = self.settings.keep_running && !matches!(self.chats, Chats::Failed(_));
+        if is_main
+            && on_close_requested(self.os, keep_running, self.has_tray()) == CloseAction::Quit
+        {
             self.quit()
         } else {
             self.close_window(id)
@@ -823,6 +913,8 @@ impl App {
         if let Some(instance) = &self.instance {
             instance.release();
         }
+        // Before the process exits, or Windows keeps showing a dead icon.
+        self.tray = TrayState::Absent;
         let mut effects = Vec::new();
         for kind in WindowKind::ALL {
             if let WindowState::Open(id) = self.windows.get(kind) {
@@ -915,9 +1007,10 @@ impl App {
             }
             // A minimized window ignores focus requests.
             Effect::FocusWindow(id) => window::is_minimized(id).then(move |minimized| {
+                // On macOS focusing fails while the app is hidden or the window
+                // is being restored.
+                parley_platform::focus::activate_app();
                 let restore = if minimized == Some(true) {
-                    // On macOS focusing still fails while the window is restored.
-                    parley_platform::focus::activate_app();
                     window::minimize(id, false)
                 } else {
                     Task::none()
@@ -967,6 +1060,7 @@ impl App {
                 Chats::Open(store) => sidebar::perform(effect, store),
                 _ => Task::none(),
             },
+            Effect::CreateTray => Task::done(Message::CreateTray),
             Effect::ScheduleGeometrySave => {
                 let (task, timer) = Task::perform(tokio::time::sleep(GEOMETRY_SAVE_DELAY), |()| {
                     Message::GeometrySettled
@@ -1013,18 +1107,28 @@ impl App {
         }
     }
 
+    fn window_section(&self) -> WindowSection {
+        if can_keep_running(self.os, self.has_tray()) {
+            WindowSection::KeepRunning
+        } else if self.os == Os::Linux {
+            WindowSection::NoTray
+        } else {
+            WindowSection::Hidden
+        }
+    }
+
     fn main_view(&self) -> Element<'_, Message> {
         if let Chats::Failed(error) = &self.chats {
             return ui::chats_error::view(error, &self.database);
         }
         ui::main_window(&ui::MainView {
-            os: self.os,
             sidebar: &self.sidebar,
             dialog: self.dialog.as_ref(),
             settings_open: self.settings_open,
             settings: &self.settings,
             log_dir: &self.log_dir,
             save_error: self.save_error.as_deref(),
+            window_section: self.window_section(),
         })
     }
 }
@@ -1190,7 +1294,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             App::boot(deps(&dir)).1,
-            [Effect::OpenChats, Effect::OpenWindow(WindowKind::Main)]
+            [
+                Effect::OpenChats,
+                Effect::CreateTray,
+                Effect::OpenWindow(WindowKind::Main)
+            ]
         );
     }
 
@@ -1241,28 +1349,42 @@ mod tests {
     }
 
     #[test]
-    fn close_quits_except_in_dock_mode() {
-        for (os, keep_in_dock, expected) in [
-            (Os::MacOs, true, CloseAction::CloseWindow),
-            (Os::MacOs, false, CloseAction::Quit),
-            (Os::Windows, true, CloseAction::Quit),
-            (Os::Windows, false, CloseAction::Quit),
-            (Os::Linux, true, CloseAction::Quit),
-            (Os::Linux, false, CloseAction::Quit),
+    fn close_keeps_running_only_with_the_setting_and_a_way_back() {
+        use CloseAction::{CloseWindow, Quit};
+        for (os, keep_running, has_tray, expected) in [
+            (Os::MacOs, true, true, CloseWindow),
+            (Os::MacOs, true, false, CloseWindow),
+            (Os::MacOs, false, true, Quit),
+            (Os::MacOs, false, false, Quit),
+            (Os::Windows, true, true, CloseWindow),
+            (Os::Windows, true, false, Quit),
+            (Os::Windows, false, true, Quit),
+            (Os::Windows, false, false, Quit),
+            (Os::Linux, true, true, CloseWindow),
+            (Os::Linux, true, false, Quit),
+            (Os::Linux, false, true, Quit),
+            (Os::Linux, false, false, Quit),
         ] {
-            let case = format!("{os:?} {keep_in_dock}");
-            assert_eq!(on_close_requested(os, keep_in_dock), expected, "{case}");
+            let case = format!("{os:?} {keep_running} {has_tray}");
+            assert_eq!(
+                on_close_requested(os, keep_running, has_tray),
+                expected,
+                "{case}"
+            );
             for close in [Message::CloseRequested as fn(window::Id) -> Message, |id| {
                 Message::Shortcut(id, Shortcut::CloseWindow)
             }] {
                 let (mut app, _dir) = app_on(os);
-                app.update(Message::KeepInDockChanged(keep_in_dock));
+                if has_tray {
+                    app.update(Message::CreateTray);
+                }
+                app.update(Message::KeepRunningChanged(keep_running));
                 let about = open_about(&mut app);
                 let id = open(&mut app);
                 assert_eq!(app.update(close(about)), [Effect::CloseWindow(about)]);
                 assert_eq!(app.lifecycle, Lifecycle::Running, "{case}: About");
                 let mut effects = vec![Effect::CloseWindow(id)];
-                if expected == CloseAction::Quit {
+                if expected == Quit {
                     effects.push(Effect::StartQuitTimer);
                 }
                 assert_eq!(app.update(close(id)), effects, "{case}");
@@ -1285,7 +1407,7 @@ mod tests {
     fn close_window_message_never_quits() {
         for os in Os::ALL {
             let (mut app, _dir) = app_on(os);
-            app.update(Message::KeepInDockChanged(false));
+            app.update(Message::KeepRunningChanged(false));
             let id = open(&mut app);
             assert_eq!(
                 app.update(Message::CloseWindow(WindowKind::Main)),
@@ -1297,20 +1419,23 @@ mod tests {
 
     #[test]
     fn work_continues_without_a_window() {
-        let (mut app, _dir) = app_with_hook(Os::MacOs);
-        let work = endless_work();
-        app.in_flight.insert(work.clone());
-        let id = open(&mut app);
-        assert_eq!(
-            app.update(Message::CloseRequested(id)),
-            [Effect::CloseWindow(id)]
-        );
-        assert!(!work.is_aborted());
-        assert!(!app.in_flight.is_empty());
-        // Its messages still update the state.
-        let state = AppState { pings: 1 };
-        app.update(Message::Core(worker::Event::State(state.clone())));
-        assert_eq!(app.core_state(), &state);
+        for os in Os::ALL {
+            let (mut app, _dir) = app_with_hook(os);
+            app.update(Message::CreateTray);
+            let work = endless_work();
+            app.in_flight.insert(work.clone());
+            let id = open(&mut app);
+            assert_eq!(
+                app.update(Message::CloseRequested(id)),
+                [Effect::CloseWindow(id)]
+            );
+            assert!(!work.is_aborted());
+            assert!(!app.in_flight.is_empty());
+            // Its messages still update the state.
+            let state = AppState { pings: 1 };
+            app.update(Message::Core(worker::Event::State(state.clone())));
+            assert_eq!(app.core_state(), &state);
+        }
     }
 
     #[test]
@@ -1981,30 +2106,19 @@ mod tests {
     }
 
     #[test]
-    fn dock_setting_is_shown_only_on_macos() {
-        let label = ui::settings::KEEP_IN_DOCK_LABEL;
-        for os in Os::ALL {
-            let (mut app, _dir) = app_on(os);
-            let id = open(&mut app);
-            app.update(Message::OpenSettings);
-            assert_eq!(finds(&app, id, label), os == Os::MacOs, "{os:?}");
-        }
-    }
-
-    #[test]
-    fn dock_setting_toggles_and_saves() {
+    fn keep_running_setting_toggles_and_saves() {
         let (mut app, _dir) = app_on(Os::MacOs);
         let mut rx = with_core(&mut app);
         let id = open(&mut app);
         app.update(Message::OpenSettings);
         for expected in [false, true] {
-            for message in click(&app, id, ui::settings::KEEP_IN_DOCK_LABEL) {
+            for message in click(&app, id, ui::settings::KEEP_RUNNING_LABEL) {
                 app.update(message);
             }
-            assert_eq!(app.settings().keep_in_dock, expected);
+            assert_eq!(app.settings().keep_running, expected);
             assert!(matches!(
                 rx.try_recv(),
-                Ok(Command::SaveSettings(settings)) if settings.keep_in_dock == expected
+                Ok(Command::SaveSettings(settings)) if settings.keep_running == expected
             ));
         }
     }
@@ -2140,4 +2254,6 @@ mod tests {
         assert!(effects.contains(&Effect::CloseWindow(main)), "{effects:?}");
         assert!(effects.contains(&Effect::CloseWindow(about)), "{effects:?}");
     }
+
+    mod tray;
 }

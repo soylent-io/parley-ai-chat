@@ -4,14 +4,24 @@ use std::path::Path;
 
 use iced::widget::{Column, button, checkbox, column, pick_list, row, scrollable, space, text};
 use iced::{Alignment, Element, Length};
-use parley_core::os::Os;
 use parley_core::settings::ThemePreference;
 
 use super::style::STYLE;
 use super::{MainView, about};
 use crate::app::{Message, WindowKind};
 
-pub const KEEP_IN_DOCK_LABEL: &str = "Keep running in the Dock when the window is closed";
+pub const KEEP_RUNNING_LABEL: &str = "Keep running when the window is closed";
+pub const NO_TRAY_HINT: &str = "No system tray found, so Parley quits when its window is closed. \
+     On GNOME, install the \"AppIndicator and KStatusNotifierItem Support\" extension and restart Parley.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowSection {
+    /// The [`KEEP_RUNNING_LABEL`] setting.
+    KeepRunning,
+    /// Linux: how to get a tray icon.
+    NoTray,
+    Hidden,
+}
 
 pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let header = row![
@@ -29,7 +39,7 @@ pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
             header,
             save_error,
             appearance(view.settings.theme),
-            (view.os == Os::MacOs).then(|| window(view.settings.keep_in_dock)),
+            window(view),
             diagnostics(view.log_dir),
             about_section(),
         ]
@@ -57,14 +67,17 @@ fn appearance<'a>(theme: ThemePreference) -> Column<'a, Message> {
     )
 }
 
-/// Only macOS keeps an app running without a window.
-fn window<'a>(keep_in_dock: bool) -> Column<'a, Message> {
-    section("Window").push(
-        checkbox(keep_in_dock)
-            .label(KEEP_IN_DOCK_LABEL)
+fn window<'a>(view: &MainView<'a>) -> Option<Column<'a, Message>> {
+    let content: Element<'a, Message> = match view.window_section {
+        WindowSection::KeepRunning => checkbox(view.settings.keep_running)
+            .label(KEEP_RUNNING_LABEL)
             .text_size(STYLE.text_size)
-            .on_toggle(Message::KeepInDockChanged),
-    )
+            .on_toggle(Message::KeepRunningChanged)
+            .into(),
+        WindowSection::NoTray => text(NO_TRAY_HINT).size(STYLE.small_text_size).into(),
+        WindowSection::Hidden => return None,
+    };
+    Some(section("Window").push(content))
 }
 
 fn diagnostics(log_dir: &Path) -> Column<'_, Message> {

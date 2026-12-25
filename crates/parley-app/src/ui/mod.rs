@@ -12,7 +12,6 @@ use std::path::Path;
 
 use iced::widget::{Stack, center, row, rule, text};
 use iced::{Element, Length};
-use parley_core::os::Os;
 use parley_core::settings::Settings;
 
 use crate::app::Message;
@@ -27,7 +26,6 @@ pub const SHORT_NAME: &str = "parley";
 
 /// What the main window shows.
 pub struct MainView<'a> {
-    pub os: Os,
     pub sidebar: &'a Sidebar,
     /// Covers everything else.
     pub dialog: Option<&'a Confirm>,
@@ -35,6 +33,7 @@ pub struct MainView<'a> {
     pub settings: &'a Settings,
     pub log_dir: &'a Path,
     pub save_error: Option<&'a str>,
+    pub window_section: settings::WindowSection,
 }
 
 pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {

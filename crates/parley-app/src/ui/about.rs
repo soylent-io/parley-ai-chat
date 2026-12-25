@@ -26,6 +26,8 @@ const THIRD_PARTY: &[&str] = &[
     "directories — MIT OR Apache-2.0",
     "dark-light — MIT OR Apache-2.0",
     "interprocess — 0BSD OR Apache-2.0",
+    "tray-icon — MIT OR Apache-2.0",
+    "ksni — Unlicense",
 ];
 
 pub fn view<'a>() -> Element<'a, Message> {

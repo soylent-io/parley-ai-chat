@@ -11,7 +11,7 @@ pub enum Shortcut {
     Quit,
     /// Cmd-, (macOS) or Ctrl-,.
     Settings,
-    /// Cmd-W. Not bound elsewhere: closing the main window quits there.
+    /// Cmd-W. Not bound elsewhere: without a tray icon it would quit.
     CloseWindow,
     Escape,
     /// Cmd-N or Ctrl-N.

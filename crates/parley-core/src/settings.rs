@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     #[serde(deserialize_with = "lenient")]
     pub theme: ThemePreference,
-    /// macOS: closing the main window keeps the app running in the Dock.
+    /// Closing the main window keeps the app running in the Dock (macOS) or the tray.
     #[serde(deserialize_with = "lenient_on")]
-    pub keep_in_dock: bool,
+    pub keep_running: bool,
     /// Main window size and position; `None` until the user changes them.
     #[serde(deserialize_with = "lenient")]
     pub window: Option<WindowGeometry>,
@@ -27,7 +27,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemePreference::default(),
-            keep_in_dock: true,
+            keep_running: true,
             window: None,
         }
     }
@@ -351,7 +351,7 @@ mod tests {
         let (_dir, store) = store();
         let settings = Settings {
             theme: ThemePreference::Dark,
-            keep_in_dock: false,
+            keep_running: false,
             window: Some(GEOMETRY),
         };
         store.save(&settings).unwrap();
@@ -455,7 +455,7 @@ mod tests {
         let dir = store.path().parent().unwrap();
         assert_eq!(files(dir), ["settings.toml"]);
         let text = std::fs::read_to_string(store.path()).unwrap();
-        assert_eq!(text, "theme = \"dark\"\nkeep_in_dock = true\n");
+        assert_eq!(text, "theme = \"dark\"\nkeep_running = true\n");
     }
 
     #[test]
@@ -525,17 +525,17 @@ mod tests {
     }
 
     #[test]
-    fn keep_in_dock_is_on_unless_turned_off() {
+    fn keep_running_is_on_unless_turned_off() {
         let (_dir, store) = store();
-        assert!(Settings::default().keep_in_dock);
+        assert!(Settings::default().keep_running);
         for (raw, expected) in [
             ("", true),
-            ("keep_in_dock = true", true),
-            ("keep_in_dock = false", false),
-            ("keep_in_dock = \"no\"", true),
+            ("keep_running = true", true),
+            ("keep_running = false", false),
+            ("keep_running = \"no\"", true),
         ] {
             write_raw(&store, raw);
-            assert_eq!(store.load().keep_in_dock, expected, "{raw}");
+            assert_eq!(store.load().keep_running, expected, "{raw}");
         }
     }
 
