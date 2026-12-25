@@ -6,7 +6,7 @@ Users install desktop apps through their platform's native installer, not by cop
 
 ## What Changes
 
-Start from Lurky's installers and release workflow (`lurky-app-sample` `7c264e4`..`802abd2`: `scripts/package-{macos,windows,linux}.sh`, `scripts/push-ci-settings.sh` with signing ids as repository variables, `scripts/dist.sh`, `tests/packaging.rs`, `release.yml`, `packaging/`), renamed to Parley and without `LSUIElement` and tray icons.
+Start from Lurky's installers and release workflow (`lurky-app-sample` `7c264e4`..`802abd2`: `scripts/package-{macos,windows,linux}.sh`, `scripts/push-ci-settings.sh` with signing ids as repository variables, `scripts/dist.sh`, `tests/packaging.rs`, `release.yml`, `packaging/`), renamed to Parley and without `LSUIElement` and tray icons; differences are in design.md.
 
 - App identity: app id `io.soylent.parley`, full name "Parley - AI Chat", short name `parley`, one icon master rendered to every required size.
 - Packaging metadata under `packaging/`: macOS `Info.plist`, WiX source, Linux `.desktop` file and AppStream metadata, deb/rpm metadata in `crates/parley-app/Cargo.toml`.
@@ -30,6 +30,6 @@ None.
 ## Impact
 
 - New files: `packaging/**`, `.github/workflows/release.yml`, `scripts/package-macos.sh`, `scripts/render-icons`, `scripts/push-ci-settings.sh`, `docs/install.md`, `docs/release.md`; `dot.env` gains signing variable names.
-- Build tools in CI: `cargo-wix` (WiX v4), `cargo-deb`, `cargo-generate-rpm`, Xcode command-line tools (`codesign`, `notarytool`, `hdiutil`).
+- Build tools in CI: WiX 5 (.NET tool), `cargo-deb`, `cargo-generate-rpm`, Xcode command-line tools (`codesign`, `notarytool`, `hdiutil`).
 - Repository secrets (optional): Apple Developer ID certificate + notarization credentials, Windows code-signing credentials.
 - Reuses `.github/actions/linux-deps` from add-ci-pipeline; the `.app` bundle makes add-dock-mode's Dock behavior available to Finder launches.
