@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 parley-core = { path = "crates/parley-core" }
+parley-pdf = { path = "crates/parley-pdf" }
 parley-platform = { path = "crates/parley-platform" }
 parley-providers = { path = "crates/parley-providers" }
 parley-typst = { path = "crates/parley-typst" }
