@@ -1,10 +1,10 @@
-# Spec Delta
+# downloads Specification
 
 ## Purpose
 
 Lets the user save attachments, code blocks and messages as files, export whole sessions as Markdown, JSON or PDF, and export a single reply as PDF.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Downloads setting
 Settings SHALL offer two save modes: "Ask where to save" (default) and "Always save to folder" with a chosen folder. The folder SHALL default to the OS Downloads folder. In ask mode, the save dialog SHALL open in the last folder used, else the chosen folder.
@@ -36,7 +36,7 @@ Each code block SHALL have a Save action that writes the code without fences. Th
 - **THEN** the suggested extension is `txt`
 
 ### Requirement: Save message
-Each message SHALL have a "Save as Markdown" action writing its text to a `.md` file. Assistant replies SHALL offer it in a reply menu together with Copy and Export PDF.
+Each message SHALL have a "Save as Markdown" action writing its text to a `.md` file. Finished assistant replies SHALL offer it in a reply menu together with Export PDF, next to the Copy button.
 
 #### Scenario: Save a reply
 - **WHEN** the user saves an assistant message
@@ -87,7 +87,7 @@ PDFs SHALL render headings, inline styles, lists, quotes, tables, links and synt
 - **THEN** the PDF has dark text on a white page
 
 ### Requirement: PDF math
-LaTeX math in replies (`$…$` inline, `$$…$$` display) SHALL be typeset as math in the PDF. A formula that cannot be converted or fails checks SHALL be shown as code-styled LaTeX source, and the export MUST still succeed.
+LaTeX math in replies (`$…$` inline, `$$…$$` display) SHALL be typeset as math in the PDF. A formula that cannot be converted, fails checks or is wider than its line or table cell after wrapping SHALL be shown as code-styled LaTeX source, and the export MUST still succeed.
 
 #### Scenario: Formula
 - **WHEN** a reply contains `$$\frac{a}{b} + \sqrt{x^2}$$`
