@@ -34,6 +34,11 @@ pub struct Settings {
     )]
     pub new_session: Params,
     #[serde(
+        deserialize_with = "lenient",
+        skip_serializing_if = "DownloadSettings::is_default"
+    )]
+    pub downloads: DownloadSettings,
+    #[serde(
         deserialize_with = "endpoint::lenient_list",
         skip_serializing_if = "Vec::is_empty"
     )]
@@ -48,8 +53,57 @@ impl Default for Settings {
             window: None,
             default_endpoint: None,
             new_session: Params::default(),
+            downloads: DownloadSettings::default(),
             endpoints: Vec::new(),
         }
+    }
+}
+
+/// Where saved files go.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DownloadSettings {
+    #[serde(deserialize_with = "lenient")]
+    pub mode: SaveMode,
+    /// `None` is the user's Downloads folder.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "is_not_text")]
+    pub folder: Option<PathBuf>,
+    /// Where the last file went that the user chose a place for.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "is_not_text")]
+    pub last_folder: Option<PathBuf>,
+}
+
+impl DownloadSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// TOML cannot have such a path; saving all settings would fail.
+#[allow(clippy::ref_option)] // `skip_serializing_if` takes this signature.
+fn is_not_text(path: &Option<PathBuf>) -> bool {
+    path.as_ref().is_none_or(|path| path.to_str().is_none())
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SaveMode {
+    #[default]
+    Ask,
+    /// Without asking.
+    Folder,
+}
+
+impl SaveMode {
+    pub const ALL: [Self; 2] = [Self::Ask, Self::Folder];
+}
+
+impl std::fmt::Display for SaveMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Ask => "Ask where to save",
+            Self::Folder => "Always save to folder",
+        })
     }
 }
 
@@ -624,6 +678,42 @@ mod tests {
             });
         }
         store.save(&settings).unwrap();
+        assert_eq!(store.load(), settings);
+    }
+
+    #[test]
+    fn downloads_round_trip() {
+        let (_dir, store) = store();
+        let mut settings = Settings::default();
+        settings.downloads.last_folder = Some("/home/a/Projects".into());
+        store.save(&settings).unwrap();
+        assert_eq!(store.load(), settings);
+        settings.downloads.mode = SaveMode::Folder;
+        settings.downloads.folder = Some("/home/a/Ü b".into());
+        store.save(&settings).unwrap();
+        assert_eq!(store.load(), settings);
+
+        write_raw(
+            &store,
+            "[downloads]\nmode = \"never\"\nfolder = 1\nlast_folder = \"/b\"",
+        );
+        let downloads = store.load().downloads;
+        assert_eq!(downloads.mode, SaveMode::Ask);
+        assert_eq!(downloads.folder, None);
+        assert_eq!(downloads.last_folder, Some("/b".into()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_is_not_text_does_not_stop_saving() {
+        use std::os::unix::ffi::OsStringExt;
+        let (_dir, store) = store();
+        let mut settings = Settings::default();
+        let folder = std::ffi::OsString::from_vec(vec![b'/', 0xFF]);
+        settings.downloads.folder = Some(folder.into());
+        settings.downloads.mode = SaveMode::Folder;
+        store.save(&settings).unwrap();
+        settings.downloads.folder = None;
         assert_eq!(store.load(), settings);
     }
 

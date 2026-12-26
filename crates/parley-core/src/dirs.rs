@@ -66,9 +66,26 @@ impl AppDirs {
     }
 }
 
+/// The user's Downloads folder, or else the home folder.
+pub fn downloads_dir() -> Option<PathBuf> {
+    let user = directories::UserDirs::new()?;
+    Some(downloads_or_home(user.download_dir(), user.home_dir()))
+}
+
+fn downloads_or_home(downloads: Option<&Path>, home: &Path) -> PathBuf {
+    downloads.unwrap_or(home).to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_fall_back_to_home() {
+        let (downloads, home) = (Path::new("/home/a/Downloads"), Path::new("/home/a"));
+        assert_eq!(downloads_or_home(Some(downloads), home), downloads);
+        assert_eq!(downloads_or_home(None, home), home);
+    }
 
     #[test]
     fn macos_layout() {

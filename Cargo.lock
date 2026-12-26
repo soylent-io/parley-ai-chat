@@ -4511,6 +4511,7 @@ dependencies = [
  "futures",
  "image",
  "jiff 1.1.1",
+ "pulldown-cmark",
  "rusqlite",
  "serde",
  "serde_json",

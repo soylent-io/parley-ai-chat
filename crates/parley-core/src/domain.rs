@@ -12,6 +12,11 @@ use uuid::Uuid;
 use crate::clock::UnixMillis;
 use crate::llm::Params;
 
+/// What a chat is called, also if it has no title.
+pub fn shown_title(title: Option<&str>) -> &str {
+    title.unwrap_or("New chat")
+}
+
 macro_rules! id {
     ($name:ident) => {
         #[derive(
@@ -43,7 +48,7 @@ id!(AttachmentId);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,
-    /// `None` = untitled; the UI shows "New chat".
+    /// `None` = untitled; see [`shown_title`].
     pub title: Option<String>,
     pub created_at: UnixMillis,
     /// Last activity: a message was added or finished.
