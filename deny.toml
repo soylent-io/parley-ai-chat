@@ -17,6 +17,12 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant: merged into zbus 6; via zbus 5 <- dark-light 3; no safe upgrade" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names: merged into zbus 6; via zbus 5 <- dark-light 3; no safe upgrade" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: merged into zbus 6; via zbus 5 <- dark-light 3; no safe upgrade" },
+  { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml: via serde_yaml <- typst-library, for Typst's yaml() and bibliographies, which our template and the allowed formulas cannot use; no safe upgrade" },
+  { id = "RUSTSEC-2025-0057", reason = "fxhash: hash maps in mitex (LaTeX formulas); no safe upgrade" },
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml: via citationberg <- typst-library, which reads only citation styles, unused here; no safe upgrade in Typst 0.15" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml: see RUSTSEC-2026-0194" },
+  { id = "RUSTSEC-2026-0206", reason = "rustybuzz: text shaping in Typst; no safe upgrade in Typst 0.15" },
+  { id = "RUSTSEC-2026-0235", reason = "rkyv: via mitex-spec, which reads only the command table built into it; no safe upgrade in mitex 0.2" },
 ]
 
 [licenses]
@@ -38,6 +44,8 @@ allow = [
 ]
 confidence-threshold = 0.9
 exceptions = [
+  # Build-time only (psm <- stacker <- typst).
+  { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
   # Mozilla's CA certificates, permissively licensed data (reqwest <- rustls-platform-verifier).
   { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
 ]

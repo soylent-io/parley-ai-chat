@@ -1,0 +1,22 @@
+[package]
+name = "parley-typst"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+# Exact pins: Typst changes its API in minor releases, and `assets/mitex` belongs to this
+# mitex. `prebuilt` keeps the build script from running a local `typst`.
+mitex = "=0.2.4"
+mitex-spec = "=0.2.4"
+mitex-spec-gen = { version = "=0.2.4", features = ["prebuilt"] }
+serde_json.workspace = true
+typst.workspace = true
+typst-kit = { version = "=0.15.1", default-features = false, features = ["embedded-fonts", "scan-fonts"] }
+typst-layout.workspace = true
+
+[lints]
+workspace = true
