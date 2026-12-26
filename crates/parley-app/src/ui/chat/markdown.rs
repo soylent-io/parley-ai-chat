@@ -7,9 +7,11 @@ use iced::widget::markdown::{self, Highlight, Settings, Style, Text, Uri, Viewer
 use iced::widget::{button, column, container, rich_text, row, scrollable, space, text};
 use iced::{Alignment, Color, Element, Length, Pixels, Theme, border};
 use iced_highlighter::Theme as CodeTheme;
+use parley_core::domain::SessionId;
 
 use crate::app::Message;
 use crate::chat::{Action, HighlightCache, MessageView};
+use crate::downloads::{Subject, save_message};
 use crate::ui::style::STYLE;
 
 /// WCAG AA for text.
@@ -32,6 +34,7 @@ impl ReplyStyle {
 
 pub fn view<'a>(message: &'a MessageView, style: &ReplyStyle) -> Element<'a, Message> {
     let viewer = ReplyViewer {
+        session: message.message.session_id,
         code_theme: style.code_theme,
         highlights: &message.highlights,
         code_blocks: Cell::new(0),
@@ -103,6 +106,7 @@ fn code_colors(theme: CodeTheme) -> (Color, Color) {
 }
 
 struct ReplyViewer<'a> {
+    session: SessionId,
     code_theme: CodeTheme,
     highlights: &'a RefCell<HighlightCache>,
     /// Blocks drawn so far: their place in the message identifies them.
@@ -141,6 +145,7 @@ impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
         _lines: &'a [Text],
     ) -> Element<'a, Message> {
         let index = self.code_blocks.replace(self.code_blocks.get() + 1);
+        let fence = language;
         let language = language.unwrap_or_default();
         let mut highlights = self.highlights.borrow_mut();
         let lines = highlights.lines(index, self.code_theme, language, code);
@@ -156,23 +161,34 @@ impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
             .direction(scrollable::Direction::Horizontal(bar))
             .width(Length::Fill);
         let (background, color) = code_colors(self.code_theme);
-        let copy = button(text("Copy").size(STYLE.small_text_size))
-            .style(move |theme, status| button::Style {
-                text_color: match status {
-                    button::Status::Hovered | button::Status::Pressed => color,
-                    _ => color.scale_alpha(0.8),
-                },
-                ..button::text(theme, status)
+        let action = |label| {
+            button(text(label).size(STYLE.small_text_size))
+                .style(move |theme, status| button::Style {
+                    text_color: match status {
+                        button::Status::Hovered | button::Status::Pressed => color,
+                        _ => color.scale_alpha(0.8),
+                    },
+                    ..button::text(theme, status)
+                })
+                .padding([4.0, 8.0])
+        };
+        let session = self.session;
+        let save = action("Save").on_press_with(move || {
+            save_message(Subject::Code {
+                session,
+                language: fence.map(str::to_owned),
+                code: code.to_owned(),
             })
-            .padding([4.0, 8.0])
-            .on_press_with(|| {
-                // Without the line break before the closing fence.
-                let code = code.strip_suffix('\n').unwrap_or(code);
-                Message::Chat(Action::Copy(code.to_owned()))
-            });
+        });
+        let copy = action("Copy").on_press_with(|| {
+            // Without the line break before the closing fence.
+            let code = code.strip_suffix('\n').unwrap_or(code);
+            Message::Chat(Action::Copy(code.to_owned()))
+        });
         let header = row![
             text(language).size(STYLE.small_text_size),
             space::horizontal(),
+            save,
             copy
         ]
         .align_y(Alignment::Center)

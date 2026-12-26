@@ -9,6 +9,7 @@ use std::sync::Arc;
 use iced::advanced::text::Span as IcedSpan;
 use iced::widget::{markdown::Uri, span};
 use iced_highlighter::{Settings, Stream, Theme as CodeTheme};
+use parley_core::markdown::code_language;
 
 type Span = IcedSpan<'static, Uri>;
 /// A highlighted line. Shared: the view gets a copy per redraw.
@@ -55,15 +56,13 @@ impl HighlightCache {
 
 impl Block {
     fn new(index: usize, theme: CodeTheme, language: &str) -> Self {
-        // As in "rust,ignore" or "js {1,3}".
-        let token = language.split([',', ' ', '{']).next().unwrap_or_default();
         Self {
             index,
             theme,
             language: language.to_owned(),
             highlighter: Stream::new(&Settings {
                 theme,
-                token: token.to_owned(),
+                token: code_language(language).to_owned(),
             }),
             code: String::new(),
             lines: Vec::new(),

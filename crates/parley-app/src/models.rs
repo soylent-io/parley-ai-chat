@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use iced::Task;
 use iced::widget::combo_box;
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use parley_core::clock::{Clock, UnixMillis};
 use parley_core::endpoint::{Endpoint, EndpointId};
+use parley_core::format::local_time;
 use parley_core::llm::{Capabilities, EndpointContext, ModelInfo, Params};
 use parley_core::model_list::{ModelList, needs_refresh};
 use parley_core::settings::Settings;
@@ -227,9 +227,7 @@ impl Models {
     }
 
     fn time(&self, at: UnixMillis) -> String {
-        let at = Timestamp::from_millisecond(at).unwrap_or_default();
-        let at = at.to_zoned_datetime((self.time_zone)());
-        at.strftime("%b %-d, %H:%M").to_string()
+        local_time(at, &(self.time_zone)(), "%b %-d, %H:%M")
     }
 
     pub fn choices(&self, place: Place) -> &combo_box::State<ModelChoice> {

@@ -24,6 +24,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::background::{InFlight, ShutdownHooks};
 use crate::chat::{self, Chat};
+use crate::downloads::{self, Downloads};
 use crate::models::{self, Models, Pick, Place};
 use crate::new_chats;
 use crate::providers::{self, Providers};
@@ -93,6 +94,7 @@ pub enum Message {
     /// updates its row in the sidebar.
     SessionChanged(SessionId),
     Chat(chat::Action),
+    Downloads(downloads::Message),
     /// Files are dragged into, dropped on or dragged out of this window.
     Drag(window::Id, chat::Action),
     ChatEvent(chat::Event),
@@ -159,6 +161,7 @@ pub enum Effect {
     Providers(providers::Effect),
     Models(models::Effect),
     Chat(chat::Effect),
+    Downloads(downloads::Effect),
 }
 
 /// The app's windows, at most one of each.
@@ -308,6 +311,8 @@ pub struct Deps {
     pub database: PathBuf,
     /// Shown in the Settings view.
     pub log_dir: PathBuf,
+    /// Where files are saved until the user chooses another folder.
+    pub downloads_dir: PathBuf,
     /// Open windows without taking focus.
     pub background: bool,
     /// Released on Quit so a relaunch during shutdown starts a fresh instance.
@@ -335,6 +340,7 @@ impl Deps {
             },
             database: store::database_path(&dirs.data_dir),
             log_dir: dirs.log_dir(),
+            downloads_dir: dirs.data_dir.join("downloads"),
             background: false,
             instance: None,
             tray: Box::new(|| Ok(Box::new(Recorder::default()))),
@@ -390,6 +396,7 @@ pub struct App {
     dialog: Option<Confirm>,
     providers: Providers,
     models: Models,
+    downloads: Downloads,
     services: Services,
 }
 
@@ -423,6 +430,7 @@ impl App {
             shutdown_hooks: deps.shutdown_hooks,
             chat: Chat::new(deps.clock.clone()),
             models: Models::new(deps.clock.clone(), deps.time_zone),
+            downloads: Downloads::new(deps.clock.clone(), deps.time_zone, deps.downloads_dir),
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
             dialog: None,
             providers: Providers::new(deps.services.clone()),
@@ -465,6 +473,10 @@ impl App {
 
     pub fn models(&self) -> &Models {
         &self.models
+    }
+
+    pub fn downloads(&self) -> &Downloads {
+        &self.downloads
     }
 
     /// `None` lets iced follow the system theme.
@@ -571,6 +583,7 @@ impl App {
                 model_effects(self.models.update(message, &self.settings)).collect()
             }
             Message::NewChats(pick) => self.change_new_chats(pick),
+            Message::Downloads(message) => self.update_downloads(message),
             Message::Quit => self.quit(),
             Message::QuitTimedOut => self.quit_timed_out(),
             Message::ShutdownHooksDone => self.quit_step_done(|pending| pending.hooks = false),
@@ -829,7 +842,11 @@ impl App {
     }
 
     fn sidebar_effects(&mut self, effects: Vec<sidebar::Effect>) -> Vec<Effect> {
-        let effects = effects.into_iter().map(|effect| match effect {
+        let effects = effects.into_iter().flat_map(|effect| match effect {
+            sidebar::Effect::Export(id, format) => {
+                let subject = downloads::Subject::Session(id, format);
+                self.update_downloads(downloads::Message::Save(subject))
+            }
             sidebar::Effect::AskDelete { id, title } => {
                 self.dialog = Some(Confirm {
                     question: format!("Delete “{title}”?"),
@@ -838,14 +855,14 @@ impl App {
                     focused: Choice::Cancel,
                     on_confirm: Message::Sidebar(sidebar::Action::ConfirmDelete(id)),
                 });
-                Effect::Unfocus
+                vec![Effect::Unfocus]
             }
             effect => {
                 if matches!(effect, sidebar::Effect::OpenMatch(..)) {
                     // It covers the chat pane.
                     self.settings_open = false;
                 }
-                Effect::Sidebar(effect)
+                vec![Effect::Sidebar(effect)]
             }
         });
         effects.collect()
@@ -938,6 +955,15 @@ impl App {
             performed.extend(model_effects(changes));
         }
         performed
+    }
+
+    fn update_downloads(&mut self, message: downloads::Message) -> Vec<Effect> {
+        let before = self.settings.downloads.clone();
+        let effects = self.downloads.update(message, &mut self.settings);
+        if before != self.settings.downloads {
+            self.save(SaveScope::Settings);
+        }
+        effects.into_iter().map(Effect::Downloads).collect()
     }
 
     fn is_main(&self, id: window::Id) -> bool {
@@ -1153,6 +1179,7 @@ impl App {
         let unsaved = self.chat.quit();
         self.in_flight.abort_all();
         self.providers.stop();
+        self.downloads.cancel_all();
         if let Some(instance) = &self.instance {
             instance.release();
         }
@@ -1305,6 +1332,7 @@ impl App {
                 _ => Task::none(),
             },
             Effect::Chat(effect) => self.perform_chat(effect),
+            Effect::Downloads(effect) => self.perform_download(effect),
             Effect::CreateTray => Task::done(Message::CreateTray),
             Effect::Models(effect) => {
                 let store = match &self.chats {
@@ -1323,6 +1351,19 @@ impl App {
                 task
             }
         }))
+    }
+
+    fn perform_download(&self, effect: downloads::Effect) -> Task<Message> {
+        let Chats::Open(store) = &self.chats else {
+            return Task::none();
+        };
+        let window = match self.windows.get(WindowKind::Main) {
+            WindowState::Open(id) => Some(id),
+            _ => None,
+        };
+        self.downloads
+            .perform(effect, store, &self.services, &self.settings, window)
+            .map(Message::Downloads)
     }
 
     fn perform_chat(&mut self, effect: chat::Effect) -> Task<Message> {
@@ -1406,6 +1447,7 @@ impl App {
         ui::main_window(&ui::MainView {
             sidebar: &self.sidebar,
             chat: &self.chat,
+            downloads: &self.downloads,
             theme: self.theme().unwrap_or(Theme::Light),
             dialog: self.dialog.as_ref(),
             settings_open: self.settings_open,

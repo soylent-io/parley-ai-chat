@@ -8,8 +8,8 @@ A small, native AI chat app for macOS, Windows and Linux, built with Rust and [i
 
 - Chat history on the left; archive or delete chats (see [docs/sessions.md](docs/sessions.md))
 - Markdown rendering with code highlighting, streaming replies (see [docs/chat.md](docs/chat.md))
+- Save code, attachments and messages; export chats as Markdown, JSON or PDF (see [docs/downloads.md](docs/downloads.md))
 - Attachments: images, text files, PDFs (see [docs/attachments.md](docs/attachments.md))
-- Downloads (attachments, code blocks, Markdown/JSON export)
 - Tray icon; closing the window keeps the app running in the Dock (macOS) or the tray
 - Per-chat model and parameters (see [docs/models.md](docs/models.md))
 - Edit and regenerate, search

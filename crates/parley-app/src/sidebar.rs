@@ -14,7 +14,7 @@ use iced::widget::operation::{self, AbsoluteOffset};
 use jiff::tz::TimeZone;
 use parley_core::chat::new_session_settings;
 use parley_core::clock::Clock;
-use parley_core::domain::{MessageId, SessionId};
+use parley_core::domain::{MessageId, SessionId, shown_title};
 use parley_core::search::Query;
 use parley_core::session_list::{Days, Item, date_label, grouped, next_selection};
 use parley_core::settings::Settings;
@@ -23,6 +23,7 @@ use parley_core::store::{
 };
 
 use crate::app::Message;
+use crate::downloads::SessionFormat;
 use crate::reveal::{Place, reveal};
 use crate::shortcut::Shortcut;
 
@@ -68,6 +69,7 @@ pub enum Action {
     RenameClick,
     Archive(SessionId),
     Unarchive(SessionId),
+    Export(SessionId, SessionFormat),
     /// Asks first.
     Delete(SessionId),
     ConfirmDelete(SessionId),
@@ -123,6 +125,8 @@ pub enum Effect {
     },
     Archive(SessionId),
     Unarchive(SessionId),
+    /// The app saves it.
+    Export(SessionId, SessionFormat),
     /// The app asks, then sends [`Action::ConfirmDelete`].
     AskDelete {
         id: SessionId,
@@ -408,6 +412,7 @@ impl Sidebar {
             Action::StartRename(id) => self.start_rename(id),
             Action::Archive(id) if self.active.position(id).is_some() => vec![Effect::Archive(id)],
             Action::Unarchive(id) => vec![Effect::Unarchive(id)],
+            Action::Export(id, format) => vec![Effect::Export(id, format)],
             Action::Delete(id) => {
                 let Some(session) = self.session(id) else {
                     return vec![];
@@ -861,7 +866,7 @@ impl Sidebar {
 }
 
 pub fn title(session: &SessionSummary) -> &str {
-    session.title.as_deref().unwrap_or("New chat")
+    shown_title(session.title.as_deref())
 }
 
 fn item_height(item: Item) -> f32 {
@@ -994,7 +999,7 @@ pub fn perform(effect: Effect, store: &Store, settings: &Settings) -> Task<Messa
             }
         }),
         // Answered by the app.
-        Effect::AskDelete { .. } => Task::none(),
+        Effect::AskDelete { .. } | Effect::Export(..) => Task::none(),
     }
 }
 

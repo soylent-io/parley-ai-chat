@@ -1,6 +1,7 @@
 //! The chat in the app, with a real store and a fake provider.
 
 mod attachments;
+mod downloads;
 mod editing;
 mod header;
 mod matches;
@@ -158,6 +159,7 @@ struct Fixture {
     opener: Arc<RecordingOpener>,
     dialogs: Arc<FakeFileDialog>,
     clipboard: Arc<FakeClipboard>,
+    pdf: Arc<downloads::FakeRenderer>,
     copied_text: Option<String>,
     running: SelectAll<BoxStream<'static, RuntimeAction<Message>>>,
     /// Since the last [`Self::take_effects`].
@@ -188,6 +190,8 @@ impl Fixture {
         services.dialogs = dialogs.clone();
         let clipboard = Arc::new(FakeClipboard::default());
         services.clipboard = clipboard.clone();
+        let pdf = Arc::new(downloads::FakeRenderer::default());
+        services.pdf = pdf.clone();
         let mut fixture = Self {
             app: App::new(Deps {
                 settings,
@@ -200,6 +204,7 @@ impl Fixture {
             opener,
             dialogs,
             clipboard,
+            pdf,
             copied_text: None,
             running: SelectAll::new(),
             effects: vec![],
@@ -231,7 +236,8 @@ impl Fixture {
         self.loaded().await;
     }
 
-    /// Updates the app and starts the effects of the chat and the sidebar.
+    /// Updates the app and starts the effects of the chat, the sidebar and
+    /// the downloads.
     fn send(&mut self, message: Message) {
         for effect in self.app.update(message) {
             match &effect {
@@ -242,7 +248,7 @@ impl Fixture {
                         continue;
                     }
                 }
-                app::Effect::Sidebar(_) | app::Effect::Models(_) => {}
+                app::Effect::Sidebar(_) | app::Effect::Models(_) | app::Effect::Downloads(_) => {}
                 _ => continue,
             }
             if let Some(actions) = into_stream(self.app.perform(vec![effect])) {

@@ -4,12 +4,12 @@ use iced::widget::{Row, button, center, column, container, image, mouse_area, op
 use iced::{Alignment, Color, ContentFit, Element, Length, Theme, border};
 use parley_core::domain::{Attachment, AttachmentId, AttachmentKind};
 
-use super::messages::small_button;
 use super::thumbnail::Thumbnail as ThumbnailImage;
 use crate::app::Message;
 use crate::chat::{Action, Chip, OpenChat, Preview, Thumbnail};
+use crate::downloads::{Subject, save_message};
 use crate::ui::format;
-use crate::ui::style::{STYLE, body, muted};
+use crate::ui::style::{STYLE, body, muted, small_button};
 
 const THUMBNAIL: f32 = 160.0;
 /// In characters. The end of a longer name is kept, for its extension.
@@ -39,6 +39,13 @@ fn remove<'a>(action: Action) -> Element<'a, Message> {
         .into()
 }
 
+fn save(file: &Attachment) -> Element<'_, Message> {
+    small_button("Save")
+        .style(button::text)
+        .on_press_with(|| save_message(Subject::Attachment(Box::new(file.clone()))))
+        .into()
+}
+
 /// Of a message while it is edited.
 pub fn edited<'a>(open: &'a OpenChat, ids: &[AttachmentId]) -> Option<Element<'a, Message>> {
     let files: Vec<_> = open
@@ -59,7 +66,7 @@ pub fn sent<'a>(open: &'a OpenChat, ids: &[AttachmentId]) -> Option<Element<'a, 
                 .style(button::text)
                 .on_press(Message::Chat(Action::OpenPreview(file.attachment.id)))
                 .into(),
-            Thumbnail::None => boxed(file_label(&file.attachment)),
+            Thumbnail::None => boxed(file_label(&file.attachment).push(save(&file.attachment))),
         })
         .collect();
     (!elements.is_empty()).then(|| wrapped(elements))
@@ -139,13 +146,15 @@ pub fn drop_target<'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// A click anywhere closes it.
-pub fn preview(preview: &Preview) -> Element<'_, Message> {
+/// A click anywhere else than on Save closes it.
+pub fn preview<'a>(open: &'a OpenChat, preview: &'a Preview) -> Element<'a, Message> {
     let image = image(&preview.image)
         .content_fit(ContentFit::ScaleDown)
         .width(Length::Fill)
         .height(Length::Fill);
-    let content = column![image, muted(&preview.name)]
+    let file = open.files.get(&preview.id);
+    let save = file.map(|file| save(&file.attachment));
+    let content = column![image, caption(&preview.name, save)]
         .spacing(STYLE.spacing)
         .align_x(Alignment::Center);
     let content = center(content)
@@ -154,9 +163,37 @@ pub fn preview(preview: &Preview) -> Element<'_, Message> {
     opaque(mouse_area(content).on_press(Message::Chat(Action::ClosePreview)))
 }
 
+/// A long name leaves room for the button.
+fn caption<'a>(name: &'a str, save: Option<Element<'a, Message>>) -> Element<'a, Message> {
+    row![muted(name), save]
+        .spacing(STYLE.spacing)
+        .align_y(Alignment::Center)
+        .wrap()
+        .align_x(Alignment::Center)
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
+    use iced::Size;
+    use iced_test::Simulator;
+
     use super::*;
+
+    #[test]
+    fn a_long_name_leaves_room_for_save() {
+        let name = "Photo of a mountain lake ".repeat(8);
+        let bounds = |name: &str| {
+            let save = button("Save").on_press(Message::Chat(Action::ClosePreview));
+            let mut ui = Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(420.0, 300.0),
+                caption(name, Some(save.into())),
+            );
+            ui.find("Save").unwrap().visible_bounds().unwrap()
+        };
+        assert!((bounds(&name).width - bounds("a.png").width).abs() < 0.1);
+    }
 
     #[test]
     fn long_names_keep_their_extension() {

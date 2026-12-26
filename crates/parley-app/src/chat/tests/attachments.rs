@@ -48,7 +48,7 @@ impl Fixture {
         chips.map(|chip| chip.name.as_str()).collect()
     }
 
-    fn accept(&self, images: bool, pdf: bool) {
+    pub fn accept(&self, images: bool, pdf: bool) {
         *self.provider.unlisted.lock().unwrap() = Capabilities {
             images,
             pdf,

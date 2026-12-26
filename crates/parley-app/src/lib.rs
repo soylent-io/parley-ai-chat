@@ -3,6 +3,7 @@
 pub mod app;
 pub mod background;
 pub mod chat;
+pub mod downloads;
 pub mod geometry;
 pub mod logging;
 pub mod models;
@@ -24,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::FutureExt;
 use iced::Task;
-use parley_core::dirs::{APP_ID, AppDirs};
+use parley_core::dirs::{APP_ID, AppDirs, downloads_dir};
 use parley_core::launch::LaunchOptions;
 use parley_core::os::Os;
 use parley_core::settings::SettingsStore;
@@ -92,8 +93,8 @@ pub fn run() -> ExitCode {
     });
     let services = Services::system();
     let mut shutdown_hooks = ShutdownHooks::default();
-    let key_changes = services.clone();
-    shutdown_hooks.register(move || key_changes.clone().changes_finished().boxed());
+    let changes = services.clone();
+    shutdown_hooks.register(move || changes.clone().changes_finished().boxed());
     let os_events = Arc::new(Mutex::new(Some(rx)));
 
     #[cfg(target_os = "macos")]
@@ -102,6 +103,7 @@ pub fn run() -> ExitCode {
         move || {
             #[cfg(target_os = "macos")]
             install_macos_hooks(tx.clone());
+            let defaults = Deps::new(&dirs);
             let (mut app, effects) = App::boot(Deps {
                 store: store.clone(),
                 settings: settings.clone(),
@@ -110,7 +112,8 @@ pub fn run() -> ExitCode {
                 shutdown_hooks: shutdown_hooks.clone(),
                 instance: instance.clone(),
                 tray: tray_factory(tx.clone()),
-                ..Deps::new(&dirs)
+                downloads_dir: downloads_dir().unwrap_or_else(|| defaults.downloads_dir.clone()),
+                ..defaults
             });
             let events = os_events.lock().ok().and_then(|mut rx| rx.take());
             let task = Task::batch(

@@ -31,11 +31,11 @@ use parley_core::domain::{
 };
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::{ChatEvent, EndpointContext, ModelInfo, Params};
+use parley_core::markdown::is_allowed_link;
 use parley_core::settings::Settings;
 use parley_core::store::{
     BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
 };
-use parley_platform::opener;
 
 use crate::app::Message;
 use crate::background::WorkId;
@@ -57,6 +57,8 @@ const HIGHLIGHT_TIME: Duration = Duration::from_secs(2);
 /// The space above it.
 const MATCH_MARGIN: f32 = 12.0;
 
+pub const EXPORT_MENU_ID: &str = "export-menu";
+pub const REPLY_MENU_ID: &str = "reply-menu";
 pub const MESSAGES_ID: &str = "chat-messages";
 pub const COMPOSER_ID: &str = "composer";
 pub const EDITOR_ID: &str = "message-editor";
@@ -773,7 +775,7 @@ impl Chat {
                 vec![Effect::ScrollTo(open.scroll.hold())]
             }
             Action::Copy(text) => vec![Effect::Copy(text)],
-            Action::OpenLink(url) if opener::is_allowed(&url) => vec![Effect::OpenLink(id, url)],
+            Action::OpenLink(url) if is_allowed_link(&url) => vec![Effect::OpenLink(id, url)],
             Action::OpenLink(_) => vec![],
             Action::JumpToLatest => open.follow(),
             Action::ToggleParams => {

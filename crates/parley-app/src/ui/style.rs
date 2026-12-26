@@ -50,6 +50,13 @@ pub const fn for_os(os: Os) -> Style {
 
 pub const STYLE: Style = for_os(Os::current());
 
+/// Below and beside other things.
+pub fn small_button<'a, M: 'a>(label: impl IntoFragment<'a>) -> button::Button<'a, M> {
+    button(small(label)).padding(SMALL_BUTTON_PADDING)
+}
+
+pub const SMALL_BUTTON_PADDING: [f32; 2] = [2.0, 6.0];
+
 /// Of a button that shows whether something is on.
 pub fn toggle_style(is_on: bool) -> fn(&Theme, button::Status) -> button::Style {
     if is_on {

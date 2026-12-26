@@ -19,6 +19,7 @@ wgpu = ["iced/wgpu"]
 
 [dependencies]
 parley-core.workspace = true
+parley-pdf.workspace = true
 parley-platform.workspace = true
 parley-providers.workspace = true
 async-stream.workspace = true
@@ -27,6 +28,7 @@ futures.workspace = true
 iced.workspace = true
 iced_highlighter.workspace = true
 jiff.workspace = true
+sys-locale.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true

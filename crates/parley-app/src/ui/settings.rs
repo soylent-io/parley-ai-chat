@@ -45,6 +45,7 @@ pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
             window(view),
             new_chats::view(view),
             providers::view(view.providers, view.settings),
+            downloads(view),
             diagnostics(view.log_dir),
             about_section(),
         ]
@@ -83,6 +84,14 @@ fn window<'a>(view: &MainView<'a>) -> Option<Column<'a, Message>> {
         WindowSection::Hidden => return None,
     };
     Some(section("Window").push(content))
+}
+
+fn downloads<'a>(view: &MainView<'a>) -> Column<'a, Message> {
+    let folder = view.downloads.folder(view.settings);
+    section("Downloads").push(super::downloads::settings(
+        view.settings.downloads.mode,
+        folder,
+    ))
 }
 
 fn diagnostics(log_dir: &Path) -> Column<'_, Message> {

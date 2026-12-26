@@ -4,10 +4,12 @@ pub mod about;
 mod chat;
 pub mod chats_error;
 pub mod confirm;
+mod downloads;
 #[cfg(target_os = "macos")]
 pub mod fonts;
-pub mod format;
+pub use parley_core::format;
 mod map_events;
+mod menu;
 mod models;
 mod params;
 pub mod settings;
@@ -16,12 +18,13 @@ pub mod style;
 
 use std::path::Path;
 
-use iced::widget::{Stack, row, rule};
+use iced::widget::{Stack, container, row, rule, stack};
 use iced::{Element, Length, Theme};
 use parley_core::settings::Settings;
 
 use crate::app::Message;
 use crate::chat::Chat;
+use crate::downloads::Downloads;
 use crate::models::Models;
 use crate::providers::Providers;
 use crate::sidebar::Sidebar;
@@ -36,6 +39,7 @@ pub const SHORT_NAME: &str = "parley";
 pub struct MainView<'a> {
     pub sidebar: &'a Sidebar,
     pub chat: &'a Chat,
+    pub downloads: &'a Downloads,
     /// Colours the Markdown.
     pub theme: Theme,
     /// Covers everything else.
@@ -50,10 +54,12 @@ pub struct MainView<'a> {
 }
 
 pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
+    let notices = downloads::notices(view.downloads);
     let pane = if view.settings_open {
-        settings::view(view)
+        // Always a stack, so what is typed stays.
+        stack![settings::view(view), notices.map(at_bottom)].into()
     } else {
-        chat::view(view.chat, view.settings, view.models, &view.theme)
+        chat::view(view.chat, view.settings, view.models, &view.theme, notices)
     };
     let window = row![
         sidebar::view(view.sidebar, &view.theme),
@@ -66,5 +72,22 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     Stack::with_children([window.into()])
         .extend(sidebar::menu(view.sidebar))
         .extend(view.dialog.map(confirm::view))
+        .into()
+}
+
+/// Over the start of what is behind it.
+fn at_top<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .center_x(Length::Fill)
+        .padding(style::STYLE.spacing)
+        .into()
+}
+
+/// Over the end of what is behind it.
+fn at_bottom<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .center_x(Length::Fill)
+        .align_bottom(Length::Fill)
+        .padding(style::STYLE.spacing)
         .into()
 }

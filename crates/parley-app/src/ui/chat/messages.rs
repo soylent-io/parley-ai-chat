@@ -1,21 +1,26 @@
 //! The messages of the open session.
 
+use std::fmt;
 use std::time::Duration;
 
 use iced::widget::{Column, button, column, container, keyed_column, row, text};
 use iced::{Alignment, Element, Length, Theme, border};
 use parley_core::chat::split_error;
-use parley_core::domain::{MessageId, MessageStatus, Role, Usage};
+use parley_core::domain::{Message as ChatMessage, MessageId, MessageStatus, Role, Usage};
 use parley_core::settings::Settings;
 
 use super::attachments;
 use super::composer::{self, Keys};
 use super::markdown::{self, ReplyStyle};
 use crate::app::Message;
-use crate::chat::{Action, Chat, EDITOR_ID, Editor, MATCH_ID, MessageView, OpenChat};
+use crate::chat::{
+    Action, Chat, EDITOR_ID, Editor, MATCH_ID, MessageView, OpenChat, REPLY_MENU_ID,
+};
+use crate::downloads::{Subject, save_message};
 use crate::ui::format;
 use crate::ui::map_events::without_shortcuts;
-use crate::ui::style::{STYLE, body, muted};
+use crate::ui::menu::menu;
+use crate::ui::style::{STYLE, body, muted, small_button};
 
 /// Leaves room beside the user's messages, so the sides differ.
 const USER_INDENT: f32 = 60.0;
@@ -87,7 +92,13 @@ fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Elemen
         column![
             files,
             bubble,
-            row![edit, has_text.then(|| copy_button(view))]
+            row![
+                edit,
+                has_text.then(|| copy_button(view)),
+                small_button(ReplyAction::SaveMarkdown.to_string())
+                    .style(button::text)
+                    .on_press(save(ReplyAction::SaveMarkdown, &view.message)),
+            ]
         ]
         .align_x(Alignment::End)
         .spacing(2.0),
@@ -153,9 +164,16 @@ fn reply<'a>(view: &'a MessageView, can_retry: bool, style: &ReplyStyle) -> Elem
             .on_press(Message::Chat(Action::Retry))
     });
     let usage = usage_line(view.message.model.as_deref(), view.message.usage).map(muted);
-    let footer = row![usage, has_text.then(|| copy_button(view)), retry]
+    // While it streams, the store is behind.
+    let more = (has_text && !view.is_streaming()).then(|| {
+        menu(REPLY_MENU_ID, "⋯", ReplyAction::ALL, |action| {
+            save(action, &view.message)
+        })
+    });
+    let footer = row![usage, has_text.then(|| copy_button(view)), retry, more]
         .align_y(Alignment::Center)
-        .spacing(STYLE.spacing);
+        .spacing(STYLE.spacing)
+        .wrap();
     column![thinking(view), content, status(view, has_text), footer]
         .spacing(STYLE.spacing)
         .width(Length::Fill)
@@ -210,15 +228,40 @@ fn status(view: &MessageView, has_text: bool) -> Option<Element<'_, Message>> {
     Some(muted(line).into())
 }
 
+/// In the menu of a reply; the first also below the own messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyAction {
+    SaveMarkdown,
+    ExportPdf,
+}
+
+impl ReplyAction {
+    const ALL: [Self; 2] = [Self::SaveMarkdown, Self::ExportPdf];
+}
+
+impl fmt::Display for ReplyAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::SaveMarkdown => "Save as Markdown",
+            Self::ExportPdf => "Export PDF",
+        })
+    }
+}
+
+fn save(action: ReplyAction, message: &ChatMessage) -> Message {
+    let (session, id) = (message.session_id, message.id);
+    let subject = match action {
+        ReplyAction::SaveMarkdown => Subject::Message(session, id),
+        ReplyAction::ExportPdf => Subject::Reply(session, id),
+    };
+    save_message(subject)
+}
+
 fn copy_button(view: &MessageView) -> Element<'_, Message> {
     small_button("Copy")
         .style(button::text)
         .on_press_with(|| Message::Chat(Action::Copy(view.message.text().into_owned())))
         .into()
-}
-
-pub(super) fn small_button<'a>(label: impl text::IntoFragment<'a>) -> button::Button<'a, Message> {
-    button(text(label).size(STYLE.small_text_size)).padding([2.0, 6.0])
 }
 
 /// "model · 1.2k in · 340 out"; `None` if the provider reported nothing.

@@ -26,7 +26,7 @@ Type in the field at the top of the sidebar (Cmd-K or Ctrl-K). While something i
 | The chat | Moves to Archived, at the bottom of the sidebar | Is removed permanently with its attachments |
 | Undo | Unarchive in the Archived view: the chat returns to its place by last activity | Not possible |
 
-Archived chats can be opened and deleted, but not renamed.
+Archived chats can be opened, exported and deleted, but not renamed.
 
 ## Shortcuts
 

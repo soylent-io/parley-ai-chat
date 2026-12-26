@@ -18,6 +18,7 @@ use parley_core::store::{SearchHit, SessionFilter, SessionSummary};
 use super::map_events::{with_ctrl_click, with_keys, without_shortcuts};
 use super::style::{STYLE, body, small};
 use crate::app::Message;
+use crate::downloads::SessionFormat;
 use crate::sidebar::{
     Action, Direction, Event, HEADER_HEIGHT, LIST_ID, RENAME_ID, RESULT_ID, RESULTS_ID, ROW_HEIGHT,
     Rename, Results, SEARCH_ID, Sidebar, items_height, title,
@@ -34,7 +35,7 @@ const LIST_TOP: f32 = PADDING + SEARCH_HEIGHT + STYLE.spacing + TOP_HEIGHT + STY
 const EXCERPT_LINE: f32 = 1.3;
 /// Keeps the "⋯" buttons clear of the scroll bar.
 const SCROLLBAR: f32 = 8.0;
-const MENU_WIDTH: f32 = 130.0;
+const MENU_WIDTH: f32 = 170.0;
 const MENU_ITEM_HEIGHT: f32 = 28.0;
 const MENU_PADDING: f32 = 4.0;
 
@@ -380,18 +381,17 @@ fn highlight(color: iced::Color) -> container::Style {
 pub fn menu(sidebar: &Sidebar) -> Option<Element<'_, Message>> {
     let (session, y) = sidebar.menu()?;
     let id = session.id;
-    let actions = if session.archived_at.is_none() {
+    let mut actions = if session.archived_at.is_none() {
         vec![
-            ("Rename", Action::StartRename(id)),
-            ("Archive", Action::Archive(id)),
-            ("Delete", Action::Delete(id)),
+            ("Rename".to_owned(), Action::StartRename(id)),
+            ("Archive".to_owned(), Action::Archive(id)),
         ]
     } else {
-        vec![
-            ("Unarchive", Action::Unarchive(id)),
-            ("Delete", Action::Delete(id)),
-        ]
+        vec![("Unarchive".to_owned(), Action::Unarchive(id))]
     };
+    let export = |format| (format!("Export as {format}"), Action::Export(id, format));
+    actions.extend(SessionFormat::ALL.map(export));
+    actions.push(("Delete".to_owned(), Action::Delete(id)));
     let y = LIST_TOP + menu_top(y, menu_height(actions.len()), sidebar.height());
     let entries = actions.into_iter().map(|(label, action)| {
         button(text(label).size(STYLE.text_size))

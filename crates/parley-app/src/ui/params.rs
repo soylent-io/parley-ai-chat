@@ -1,13 +1,13 @@
 //! Controls for the generation parameters a model supports.
 
-use iced::widget::{Row, button, column, row, slider, text_input};
+use iced::widget::{Row, column, row, slider, text_input};
 use iced::{Alignment, Element};
 use parley_core::chat::Target;
 use parley_core::llm::{Params, ReasoningEffort, effective_params};
 use parley_providers::preset::prefers_default_temperature;
 
 use super::map_events::without_shortcuts;
-use super::style::{STYLE, small, toggle_style};
+use super::style::{STYLE, small, small_button, toggle_style};
 use crate::app::Message;
 use crate::models::{Models, Pick};
 
@@ -62,9 +62,8 @@ fn labeled<'a>(label: &'a str, controls: Row<'a, Message>) -> Element<'a, Messag
 }
 
 fn choice(label: &str, is_chosen: bool, message: Message) -> Element<'_, Message> {
-    button(small(label))
+    small_button(label)
         .style(toggle_style(is_chosen))
-        .padding([2.0, 6.0])
         .on_press(message)
         .into()
 }

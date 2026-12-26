@@ -52,6 +52,20 @@ pub fn with_ctrl_click<'a, Message: 'a>(
     })
 }
 
+/// With Cmd or Ctrl, the wheel would pick entries of iced's list.
+pub fn without_wheel<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(MapEvents {
+        content: content.into(),
+        map: |event, _| {
+            let is_wheel = matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }));
+            (!is_wheel).then_some(Cow::Borrowed(event))
+        },
+        keys: Box::new(|_| None),
+    })
+}
+
 /// The event for the widget, if any, given the modifiers that are held.
 type Map = fn(&Event, Modifiers) -> Option<Cow<'_, Event>>;
 

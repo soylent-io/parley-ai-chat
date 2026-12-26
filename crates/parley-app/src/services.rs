@@ -1,19 +1,24 @@
 //! What the app needs from the outside world: keys, providers, links, files and
 //! the clipboard.
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use parley_core::domain::Attachment;
 use parley_core::endpoint::Endpoint;
+use parley_core::export::PdfDocument;
 use parley_core::llm::{ApiKey, ChatProtocol, ModelInfo};
+use parley_pdf::{Fonts, Pdf, PdfError, Progress};
 use parley_platform::clipboard::{Clip, Clipboard, SystemClipboard};
 use parley_platform::dialogs::{FileDialog, SystemFileDialog};
 use parley_platform::opener::{Opener, SystemOpener};
 use parley_platform::secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
 use parley_providers::openrouter_auth::SignIn;
 use parley_providers::{Shared, protocol_for};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, RwLockReadGuard};
 
 /// Cheap to clone.
 #[derive(Clone)]
@@ -23,7 +28,8 @@ pub struct Services {
     pub opener: Arc<dyn Opener>,
     pub dialogs: Arc<dyn FileDialog>,
     pub clipboard: Arc<dyn Clipboard>,
-    /// Read-locked by each running change of a key.
+    pub pdf: Arc<dyn PdfRenderer>,
+    /// Read-locked by each running change of a key and each file being saved.
     changes: Arc<RwLock<()>>,
 }
 
@@ -39,6 +45,33 @@ pub trait Backend: Send + Sync {
     /// Signs in with `OpenRouter` in the browser. Ends after
     /// [`SignInEvent::Finished`]; dropping the stream cancels.
     fn sign_in(&self) -> BoxStream<'static, SignInEvent>;
+}
+
+/// Makes PDFs; faked in tests.
+pub trait PdfRenderer: Send + Sync {
+    /// See [`parley_pdf::render`]. Blocking.
+    fn render(
+        &self,
+        document: PdfDocument,
+        read: &(dyn Fn(&Attachment) -> Option<Vec<u8>> + Sync),
+        cancelled: &AtomicBool,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<Pdf, PdfError>;
+}
+
+/// The real one, with the fonts of the system.
+struct Typesetter;
+
+impl PdfRenderer for Typesetter {
+    fn render(
+        &self,
+        document: PdfDocument,
+        read: &(dyn Fn(&Attachment) -> Option<Vec<u8>> + Sync),
+        cancelled: &AtomicBool,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<Pdf, PdfError> {
+        parley_pdf::render(document, read, Fonts::with_system(), cancelled, progress)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +95,7 @@ impl Services {
             opener,
             dialogs: Arc::new(SystemFileDialog),
             clipboard: Arc::new(SystemClipboard),
+            pdf: Arc::new(Typesetter),
             changes: Arc::default(),
         }
     }
@@ -114,6 +148,13 @@ impl Services {
         matches!(result.await, Ok(Ok(())))
     }
 
+    /// Shows a file in the file manager. False if it reported an error.
+    pub async fn reveal(&self, path: PathBuf) -> bool {
+        let opener = self.opener.clone();
+        let result = tokio::task::spawn_blocking(move || opener.reveal(&path));
+        matches!(result.await, Ok(Ok(())))
+    }
+
     /// Runs `f` where it may block.
     pub async fn with_secrets<T: Send + 'static>(
         &self,
@@ -138,7 +179,12 @@ impl Services {
         .await
     }
 
-    /// Waits for the running changes of keys.
+    /// To be held while a file is written. Blocking.
+    pub fn writing(&self) -> RwLockReadGuard<'_, ()> {
+        self.changes.blocking_read()
+    }
+
+    /// Waits for the running changes of keys and for files being saved.
     pub async fn changes_finished(self) {
         drop(self.changes.write().await);
     }
