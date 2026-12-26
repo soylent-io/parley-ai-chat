@@ -14,6 +14,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Halves the test build (12 GB on Linux), which otherwise fills the runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 defaults:
   run:
