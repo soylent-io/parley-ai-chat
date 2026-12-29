@@ -3,12 +3,13 @@
 use std::fmt;
 use std::time::Duration;
 
-use iced::widget::{Column, button, column, container, keyed_column, row, text};
+use iced::widget::{Column, button, column, container, keyed_column, row};
 use iced::{Alignment, Element, Length, Theme, border};
 use parley_core::chat::split_error;
-use parley_core::domain::{Message as ChatMessage, MessageId, MessageStatus, Role, Usage};
+use parley_core::domain::{Message as ChatMessage, MessageStatus, Role, Usage};
 use parley_core::settings::Settings;
 
+use super::MAX_WIDTH;
 use super::attachments;
 use super::composer::{self, Keys};
 use super::markdown::{self, ReplyStyle};
@@ -20,7 +21,8 @@ use crate::downloads::{Subject, save_message};
 use crate::ui::format;
 use crate::ui::map_events::without_shortcuts;
 use crate::ui::menu::menu;
-use crate::ui::style::{STYLE, body, muted, small_button};
+use crate::ui::selectable;
+use crate::ui::style::{STYLE, muted, small_button};
 
 /// Leaves room beside the user's messages, so the sides differ.
 const USER_INDENT: f32 = 60.0;
@@ -32,7 +34,7 @@ pub fn view<'a>(
     open: &'a OpenChat,
     settings: &Settings,
     theme: &Theme,
-) -> iced::widget::keyed::Column<'a, MessageId, Message> {
+) -> Element<'a, Message> {
     let can_retry = chat.can_retry(open, settings);
     let can_edit = !chat.is_replying(open.id);
     let editor = chat.editor(open);
@@ -40,7 +42,7 @@ pub fn view<'a>(
     let messages = open.messages.iter().enumerate();
     let style = ReplyStyle::new(theme);
     // Keyed: widgets with state do not pass it on to another message.
-    keyed_column(messages.map(|(index, view)| {
+    let messages = keyed_column(messages.map(|(index, view)| {
         let element = match view.message.role {
             Role::Assistant => reply(view, can_retry && index == last, &style),
             Role::User => match editor.filter(|editor| editor.message == view.message.id) {
@@ -54,6 +56,10 @@ pub fn view<'a>(
     }))
     .spacing(STYLE.padding - 2.0 * FRAME)
     .width(Length::Fill)
+    .max_width(MAX_WIDTH + 2.0 * FRAME);
+    selectable::area(open.id, chat.focused, messages, |text| {
+        Message::Chat(Action::Copy(text))
+    })
 }
 
 /// The frame is always there, so nothing moves when the highlight ends.
@@ -73,7 +79,7 @@ fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Elemen
     // There may be only attachments.
     let has_text = !text.trim().is_empty();
     let bubble = has_text.then(|| {
-        container(body(text))
+        container(selectable::Text::plain(text, STYLE.text_size))
             .padding([8.0, 12.0])
             .style(|theme: &Theme| {
                 let weak = theme.extended_palette().background.weak;
@@ -148,7 +154,7 @@ fn reply<'a>(view: &'a MessageView, can_retry: bool, style: &ReplyStyle) -> Elem
     let content = has_text.then(|| {
         if view.content.items().is_empty() {
             // For example only HTML, which iced's Markdown leaves out.
-            body(text).into()
+            selectable::Text::plain(text, STYLE.text_size).into()
         } else {
             markdown::view(view, style)
         }
@@ -193,8 +199,9 @@ fn thinking(view: &MessageView) -> Option<Column<'_, Message>> {
         .padding([2.0, 0.0])
         .on_press(Message::Chat(Action::ToggleThinking(view.message.id)));
     let content = view.thinking_open.then(|| {
-        container(body(thinking).style(text::secondary))
-            .padding(iced::Padding::ZERO.left(STYLE.padding))
+        let thinking = selectable::Text::plain(thinking, STYLE.text_size)
+            .color(|theme| theme.extended_palette().secondary.base.color);
+        container(thinking).padding(iced::Padding::ZERO.left(STYLE.padding))
     });
     Some(column![toggle, content].spacing(STYLE.spacing))
 }
@@ -213,11 +220,18 @@ fn status(view: &MessageView, has_text: bool) -> Option<Element<'_, Message>> {
     let line = match &view.message.status {
         MessageStatus::Failed { error } => {
             let (sentence, details) = split_error(error);
-            let details = details.map(muted);
+            let details = details.map(|details| {
+                selectable::Text::plain(details, STYLE.small_text_size)
+                    .color(|theme| theme.extended_palette().secondary.base.color)
+            });
             return Some(
-                column![body(sentence).style(text::danger), details,]
-                    .spacing(2.0)
-                    .into(),
+                column![
+                    selectable::Text::plain(sentence, STYLE.text_size)
+                        .color(|theme| theme.palette().danger),
+                    details,
+                ]
+                .spacing(2.0)
+                .into(),
             );
         }
         MessageStatus::Stopped => "Stopped",

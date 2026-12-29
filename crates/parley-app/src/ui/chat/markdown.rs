@@ -3,15 +3,19 @@
 use std::cell::{Cell, RefCell};
 
 use iced::theme::palette::mix;
-use iced::widget::markdown::{self, Highlight, Settings, Style, Text, Uri, Viewer};
-use iced::widget::{button, column, container, rich_text, row, scrollable, space, text};
+use iced::widget::markdown::{
+    self, Bullet, HeadingLevel, Highlight, Settings, Style, Text, Uri, Viewer,
+};
+use iced::widget::{button, checkbox, column, container, row, scrollable, space, stack, text};
 use iced::{Alignment, Color, Element, Length, Pixels, Theme, border};
 use iced_highlighter::Theme as CodeTheme;
-use parley_core::domain::SessionId;
+use parley_core::domain::{MessageId, SessionId};
 
 use crate::app::Message;
 use crate::chat::{Action, HighlightCache, MessageView};
 use crate::downloads::{Subject, save_message};
+use crate::ui::fonts;
+use crate::ui::selectable::{self, Role};
 use crate::ui::style::STYLE;
 
 /// WCAG AA for text.
@@ -34,10 +38,13 @@ impl ReplyStyle {
 
 pub fn view<'a>(message: &'a MessageView, style: &ReplyStyle) -> Element<'a, Message> {
     let viewer = ReplyViewer {
+        message: message.message.id,
         session: message.message.session_id,
         code_theme: style.code_theme,
         highlights: &message.highlights,
         code_blocks: Cell::new(0),
+        tables: Cell::new(0),
+        role: Role::Block,
     };
     let items = message.content.items();
     markdown::view_with(items, style.settings, &viewer)
@@ -70,6 +77,7 @@ fn markdown_style(theme: &Theme) -> Style {
             palette.background.base.color,
             palette.background.base.text,
         ),
+        font: fonts::CHAT,
         ..Style::from_palette(theme.palette())
     }
 }
@@ -105,17 +113,146 @@ fn code_colors(theme: CodeTheme) -> (Color, Color) {
     }
 }
 
+fn marker<'a>(marker: impl text::IntoFragment<'a>, size: Pixels) -> selectable::Text<'a, Message> {
+    selectable::Text::plain(marker, size).role(Role::Marker)
+}
+
 struct ReplyViewer<'a> {
+    message: MessageId,
     session: SessionId,
     code_theme: CodeTheme,
     highlights: &'a RefCell<HighlightCache>,
     /// Blocks drawn so far: their place in the message identifies them.
     code_blocks: Cell<usize>,
+    tables: Cell<usize>,
+    /// Of the texts.
+    role: Role,
+}
+
+impl<'a> ReplyViewer<'a> {
+    fn rich(
+        &self,
+        text: &Text,
+        size: Pixels,
+        settings: &Settings,
+    ) -> selectable::Text<'a, Message> {
+        selectable::Text::new(text.spans(settings.style), size)
+            .role(self.role)
+            .on_link(Self::on_link_click)
+    }
+
+    fn list_item(
+        &self,
+        marker: Element<'a, Message>,
+        bullet: &'a Bullet,
+        settings: &Settings,
+    ) -> Element<'a, Message> {
+        let (Bullet::Point { items } | Bullet::Task { items, .. }) = bullet;
+        let inner = Settings {
+            spacing: settings.spacing * 0.6,
+            ..*settings
+        };
+        row![marker, markdown::view_with(items, inner, self)]
+            .spacing(settings.spacing)
+            .into()
+    }
 }
 
 impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
     fn on_link_click(url: Uri) -> Message {
         Message::Chat(Action::OpenLink(url))
+    }
+
+    fn heading(
+        &self,
+        settings: Settings,
+        level: &'a HeadingLevel,
+        text: &'a Text,
+        index: usize,
+    ) -> Element<'a, Message> {
+        let size = match level {
+            HeadingLevel::H1 => settings.h1_size,
+            HeadingLevel::H2 => settings.h2_size,
+            HeadingLevel::H3 => settings.h3_size,
+            HeadingLevel::H4 => settings.h4_size,
+            HeadingLevel::H5 => settings.h5_size,
+            HeadingLevel::H6 => settings.h6_size,
+        };
+        let above = if index > 0 {
+            settings.text_size.0 / 2.0
+        } else {
+            0.0
+        };
+        container(self.rich(text, size, &settings))
+            .padding(iced::Padding::ZERO.top(above))
+            .into()
+    }
+
+    fn paragraph(&self, settings: Settings, text: &Text) -> Element<'a, Message> {
+        self.rich(text, settings.text_size, &settings).into()
+    }
+
+    // The lists look as iced's, with bullets and numbers that can be selected.
+
+    fn unordered_list(&self, settings: Settings, bullets: &'a [Bullet]) -> Element<'a, Message> {
+        let line_height = text::LineHeight::default().to_absolute(settings.text_size);
+        let bullets = bullets.iter().map(|bullet| {
+            let marker: Element<'_, _> = match bullet {
+                Bullet::Point { .. } => marker("•", settings.text_size).into(),
+                Bullet::Task { done, .. } => {
+                    let copied = if *done { "[x]" } else { "[ ]" };
+                    let copied = marker(copied, settings.text_size)
+                        .wrapping(text::Wrapping::None)
+                        .color(|_| Color::TRANSPARENT);
+                    let shown = checkbox(*done).size(settings.text_size);
+                    // The first one decides the size.
+                    stack![container(shown).center_y(line_height), copied].into()
+                }
+            };
+            self.list_item(marker, bullet, &settings)
+        });
+        column(bullets)
+            .spacing(settings.spacing * 0.75)
+            .padding([0.0, settings.spacing.0])
+            .into()
+    }
+
+    fn ordered_list(
+        &self,
+        settings: Settings,
+        start: u64,
+        bullets: &'a [Bullet],
+    ) -> Element<'a, Message> {
+        let last = start.saturating_add(bullets.len().saturating_sub(1) as u64);
+        // Two digits are about as wide as the text is high.
+        let digits = u16::try_from(last.to_string().len()).unwrap_or(u16::MAX);
+        let width = settings.text_size.0 * (f32::from(digits.div_ceil(2)) + 1.0);
+        let bullets = (start..).zip(bullets).map(|(number, bullet)| {
+            let number =
+                container(marker(format!("{number}."), settings.text_size)).align_right(width);
+            self.list_item(number.into(), bullet, &settings)
+        });
+        column(bullets).spacing(settings.spacing * 0.75).into()
+    }
+
+    fn table(
+        &self,
+        settings: Settings,
+        columns: &'a [markdown::Column],
+        rows: &'a [markdown::Row],
+    ) -> Element<'a, Message> {
+        self.tables.set(self.tables.get() + 1);
+        let cells = ReplyViewer {
+            // Cells have neither.
+            code_blocks: Cell::new(0),
+            tables: Cell::new(0),
+            role: Role::Cell {
+                message: self.message,
+                table: self.tables.get(),
+            },
+            ..*self
+        };
+        markdown::table(&cells, settings, columns, rows)
     }
 
     /// Images are not loaded.
@@ -126,7 +263,12 @@ impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
         _title: &'a str,
         alt: &Text,
     ) -> Element<'a, Message> {
-        container(rich_text(alt.spans(settings.style)).size(settings.text_size))
+        let alt = selectable::Text::new(alt.spans(settings.style), settings.text_size);
+        if matches!(self.role, Role::Cell { .. }) {
+            // A container of its own would look like another cell when copied.
+            return alt.role(self.role).into();
+        }
+        container(alt)
             .padding(settings.spacing.0)
             .style(|theme: &Theme| {
                 let weak = theme.extended_palette().background.weak;
@@ -150,10 +292,8 @@ impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
         let mut highlights = self.highlights.borrow_mut();
         let lines = highlights.lines(index, self.code_theme, language, code);
         let lines = lines.iter().map(|line| {
-            rich_text(line.clone())
-                .on_link_click(Self::on_link_click)
+            selectable::Text::new(line.clone(), settings.code_size)
                 .font(settings.style.code_block_font)
-                .size(settings.code_size)
                 .into()
         });
         let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);

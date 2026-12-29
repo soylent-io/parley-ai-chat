@@ -97,8 +97,7 @@ pub fn run() -> ExitCode {
     shutdown_hooks.register(move || changes.clone().changes_finished().boxed());
     let os_events = Arc::new(Mutex::new(Some(rx)));
 
-    #[cfg(target_os = "macos")]
-    ui::fonts::add_bold();
+    ui::fonts::apply(&settings.fonts);
     let result = iced::daemon(
         move || {
             #[cfg(target_os = "macos")]

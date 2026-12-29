@@ -1,6 +1,6 @@
 # Chats in the sidebar
 
-The sidebar lists your chats, the most recently active first, under Today, Yesterday, Previous 7 days and Older. More chats load while you scroll.
+The sidebar lists your chats, the most recently active first, under Today, Yesterday, Previous 7 days and Older. More chats load while you scroll. Drag the line beside the sidebar to change its width; double-click it for the default width.
 
 - **New chat:** the button at the top. A chat without messages is used again instead of creating a second one, with the current default provider and model.
 - **Open:** click a chat. At startup the most recent one is open.

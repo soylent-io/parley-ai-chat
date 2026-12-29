@@ -34,6 +34,7 @@ tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
+unicode-segmentation.workspace = true
 
 # Embeds the app icon and version info in parley.exe (Start-menu and Explorer icons).
 # Not host-gated: scripts/dist.sh cross-builds the Windows exe on Linux (cargo xwin).

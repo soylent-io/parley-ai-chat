@@ -25,7 +25,7 @@ pub struct PresetInfo {
     pub key: KeyRequirement,
     /// Where to get a key.
     pub key_url: Option<&'static str>,
-    /// Label and URL of pages about limits and terms.
+    /// Label and URL of the website and the pages about limits and terms.
     pub links: &'static [(&'static str, &'static str)],
     /// How to use it at no cost, without numbers: limits change often.
     pub free_hint: &'static str,
@@ -53,6 +53,7 @@ pub static PRESETS: [PresetInfo; 5] = [
         key: KeyRequirement::Required,
         key_url: Some("https://aistudio.google.com/apikey"),
         links: &[
+            ("Website", "https://aistudio.google.com"),
             ("Limits", "https://aistudio.google.com/docs/rate-limits"),
             ("Terms", "https://aistudio.google.com/docs/terms"),
         ],
@@ -69,6 +70,7 @@ pub static PRESETS: [PresetInfo; 5] = [
         key: KeyRequirement::Required,
         key_url: Some("https://openrouter.ai/settings/keys"),
         links: &[
+            ("Website", "https://openrouter.ai"),
             ("Limits", "https://openrouter.ai/docs/api/reference/limits"),
             ("Terms", "https://openrouter.ai/privacy"),
         ],
@@ -84,6 +86,7 @@ pub static PRESETS: [PresetInfo; 5] = [
         key: KeyRequirement::Required,
         key_url: Some("https://console.groq.com/keys"),
         links: &[
+            ("Website", "https://groq.com"),
             ("Limits", "https://console.groq.com/docs/rate-limits"),
             ("Terms", "https://groq.com/terms-of-use"),
         ],
@@ -293,7 +296,10 @@ mod tests {
         }
         for id in [PresetId::Gemini, PresetId::OpenRouter, PresetId::Groq] {
             assert!(info(id).default_base_url.starts_with("https://"));
-            assert!(matches!(info(id).links, [("Limits", _), ("Terms", _)]));
+            assert!(matches!(
+                info(id).links,
+                [("Website", _), ("Limits", _), ("Terms", _)]
+            ));
         }
         for id in [PresetId::Gemini, PresetId::OpenRouter] {
             assert!(info(id).free_hint.contains("may"), "data use of {id:?}");

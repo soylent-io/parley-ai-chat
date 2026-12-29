@@ -38,6 +38,17 @@ Settings writes SHALL be atomic so an interrupted write never leaves a partially
 - **WHEN** the process is killed while saving settings
 - **THEN** the settings file contains either the previous or the new complete content
 
+### Requirement: Font settings
+The application SHALL ship an interface font (Inter) and a code font (JetBrains Mono NL) and use them by default. Controls (buttons, menus, input fields other than the message field, Settings) SHALL always use the interface font. The user SHALL be able to choose another installed font for the chat list, messages and message field, and one for code, where only fixed-width fonts SHALL be offered. A change SHALL apply immediately to open windows. A chosen font that is no longer installed SHALL be replaced by the default one. PDF export has its own fonts.
+
+#### Scenario: Choose a font
+- **WHEN** the user picks a chat font under Appearance
+- **THEN** the chat list, the messages and the message field use it at once and after a restart, and buttons and Settings look as before
+
+#### Scenario: Font was removed
+- **WHEN** the chosen font is not installed when the app starts
+- **THEN** the default font is used
+
 ### Requirement: Theme setting
 The application SHALL offer a theme setting with the values `system` (default, follows the OS light/dark mode), `light` and `dark`, persisted in `settings.toml`. An unknown value SHALL fall back to `system`.
 

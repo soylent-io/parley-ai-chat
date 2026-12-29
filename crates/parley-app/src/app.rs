@@ -14,7 +14,9 @@ use parley_core::clock::{Clock, SystemClock};
 use parley_core::dirs::AppDirs;
 use parley_core::domain::{MessageId, SessionId};
 use parley_core::os::Os;
-use parley_core::settings::{Settings, SettingsStore, ThemePreference, WindowGeometry};
+use parley_core::settings::{
+    FontSettings, Settings, SettingsStore, ThemePreference, WindowGeometry,
+};
 use parley_core::store::{self, Store, StoreError};
 use parley_core::worker::{self, AppState, Command, SaveScope};
 use parley_platform::display;
@@ -70,6 +72,8 @@ pub enum Message {
     OsThemeDetected(Theme),
     ThemeChanged(ThemePreference),
     KeepRunningChanged(bool),
+    FontsChanged(FontSettings),
+    ResizeSidebar(Resize),
     Providers(providers::Message),
     Models(models::Message),
     NewChats(Pick),
@@ -106,6 +110,16 @@ pub enum Message {
     Tray(TrayEvent),
 }
 
+/// Of the sidebar, by dragging its edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Resize {
+    Start,
+    To(f32),
+    End,
+    /// To the default width.
+    Reset,
+}
+
 /// A window's geometry as read from the OS.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
@@ -140,6 +154,7 @@ pub enum Effect {
     /// Move, then read the geometry.
     MoveWindow(window::Id, Point),
     DetectTheme,
+    ApplyFonts(FontSettings),
     /// Background launch: give focus back to the previously active app.
     ReturnFocus,
     StartQuitTimer,
@@ -390,6 +405,12 @@ pub struct App {
     in_flight: InFlight,
     shutdown_hooks: ShutdownHooks,
     sidebar: Sidebar,
+    /// The sidebar's edge is being dragged.
+    sidebar_resizing: bool,
+    /// Where on the edge it was grabbed; `None` until the pointer moves.
+    sidebar_grab: Option<f32>,
+    /// The saved width when it was grabbed.
+    sidebar_was: Option<f32>,
     chat: Chat,
     /// While it is open, only it, the tray, Quit and closing the window react.
     /// The tray's Settings… cancels it.
@@ -432,6 +453,9 @@ impl App {
             models: Models::new(deps.clock.clone(), deps.time_zone),
             downloads: Downloads::new(deps.clock.clone(), deps.time_zone, deps.downloads_dir),
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
+            sidebar_resizing: false,
+            sidebar_grab: None,
+            sidebar_was: None,
             dialog: None,
             providers: Providers::new(deps.services.clone()),
             services: deps.services,
@@ -578,6 +602,8 @@ impl App {
                 self.save(SaveScope::Settings);
                 vec![]
             }
+            Message::FontsChanged(fonts) => self.change_fonts(fonts),
+            Message::ResizeSidebar(resize) => self.resize_sidebar(resize),
             Message::Providers(message) => self.update_providers(message),
             Message::Models(message) => {
                 model_effects(self.models.update(message, &self.settings)).collect()
@@ -617,6 +643,53 @@ impl App {
             }
             Message::Tray(event) => self.on_tray(&event),
         }
+    }
+
+    fn window_width(&self) -> f32 {
+        let tracked = self.geometry.as_ref().map(geometry::Tracker::width);
+        let saved = self.settings.window.map(|window| window.width);
+        tracked.or(saved).unwrap_or(geometry::DEFAULT_SIZE.width)
+    }
+
+    fn change_fonts(&mut self, fonts: FontSettings) -> Vec<Effect> {
+        self.settings.fonts = fonts.clone();
+        self.save(SaveScope::Settings);
+        vec![Effect::ApplyFonts(fonts)]
+    }
+
+    fn resize_sidebar(&mut self, resize: Resize) -> Vec<Effect> {
+        match resize {
+            Resize::Start => {
+                self.sidebar_resizing = true;
+                self.sidebar_grab = None;
+                self.sidebar_was = self.settings.sidebar_width;
+            }
+            Resize::To(x) if self.sidebar_resizing => {
+                let window = self.window_width();
+                let current = ui::sidebar::width(self.settings.sidebar_width, window);
+                // It is in the divider, which starts at the sidebar's edge. The first
+                // move may arrive late.
+                let grab = (x - current).clamp(0.0, ui::sidebar::DIVIDER_WIDTH);
+                let grab = *self.sidebar_grab.get_or_insert(grab);
+                let width = ui::sidebar::width(Some(x - grab), window);
+                if (width - current).abs() > f32::EPSILON {
+                    self.settings.sidebar_width = Some(width);
+                }
+            }
+            Resize::End if self.sidebar_resizing => {
+                self.sidebar_resizing = false;
+                if self.settings.sidebar_width != self.sidebar_was {
+                    self.save(SaveScope::Settings);
+                }
+            }
+            Resize::To(_) | Resize::End => {}
+            Resize::Reset => {
+                self.sidebar_resizing = false;
+                self.settings.sidebar_width = None;
+                self.save(SaveScope::Settings);
+            }
+        }
+        vec![]
     }
 
     fn window_opened(&mut self, kind: WindowKind, id: window::Id) -> Vec<Effect> {
@@ -829,7 +902,10 @@ impl App {
                 });
                 Some(Effect::Unfocus)
             }
-            effect => Some(Effect::Chat(effect)),
+            effect => {
+                self.chat.focused += u64::from(effect.takes_focus());
+                Some(Effect::Chat(effect))
+            }
         });
         let mut effects: Vec<_> = effects.collect();
         if starts {
@@ -1140,6 +1216,8 @@ impl App {
             return vec![];
         }
         self.save_geometry();
+        // Before the width of the window is forgotten.
+        self.resize_sidebar(Resize::End);
         self.geometry = None;
         self.geometry_corrected = false;
         self.dialog = None;
@@ -1291,6 +1369,10 @@ impl App {
             Effect::CloseWindow(id) => window::close(id),
             Effect::SetWindowIcon(id) => crate::window_icon::set(id),
             Effect::MoveWindow(id, to) => window::move_to(id, to).chain(self.read_geometry(id)),
+            Effect::ApplyFonts(fonts) => {
+                ui::fonts::apply(&fonts);
+                Task::none()
+            }
             Effect::DetectTheme => Task::perform(
                 async {
                     tokio::task::spawn_blocking(theme::detect)
@@ -1402,6 +1484,11 @@ impl App {
             window::close_requests().map(Message::CloseRequested),
             window::close_events().map(Message::WindowClosed),
             iced::event::listen_with(on_event),
+            if self.sidebar_resizing {
+                iced::event::listen_with(on_resize_event)
+            } else {
+                Subscription::none()
+            },
             if self.dialog.is_some() {
                 iced::event::listen_with(on_dialog_event)
             } else if self.sidebar.renaming().is_some() {
@@ -1446,6 +1533,8 @@ impl App {
         }
         ui::main_window(&ui::MainView {
             sidebar: &self.sidebar,
+            sidebar_width: ui::sidebar::width(self.settings.sidebar_width, self.window_width()),
+            sidebar_resizing: self.sidebar_resizing,
             chat: &self.chat,
             downloads: &self.downloads,
             theme: self.theme().unwrap_or(Theme::Light),
@@ -1551,6 +1640,27 @@ fn on_dialog_event(
         return None;
     };
     DialogKey::for_key(&key, modifiers).map(|key| Message::DialogKey(id, key))
+}
+
+/// While the sidebar's edge is dragged. The sidebar starts at the left of the window.
+#[allow(clippy::needless_pass_by_value)] // As above.
+fn on_resize_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _id: window::Id,
+) -> Option<Message> {
+    use iced::Event;
+    use iced::{mouse, touch};
+    let resize = match event {
+        Event::Mouse(mouse::Event::CursorMoved { position })
+        | Event::Touch(touch::Event::FingerMoved { position, .. }) => Resize::To(position.x),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+        | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
+            Resize::End
+        }
+        _ => return None,
+    };
+    Some(Message::ResizeSidebar(resize))
 }
 
 /// While a title is edited: clicks may leave the field, and the field keeps Esc
@@ -2472,12 +2582,91 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_width_is_saved_once_after_dragging() {
+        let (mut app, _dir) = app();
+        let window = open(&mut app);
+        let mut rx = with_core(&mut app);
+        let resize = |app: &mut App, resize| app.update(Message::ResizeSidebar(resize));
+        resize(&mut app, Resize::To(300.0));
+        assert_eq!(app.settings().sidebar_width, None, "not dragged");
+        resize(&mut app, Resize::Start);
+        // Grabbed 5 pixels beside the edge, which does not jump there.
+        resize(&mut app, Resize::To(265.0));
+        assert_eq!(app.settings().sidebar_width, None);
+        resize(&mut app, Resize::To(300.0));
+        resize(&mut app, Resize::To(315.0));
+        assert!(rx.try_recv().is_err());
+        resize(&mut app, Resize::End);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::SaveSettings(settings)) if settings.sidebar_width == Some(310.0)
+        ));
+        resize(&mut app, Resize::To(350.0));
+        assert_eq!(app.settings().sidebar_width, Some(310.0));
+        // A quick drag: the first move that arrives is far from the edge.
+        resize(&mut app, Resize::Start);
+        resize(&mut app, Resize::To(350.0));
+        assert_eq!(app.settings().sidebar_width, Some(343.0));
+        resize(&mut app, Resize::To(317.0));
+        resize(&mut app, Resize::End);
+        assert_eq!(app.settings().sidebar_width, Some(310.0));
+        resize(&mut app, Resize::Start);
+        resize(&mut app, Resize::End);
+        assert!(rx.try_recv().is_err(), "only a click");
+        resize(&mut app, Resize::Start);
+        resize(&mut app, Resize::To(310.0));
+        resize(&mut app, Resize::To(320.0));
+        app.update(Message::WindowClosed(window));
+        assert!(!app.sidebar_resizing);
+        assert!(matches!(rx.try_recv(), Ok(Command::SaveSettings(_))));
+        resize(&mut app, Resize::Reset);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::SaveSettings(settings)) if settings.sidebar_width.is_none()
+        ));
+    }
+
+    #[test]
+    fn touch_ends_the_resize() {
+        use iced::touch::{Event, Finger};
+        let position = Point::new(300.0, 10.0);
+        let id = Finger(0);
+        for (event, expected) in [
+            (Event::FingerMoved { id, position }, Resize::To(300.0)),
+            (Event::FingerLifted { id, position }, Resize::End),
+            (Event::FingerLost { id, position }, Resize::End),
+        ] {
+            let status = iced::event::Status::Ignored;
+            let message = on_resize_event(iced::Event::Touch(event), status, window::Id::unique());
+            assert!(matches!(message, Some(Message::ResizeSidebar(r)) if r == expected));
+        }
+    }
+
+    #[test]
+    fn chosen_fonts_are_saved_and_applied() {
+        let (mut app, _dir) = app();
+        let mut rx = with_core(&mut app);
+        let fonts = FontSettings {
+            chat: Some("Arial".into()),
+            code: None,
+        };
+        let effects = app.update(Message::FontsChanged(fonts.clone()));
+        assert_eq!(effects, [Effect::ApplyFonts(fonts.clone())]);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Command::SaveSettings(settings)) if settings.fonts == fonts
+        ));
+    }
+
+    #[test]
     fn endpoint_changes_are_saved() {
         let (mut app, _dir) = app();
         let mut rx = with_core(&mut app);
         let endpoint = parley_providers::preset::PRESETS[0].endpoint();
         app.settings.save_endpoint(endpoint.clone());
-        app.update(Message::Providers(providers::Message::Add));
+        app.update(Message::Providers(providers::Message::Choose(
+            parley_core::endpoint::PresetId::Groq,
+        )));
         assert!(rx.try_recv().is_err());
         app.update(Message::Providers(providers::Message::Remove(endpoint.id)));
         app.update(Message::Providers(providers::Message::ConfirmRemove));

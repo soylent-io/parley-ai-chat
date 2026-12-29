@@ -7,10 +7,11 @@ use std::path::Path;
 
 use iced::widget::{Column, button, checkbox, column, pick_list, row, scrollable, space, text};
 use iced::{Alignment, Element, Length};
-use parley_core::settings::ThemePreference;
+use parley_core::settings::{FontSettings, Settings, ThemePreference};
 
+use super::map_events::without_wheel;
 use super::style::STYLE;
-use super::{MainView, about};
+use super::{MainView, about, fonts};
 use crate::app::{Message, WindowKind};
 
 pub const KEEP_RUNNING_LABEL: &str = "Keep running when the window is closed";
@@ -41,7 +42,7 @@ pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
         column![
             header,
             save_error,
-            appearance(view.settings.theme),
+            appearance(view.settings),
             window(view),
             new_chats::view(view),
             providers::view(view.providers, view.settings),
@@ -61,16 +62,55 @@ fn section(title: &str) -> Column<'_, Message> {
     column![text(title).size(STYLE.heading_size)].spacing(STYLE.spacing)
 }
 
-fn appearance<'a>(theme: ThemePreference) -> Column<'a, Message> {
-    section("Appearance").push(
-        row![
-            text("Theme").size(STYLE.text_size),
-            pick_list(ThemePreference::ALL, Some(theme), Message::ThemeChanged)
-                .text_size(STYLE.text_size),
-        ]
-        .spacing(STYLE.spacing)
-        .align_y(Alignment::Center),
+/// Of the labels in front of the lists.
+const LABEL_WIDTH: f32 = 100.0;
+const FONT_LIST_HEIGHT: f32 = 300.0;
+
+fn appearance(settings: &Settings) -> Column<'_, Message> {
+    let line = |label, list: Element<'static, Message>| {
+        row![text(label).size(STYLE.text_size).width(LABEL_WIDTH), list]
+            .spacing(STYLE.spacing)
+            .align_y(Alignment::Center)
+    };
+    let theme = pick_list(
+        ThemePreference::ALL,
+        Some(settings.theme),
+        Message::ThemeChanged,
     )
+    .text_size(STYLE.text_size);
+    let choices = fonts::choices();
+    let current = settings.fonts.clone();
+    let chat = pick_list(
+        &choices.chat[..],
+        fonts::chosen(&choices.chat, current.chat.as_deref()),
+        {
+            let current = current.clone();
+            move |choice: fonts::Choice| {
+                Message::FontsChanged(FontSettings {
+                    chat: choice.name,
+                    ..current.clone()
+                })
+            }
+        },
+    )
+    .menu_height(FONT_LIST_HEIGHT)
+    .text_size(STYLE.text_size);
+    let code = pick_list(
+        &choices.code[..],
+        fonts::chosen(&choices.code, current.code.as_deref()),
+        move |choice: fonts::Choice| {
+            Message::FontsChanged(FontSettings {
+                code: choice.name,
+                ..current.clone()
+            })
+        },
+    )
+    .menu_height(FONT_LIST_HEIGHT)
+    .text_size(STYLE.text_size);
+    section("Appearance")
+        .push(line("Theme", theme.into()))
+        .push(line("Chat font", without_wheel(chat)))
+        .push(line("Code font", without_wheel(code)))
 }
 
 fn window<'a>(view: &MainView<'a>) -> Option<Column<'a, Message>> {

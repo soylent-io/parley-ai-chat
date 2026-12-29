@@ -27,7 +27,7 @@ The foundation (workspace, app lifecycle, settings, logging, single instance, fo
 | PDF export | `typst`, `typst-pdf`, `typst-kit` (`embedded-fonts`, `scan-fonts`) `=0.15.1`; `mitex` `=0.2.4` (`mitex-spec-gen` `prebuilt`); `sys-locale` for A4/Letter | Native typesetting without a webview: tables, highlighted code, LaTeX math via mitex, CJK/emoji fallback to system fonts; content passed as JSON data, never as Typst source; binary size accepted |
 | Logging | `tracing` + rolling file appender in the platform data dir | Diagnostics without a console; never logs message content or keys |
 
-Rejected: Tauri/Electron (webview memory), egui (non-native look, per-frame redraw), Slint (license). Accepted iced trade-offs: iced's Markdown parser has no math support, so math is split out first and display formulas go through the image hook; pre-1.0 API churn (versions pinned, upgrades are dedicated changes); text widgets are not selectable, so copy is offered through explicit buttons (whole message, code block).
+Rejected: Tauri/Electron (webview memory), egui (non-native look, per-frame redraw), Slint (license). Accepted iced trade-offs: iced's Markdown parser has no math support, so math is split out first and display formulas go through the image hook; pre-1.0 API churn (versions pinned, upgrades are dedicated changes); iced's text widgets are not selectable, so message content uses the app's own (`parley-app/src/ui/selectable.rs`); new kinds of content must use it too, to take part in selecting and copying.
 
 ## Workspace layout
 

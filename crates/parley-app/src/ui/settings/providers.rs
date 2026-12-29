@@ -1,9 +1,11 @@
 //! Settings → Providers: the endpoint list, the preset choice and the form.
 
+use std::fmt;
+
 use iced::widget::{
-    Column, Row, button, column, combo_box, container, row, rule, text, text_input,
+    Column, Row, button, column, combo_box, container, pick_list, row, rule, text, text_input,
 };
-use iced::{Alignment, Element, Length, Theme};
+use iced::{Alignment, Element, Theme};
 use parley_core::Redacted;
 use parley_core::endpoint::{Endpoint, PresetId};
 use parley_core::settings::Settings;
@@ -13,7 +15,7 @@ use super::{STYLE, section};
 use crate::app;
 use crate::providers::form::{Busy, Form, FormError};
 use crate::providers::{FormMessage, Message, Providers, Status};
-use crate::ui::map_events::without_shortcuts;
+use crate::ui::map_events::{without_shortcuts, without_wheel};
 use crate::ui::models::free_only_checkbox;
 use crate::ui::style::{body, small};
 
@@ -23,8 +25,8 @@ const FORM_WIDTH: f32 = 480.0;
 pub fn view<'a>(providers: &'a Providers, settings: &'a Settings) -> Element<'a, app::Message> {
     let content = if let Some(form) = &providers.form {
         form_view(form)
-    } else if providers.adding || settings.endpoints.is_empty() {
-        preset_choice(!settings.endpoints.is_empty())
+    } else if settings.endpoints.is_empty() {
+        empty_view()
     } else {
         list(providers, settings)
     };
@@ -58,24 +60,50 @@ fn line<'a>(items: impl IntoIterator<Item = Element<'a, Message>>) -> Row<'a, Me
 
 // Presets
 
-/// How each preset can be used at no cost.
-fn preset_choice<'a>(can_cancel: bool) -> Element<'a, Message> {
-    let presets = PRESETS.iter().map(|preset| {
-        let links = preset.links.iter().map(|(label, url)| link(label, url));
-        row![
-            action(preset.name, Message::Choose(preset.id)).width(110.0),
-            column![small(preset.free_hint), line(links)].width(Length::Fill),
-        ]
-        .spacing(STYLE.spacing)
-        .into()
-    });
+/// An entry of the list of providers to add.
+#[derive(Clone, Copy, PartialEq)]
+struct Preset(PresetId);
+
+impl fmt::Display for Preset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(preset::info(self.0).name)
+    }
+}
+
+/// The list of providers to add.
+const ADD_ID: &str = "add-provider";
+
+fn add_list<'a>() -> Element<'a, Message> {
+    let presets: Vec<_> = PRESETS.iter().map(|preset| Preset(preset.id)).collect();
+    let list = pick_list(presets, None::<Preset>, |preset| Message::Choose(preset.0))
+        .placeholder("Add a provider…")
+        // Grey would look disabled.
+        .style(|theme, status| {
+            let style = pick_list::default(theme, status);
+            pick_list::Style {
+                placeholder_color: style.text_color,
+                ..style
+            }
+        })
+        .text_size(STYLE.text_size);
+    container(without_wheel(list)).id(ADD_ID).into()
+}
+
+fn empty_view<'a>() -> Element<'a, Message> {
     column![
-        body("Add a provider to start chatting. All of these can be used at no cost:"),
-        Column::with_children(presets).spacing(STYLE.spacing),
-        can_cancel.then(|| action("Cancel", Message::CancelAdd)),
+        body("Add a provider to start chatting. All of them can be used at no cost."),
+        add_list(),
     ]
     .spacing(STYLE.spacing)
     .into()
+}
+
+/// How a preset can be used at no cost, and its pages.
+fn about_preset<'a>(preset: &'static PresetInfo) -> Element<'a, Message> {
+    let links = preset.links.iter().map(|(label, url)| link(label, url));
+    column![small(preset.free_hint), line(links)]
+        .spacing(STYLE.spacing / 2.0)
+        .into()
 }
 
 // List
@@ -93,7 +121,7 @@ fn list<'a>(providers: &'a Providers, settings: &'a Settings) -> Element<'a, Mes
     });
     column![
         Column::with_children(endpoints).spacing(STYLE.spacing),
-        action("Add provider", Message::Add),
+        add_list(),
     ]
     .spacing(STYLE.spacing)
     .into()
@@ -190,6 +218,7 @@ fn form_view(form: &Form) -> Element<'_, Message> {
     container(
         column![
             body(format!("{title} {}", form.preset().name)),
+            form.is_new.then(|| about_preset(form.preset())),
             input("Name", "", &form.endpoint.name, idle, FormMessage::Name),
             input(
                 "Base URL",
@@ -369,14 +398,43 @@ mod tests {
     }
 
     #[test]
-    fn empty_state_shows_the_free_options() {
-        let (providers, settings) = (providers(), Settings::default());
-        for preset in &PRESETS {
-            assert!(finds(&providers, &settings, preset.name), "{}", preset.name);
-            assert!(finds(&providers, &settings, preset.free_hint));
+    fn provider_is_chosen_from_a_list() {
+        let (providers, mut settings) = (providers(), Settings::default());
+        // Also below the existing ones.
+        for _ in 0..2 {
+            for (index, preset) in (0_u8..).zip(&PRESETS) {
+                let mut ui = simulator(view(&providers, &settings));
+                let list = ui.click(iced_test::selector::id(ADD_ID)).unwrap();
+                let list = list.visible_bounds().unwrap();
+                // The entries are as high as the closed list.
+                let below = list.height * (f32::from(index) + 1.0);
+                let position = list.center() + iced::Vector::new(0.0, below);
+                ui.point_at(position);
+                let hover = iced::mouse::Event::CursorMoved { position };
+                ui.simulate([iced::Event::Mouse(hover)]);
+                ui.simulate(iced_test::simulator::click());
+                let messages: Vec<_> = ui.into_messages().collect();
+                assert!(
+                    matches!(messages[..], [app::Message::Providers(Message::Choose(id))] if id == preset.id),
+                    "{messages:?}"
+                );
+            }
+            settings.save_endpoint(preset::info(PresetId::Ollama).endpoint());
         }
-        assert!(!finds(&providers, &settings, "Cancel"));
+    }
 
+    #[test]
+    fn new_provider_is_described() {
+        for preset in &PRESETS {
+            let (mut providers, settings) = form(preset.id);
+            assert!(finds(&providers, &settings, preset.free_hint));
+            let has_website = finds(&providers, &settings, "Website");
+            assert_eq!(has_website, preset.id != PresetId::Custom);
+            providers.form.as_mut().unwrap().is_new = false;
+            assert!(!finds(&providers, &settings, preset.free_hint));
+        }
+
+        let (providers, settings) = form(PresetId::Groq);
         let mut ui = simulator(view(&providers, &settings));
         ui.click("Limits").unwrap();
         let messages: Vec<_> = ui.into_messages().collect();
@@ -435,7 +493,7 @@ mod tests {
         providers.refresh(&settings);
         let read = Message::StatusRead(endpoint.id.clone(), 1, Status::KeyMissing);
         providers.update(read, &mut settings);
-        for text in ["Groq", "Default", "Key missing", "Add provider"] {
+        for text in ["Groq", "Default", "Key missing"] {
             assert!(finds(&providers, &settings, text), "{text}");
         }
         assert!(!finds(&providers, &settings, "Make default"));

@@ -1,12 +1,14 @@
 //! Left sidebar: the search field, the session list or what was found, the menu of
 //! a row and the Settings button.
 
+use std::ops::RangeInclusive;
+
 use iced::border::rounded;
 use iced::keyboard::key::Named;
 use iced::theme::palette::Pair;
 use iced::widget::text::Rich;
 use iced::widget::{
-    Column, Stack, button, column, container, hover, mouse_area, opaque, pin, rich_text, row,
+    Column, Stack, button, column, container, hover, mouse_area, opaque, pin, rich_text, row, rule,
     scrollable, sensor, space, span, stack, text, text_input,
 };
 use iced::{Alignment, Element, Length, Theme, mouse};
@@ -15,9 +17,10 @@ use parley_core::search::{MIN_WORD, Span};
 use parley_core::session_list::{Group, Item};
 use parley_core::store::{SearchHit, SessionFilter, SessionSummary};
 
+use super::fonts;
 use super::map_events::{with_ctrl_click, with_keys, without_shortcuts};
 use super::style::{STYLE, body, small};
-use crate::app::Message;
+use crate::app::{Message, Resize};
 use crate::downloads::SessionFormat;
 use crate::sidebar::{
     Action, Direction, Event, HEADER_HEIGHT, LIST_ID, RENAME_ID, RESULT_ID, RESULTS_ID, ROW_HEIGHT,
@@ -26,6 +29,12 @@ use crate::sidebar::{
 
 /// Logical pixels.
 const WIDTH: f32 = 260.0;
+const WIDTHS: RangeInclusive<f32> = 200.0..=400.0;
+/// The model picker above the chat needs this much. Leaves the default width in
+/// the smallest window.
+const MIN_PANE_WIDTH: f32 = 450.0;
+/// Easier to hit than the line in it.
+pub const DIVIDER_WIDTH: f32 = 7.0;
 const PADDING: f32 = 10.0;
 /// New chat button or the header of the archived view.
 const TOP_HEIGHT: f32 = 32.0;
@@ -39,7 +48,34 @@ const MENU_WIDTH: f32 = 170.0;
 const MENU_ITEM_HEIGHT: f32 = 28.0;
 const MENU_PADDING: f32 = 4.0;
 
-pub fn view<'a>(sidebar: &'a Sidebar, theme: &Theme) -> Element<'a, Message> {
+/// The width to show, given the saved one and the window's.
+pub fn width(saved: Option<f32>, window: f32) -> f32 {
+    let (min, max) = WIDTHS.into_inner();
+    let max = (window - DIVIDER_WIDTH - MIN_PANE_WIDTH).clamp(min, max);
+    let saved = saved.filter(|width| width.is_finite());
+    saved.unwrap_or(WIDTH).clamp(min, max)
+}
+
+/// Between the sidebar and the pane; dragging it changes the sidebar's width.
+pub fn divider<'a>() -> Element<'a, Message> {
+    mouse_area(container(rule::vertical(1)).center_x(DIVIDER_WIDTH))
+        .interaction(mouse::Interaction::ResizingHorizontally)
+        .on_press(Message::ResizeSidebar(Resize::Start))
+        // The app may see a quick click's release only here.
+        .on_release(Message::ResizeSidebar(Resize::End))
+        .on_double_click(Message::ResizeSidebar(Resize::Reset))
+        .into()
+}
+
+/// Covers the window while the divider is dragged: the mouse may leave it.
+pub fn resize_cursor<'a>() -> Element<'a, Message> {
+    opaque(
+        mouse_area(space().width(Length::Fill).height(Length::Fill))
+            .interaction(mouse::Interaction::ResizingHorizontally),
+    )
+}
+
+pub fn view<'a>(sidebar: &'a Sidebar, width: f32, theme: &Theme) -> Element<'a, Message> {
     let error = sidebar
         .error()
         .map(|error| small(error).style(text::danger));
@@ -69,7 +105,7 @@ pub fn view<'a>(sidebar: &'a Sidebar, theme: &Theme) -> Element<'a, Message> {
         container(search_field(sidebar)).height(SEARCH_HEIGHT),
         content.spacing(STYLE.spacing),
     ]
-    .width(WIDTH)
+    .width(width)
     .spacing(STYLE.spacing)
     .padding(PADDING)
     .into()
@@ -167,7 +203,7 @@ fn scrolled<'a>(
 
 /// What there is to say instead of rows.
 fn note<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    container(body(content))
+    container(body(content).font(fonts::CHAT))
         .padding([STYLE.spacing, 0.0])
         .into()
 }
@@ -211,6 +247,7 @@ fn result_row<'a>(
             .into()
     } else {
         text(title(&hit.session))
+            .font(fonts::CHAT)
             .size(STYLE.text_size)
             .wrapping(text::Wrapping::None)
             .into()
@@ -223,7 +260,7 @@ fn result_row<'a>(
     let first = row![
         container(title).width(Length::Fill).clip(true),
         archived,
-        small(date).wrapping(text::Wrapping::None),
+        small(date).font(fonts::CHAT).wrapping(text::Wrapping::None),
     ]
     .spacing(6.0)
     .align_y(Alignment::Center);
@@ -259,7 +296,9 @@ fn marked<'a>(spans: &'a [Span], size: f32, theme: &Theme) -> Rich<'a, (), Messa
             .color_maybe(marked.map(|pair| pair.text))
             .background_maybe(marked.map(|pair| pair.color))
     });
-    rich_text(spans.collect::<Vec<_>>()).size(size)
+    rich_text(spans.collect::<Vec<_>>())
+        .size(size)
+        .font(fonts::CHAT)
 }
 
 /// Builds only the rows near the viewport; space stands in for the others.
@@ -290,6 +329,7 @@ fn items(sidebar: &Sidebar) -> Element<'_, Message> {
 fn header<'a>(group: Group) -> Element<'a, Message> {
     container(
         text(group.title())
+            .font(fonts::CHAT)
             .size(STYLE.small_text_size)
             .style(text::secondary),
     )
@@ -300,6 +340,7 @@ fn header<'a>(group: Group) -> Element<'a, Message> {
 
 fn title_field(rename: &Rename) -> Element<'_, Message> {
     let field = text_input("New chat", &rename.text)
+        .font(fonts::CHAT)
         .id(RENAME_ID)
         .size(STYLE.text_size)
         .padding([4.0, 7.0])
@@ -317,6 +358,7 @@ fn session_row<'a>(sidebar: &'a Sidebar, session: &'a SessionSummary) -> Element
     let menu_open = sidebar.is_menu_open(id);
     let label = container(
         text(title(session))
+            .font(fonts::CHAT)
             .size(STYLE.text_size)
             .wrapping(text::Wrapping::None),
     )
@@ -378,7 +420,7 @@ fn highlight(color: iced::Color) -> container::Style {
 }
 
 /// The open row menu; covers the window.
-pub fn menu(sidebar: &Sidebar) -> Option<Element<'_, Message>> {
+pub fn menu(sidebar: &Sidebar, width: f32) -> Option<Element<'_, Message>> {
     let (session, y) = sidebar.menu()?;
     let id = session.id;
     let mut actions = if session.archived_at.is_none() {
@@ -408,7 +450,7 @@ pub fn menu(sidebar: &Sidebar) -> Option<Element<'_, Message>> {
     let outside = mouse_area(space().width(Length::Fill).height(Length::Fill))
         .on_press(Message::Sidebar(Action::Dismiss))
         .on_right_press(Message::Sidebar(Action::Dismiss));
-    let x = WIDTH - PADDING - SCROLLBAR - MENU_WIDTH;
+    let x = width - PADDING - SCROLLBAR - MENU_WIDTH;
     Some(stack![opaque(outside), pin(opaque(menu)).x(x).y(y)].into())
 }
 
@@ -438,6 +480,23 @@ fn menu_top(row_top: f32, menu_height: f32, list_height: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn width_stays_in_its_limits() {
+        let smallest = crate::geometry::MIN_SIZE.width;
+        for (saved, window, expected) in [
+            (None, 1000.0, WIDTH),
+            (None, smallest, WIDTH),
+            (Some(300.0), 1000.0, 300.0),
+            (Some(10.0), 1000.0, 200.0),
+            (Some(4000.0), 1000.0, 400.0),
+            (Some(400.0), smallest, 263.0),
+            (Some(400.0), 100.0, 200.0),
+            (Some(f32::NAN), 1000.0, WIDTH),
+        ] {
+            assert!((width(saved, window) - expected).abs() < 0.01, "{saved:?}");
+        }
+    }
 
     #[test]
     fn menu_stays_inside_the_list() {

@@ -60,6 +60,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 typst = "=0.15.1"
 typst-layout = "=0.15.1"
 url = "2"
+unicode-segmentation = "1"
 uuid = { version = "1", features = ["serde", "v4", "v7"] }
 wiremock = "0.6"
 

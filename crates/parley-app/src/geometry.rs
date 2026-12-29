@@ -168,6 +168,10 @@ impl Tracker {
         self.change(self.with(Some(size), None))
     }
 
+    pub fn width(&self) -> f32 {
+        self.current.width
+    }
+
     /// Returns whether there is something new to save.
     pub fn moved(&mut self, position: Point) -> bool {
         self.change(self.with(None, Some(position)))

@@ -20,9 +20,6 @@ use form::{Busy, Form, FormError};
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// Show the presets.
-    Add,
-    CancelAdd,
     Choose(PresetId),
     Edit(EndpointId),
     MakeDefault(EndpointId),
@@ -108,7 +105,6 @@ pub struct Providers {
     services: Services,
     /// None for an endpoint without a key that was not verified yet.
     statuses: HashMap<EndpointId, Status>,
-    pub adding: bool,
     pub form: Option<Form>,
     /// Counts operations of forms; an outdated result is ignored.
     operation: u64,
@@ -126,7 +122,6 @@ impl Providers {
         Self {
             services,
             statuses: HashMap::new(),
-            adding: false,
             form: None,
             operation: 0,
             checks: 0,
@@ -175,13 +170,8 @@ impl Providers {
     /// Changes `settings` if endpoints change; the caller saves it.
     pub fn update(&mut self, message: Message, settings: &mut Settings) -> Vec<Effect> {
         match message {
-            Message::Add => {
-                self.error = None;
-                self.adding = true;
-            }
-            Message::CancelAdd => self.adding = false,
             Message::Choose(id) => {
-                self.adding = false;
+                self.error = None;
                 self.form = Some(Form::new(preset::info(id).endpoint(), true, false));
             }
             Message::Edit(id) => {

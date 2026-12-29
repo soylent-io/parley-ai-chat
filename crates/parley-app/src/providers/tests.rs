@@ -155,7 +155,6 @@ impl Harness {
 
     /// Opens the form for a new endpoint and types a key.
     fn add(&mut self, preset: PresetId, key: &str) {
-        self.send(Message::Add);
         self.send(Message::Choose(preset));
         if !key.is_empty() {
             self.form(FormMessage::Key(Redacted::new(key.to_owned())));
@@ -206,7 +205,6 @@ fn preset_fills_in_the_form() {
         assert_eq!(endpoint.protocol, protocol);
         assert_eq!(endpoint.base_url, base_url);
         assert_ne!(endpoint.name, "");
-        assert!(!h.providers.adding);
     }
 }
 

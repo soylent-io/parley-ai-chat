@@ -21,6 +21,14 @@ pub struct Settings {
     /// Closing the main window keeps the app running in the Dock (macOS) or the tray.
     #[serde(deserialize_with = "lenient_on")]
     pub keep_running: bool,
+    #[serde(
+        deserialize_with = "lenient",
+        skip_serializing_if = "FontSettings::is_default"
+    )]
+    pub fonts: FontSettings,
+    /// In logical pixels; `None` until the user changes it.
+    #[serde(deserialize_with = "lenient")]
+    pub sidebar_width: Option<f32>,
     /// Main window size and position; `None` until the user changes them.
     #[serde(deserialize_with = "lenient")]
     pub window: Option<WindowGeometry>,
@@ -50,12 +58,31 @@ impl Default for Settings {
         Self {
             theme: ThemePreference::default(),
             keep_running: true,
+            fonts: FontSettings::default(),
+            sidebar_width: None,
             window: None,
             default_endpoint: None,
             new_session: Params::default(),
             downloads: DownloadSettings::default(),
             endpoints: Vec::new(),
         }
+    }
+}
+
+/// Font families by name; `None` is the bundled font.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FontSettings {
+    #[serde(deserialize_with = "lenient")]
+    /// Of the chat list, the messages and the message field.
+    pub chat: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub code: Option<String>,
+}
+
+impl FontSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

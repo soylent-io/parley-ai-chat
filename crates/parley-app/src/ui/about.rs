@@ -1,7 +1,7 @@
 //! About window: version, license and third-party licenses.
 
-use iced::Element;
 use iced::widget::{button, column, scrollable, text};
+use iced::{Element, Length};
 
 use super::APP_NAME;
 use super::style::STYLE;
@@ -37,12 +37,24 @@ const THIRD_PARTY: &[&str] = &[
     "image — MIT OR Apache-2.0",
     "arboard — MIT OR Apache-2.0",
     "rfd — MIT",
+    "Inter font — OFL-1.1",
+    "JetBrains Mono font — OFL-1.1",
+];
+
+/// The fonts' license asks for its text in each copy.
+const FONT_LICENSES: [&str; 2] = [
+    include_str!("../../assets/fonts/Inter-OFL.txt"),
+    include_str!("../../assets/fonts/JetBrainsMono-OFL.txt"),
 ];
 
 pub fn view<'a>() -> Element<'a, Message> {
     let licenses = THIRD_PARTY.iter().fold(
         column![text("Third-party licenses").size(STYLE.text_size)].spacing(2),
         |col, line| col.push(text(*line).size(STYLE.small_text_size)),
+    );
+    let fonts = FONT_LICENSES.iter().fold(
+        column![text("Font licenses").size(STYLE.text_size)].spacing(STYLE.spacing),
+        |col, license| col.push(text(*license).size(STYLE.small_text_size)),
     );
     // Scrolls rather than clipping where text is larger than expected.
     scrollable(
@@ -53,9 +65,12 @@ pub fn view<'a>() -> Element<'a, Message> {
             licenses,
             button(text("Close").size(STYLE.text_size))
                 .on_press(Message::CloseWindow(WindowKind::About)),
+            fonts,
         ]
         .spacing(STYLE.spacing)
         .padding(STYLE.padding),
     )
+    .width(Length::Fill)
+    .height(Length::Fill)
     .into()
 }

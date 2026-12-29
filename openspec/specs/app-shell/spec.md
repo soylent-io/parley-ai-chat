@@ -7,11 +7,18 @@ Defines the desktop application's lifecycle on macOS, Windows and Linux: launchi
 ## Requirements
 
 ### Requirement: Launch shows the main window
-The application SHALL open its main window when launched by the user, on macOS, Windows and Linux. The main window SHALL show a fixed-width sidebar on the left and a chat pane on the right.
+The application SHALL open its main window when launched by the user, on macOS, Windows and Linux. The main window SHALL show a sidebar on the left and a chat pane on the right.
 
 #### Scenario: First launch
 - **WHEN** the user launches the application and no instance is running
 - **THEN** the main window is shown and focused within 2 seconds on reference hardware, with the sidebar on the left and the chat pane's empty state on the right
+
+### Requirement: Sidebar width
+The user SHALL be able to change the sidebar's width between 200 and 400 logical pixels by dragging the line beside it, as far as the chat pane keeps 450 pixels. The width SHALL be saved when the drag ends. Double-clicking the line SHALL restore the default width.
+
+#### Scenario: Drag the edge
+- **WHEN** the user drags the line to 320 pixels, releases it and restarts the app
+- **THEN** the sidebar is 320 pixels wide
 
 ### Requirement: Closing the main window
 Closing the main window SHALL destroy the window and release its rendering resources. With "Keep running when the window is closed" on, the process SHALL keep running: on macOS with its Dock icon and app menu, on Windows and Linux with its tray icon. The Dock icon, the tray or launching the application again SHALL reopen the window. With the setting off, or on Windows and Linux without a tray icon, closing the main window SHALL quit the application. On macOS Cmd-W SHALL close the main window.

@@ -520,6 +520,9 @@ pub struct Chat {
     last_chip: u64,
     /// The header shows the parameters, whatever chat is open.
     pub params_open: bool,
+    /// How often a text field was given the focus, which ends the selection of
+    /// text: Cmd-C is for the field then.
+    pub focused: u64,
     /// The latest one's number.
     highlights: u64,
 }
@@ -536,6 +539,7 @@ impl Chat {
             loads: 0,
             last_chip: 0,
             params_open: false,
+            focused: 0,
             highlights: 0,
         }
     }

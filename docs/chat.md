@@ -30,7 +30,8 @@ The first message names the chat, unless you renamed it. Text and attachments yo
 
 ## Copy, links and scrolling
 
-- **Copy** below a message copies its text; for replies that is the Markdown source. **Copy** on a code block copies only the code. Text cannot be selected with the mouse. To save it as a file, see [downloads.md](downloads.md).
+- **Select** text with the mouse, also across messages, and copy it with Cmd-C or Ctrl-C. A double click selects a word, a triple click a line, Shift-click extends the selection.
+- **Copy** below a message copies its text; for replies that is the Markdown source. **Copy** on a code block copies only the code. To save it as a file, see [downloads.md](downloads.md).
 - Links open in the browser or mail app. Only `http`, `https` and `mailto` links do.
 - The view follows a reply while you are at the end. Scroll up to read earlier text; **Jump to latest** or scrolling back to the end follows it again.
 

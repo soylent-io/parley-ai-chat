@@ -12,6 +12,7 @@ use parley_core::settings::Settings;
 use crate::app::Message;
 use crate::chat::{Action, COMPOSER_ID, Chat, OpenChat, Readiness};
 use crate::shortcut::Shortcut;
+use crate::ui::fonts;
 use crate::ui::map_events::without_shortcuts;
 use crate::ui::style::STYLE;
 
@@ -100,6 +101,7 @@ pub fn field<'a>(
     iced::widget::text_editor(content)
         .id(id)
         .size(STYLE.text_size)
+        .font(fonts::CHAT)
         .line_height(LINE_HEIGHT)
         .padding(PADDING)
         .key_binding(move |press| binding(press, &keys))

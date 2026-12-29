@@ -71,8 +71,7 @@ fn message_list<'a>(
     theme: &Theme,
     notices: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let column = messages::view(chat, open, settings, theme);
-    let content = container(column.max_width(MAX_WIDTH + 2.0 * messages::FRAME))
+    let content = container(messages::view(chat, open, settings, theme))
         .center_x(Length::Fill)
         .padding(STYLE.padding - messages::FRAME);
     // `on_scroll` is silent while everything fits.

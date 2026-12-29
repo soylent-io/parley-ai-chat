@@ -1,7 +1,7 @@
 //! What the pane shows, and what clicks and keys do.
 
 use iced::keyboard::{self, Modifiers, key::Named};
-use iced::{Size, Theme};
+use iced::{Point, Size, Theme};
 use iced_test::simulator::Simulator;
 use parley_core::settings::ThemePreference;
 
@@ -77,8 +77,7 @@ pub async fn with_messages(messages: Vec<NewMessage>) -> Fixture {
 async fn messages_show_their_text() {
     let markdown = format!("# Title\n\n- item\n\n```rust\n{CODE}\n```");
     let f = with_messages(vec![user("**as typed**"), reply(&markdown)]).await;
-    // Formatted text is not found by the selectors: see the snapshots below.
-    for text in ["**as typed**", "rust"] {
+    for text in ["**as typed**", "Title", "item", "rust"] {
         assert!(f.finds(text), "{text}");
     }
     for text in ["# Title", "Retry", "Stopped", "Thought"] {
@@ -318,7 +317,7 @@ async fn sizes_are_reported() {
 async fn wheel_reports_the_position() {
     let f = with_messages(vec![reply(&"line\n\n".repeat(200))]).await;
     let mut ui = f.ui();
-    ui.point_at(iced::Point::new(600.0, 300.0));
+    ui.point_at(Point::new(600.0, 300.0));
     ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
         delta: iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -50.0 },
     })]);
@@ -333,8 +332,7 @@ async fn wheel_reports_the_position() {
 /// Everything Markdown has is drawn in both themes; code changes its colours.
 #[tokio::test]
 async fn markdown_follows_the_theme() {
-    #[cfg(target_os = "macos")]
-    crate::ui::fonts::add_bold();
+    crate::ui::fonts::apply(&parley_core::settings::FontSettings::default());
     let text = format!(
         "# Title\n\nUse `cargo`, **bold** *text* and [docs](https://a.example).\n\n> quoted\n\n\
          | col | b |\n|---|---|\n| cell | 2 |\n\n---\n\n![alt text](x.png)\n\n\
@@ -373,4 +371,214 @@ async fn blank_code_lines_have_a_height() {
         (below[0] - below[1]).abs() < 0.1 && below[0] > below[2],
         "{below:?}"
     );
+}
+
+/// Presses, moves and releases the mouse, then presses Cmd-C or Ctrl-C.
+fn drag_and_copy(ui: &mut Simulator<'_, Message>, from: Point, to: Point) {
+    use iced::mouse::{Button, Event as Mouse};
+    ui.point_at(from);
+    ui.simulate([iced::Event::Mouse(Mouse::ButtonPressed(Button::Left))]);
+    ui.point_at(to);
+    let mut copy = iced_test::simulator::press_key(keyboard::Key::Character("c".into()), None);
+    if let iced::Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut copy {
+        *modifiers = Modifiers::COMMAND;
+    }
+    ui.simulate([
+        iced::Event::Mouse(Mouse::CursorMoved { position: to }),
+        iced::Event::Mouse(Mouse::ButtonReleased(Button::Left)),
+        copy,
+    ]);
+}
+
+fn copied(ui: Simulator<'_, Message>) -> Option<String> {
+    ui.into_messages().find_map(|message| match message {
+        Message::Chat(Action::Copy(text)) => Some(text),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn selection_spans_blocks_and_messages() {
+    let markdown = "Some *formatted* text\n\n- one\n- [x] two\n\n\
+                    | a | b | c |\n|---|---|---|\n| d | | ![e](x.png) f |\n\n```rust\nlet x;\n\nlet y;\n```";
+    let f = with_messages(vec![user("Question\nin two lines"), reply(markdown)]).await;
+    let mut ui = f.ui();
+    let first = ui.find("Question\nin two lines").unwrap();
+    let start = first.visible_bounds().unwrap().position();
+    let last = ui.find("let y;").unwrap().visible_bounds().unwrap();
+    let end = Point::new(last.x + last.width + 50.0, last.center_y());
+    drag_and_copy(&mut ui, start, end);
+    assert_eq!(
+        copied(ui).unwrap(),
+        "Question\nin two lines\n\nSome formatted text\n\n• one\n[x] two\n\n\
+         a\tb\tc\nd\t\te f\n\nlet x;\n\nlet y;"
+    );
+}
+
+#[tokio::test]
+async fn selection_starts_anywhere_and_goes_both_ways() {
+    let f = with_messages(vec![reply("one two three")]).await;
+    let bounds = |ui: &mut Simulator<'_, Message>| {
+        let text = ui.find("one two three").unwrap();
+        text.visible_bounds().unwrap()
+    };
+    let mut ui = f.ui();
+    let text = bounds(&mut ui);
+    let (start, end) = (
+        Point::new(text.x, text.center_y()),
+        Point::new(text.x + text.width, text.center_y()),
+    );
+    drag_and_copy(&mut ui, end, start);
+    assert_eq!(copied(ui).unwrap(), "one two three");
+
+    // A click selects nothing.
+    let mut ui = f.ui();
+    drag_and_copy(&mut ui, text.center(), text.center());
+    assert_eq!(copied(ui), None);
+
+    // The second click of a double click takes the word.
+    let mut ui = f.ui();
+    ui.point_at(text.center());
+    ui.simulate(iced_test::simulator::click());
+    drag_and_copy(&mut ui, text.center(), text.center());
+    assert_eq!(copied(ui).unwrap(), "two");
+}
+
+/// Selecting a link's text does not open it.
+#[tokio::test]
+async fn dragging_over_a_link_selects() {
+    let f = with_messages(vec![reply("[documentation](https://a.example)")]).await;
+    let mut ui = f.ui();
+    let link = ui.find("documentation").unwrap().visible_bounds().unwrap();
+    let from = Point::new(link.x + 1.0, link.center_y());
+    let to = Point::new(link.x + link.width - 1.0, link.center_y());
+    drag_and_copy(&mut ui, from, to);
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(&messages[..], [Message::Chat(Action::Copy(text))] if text == "documentation"),
+        "{messages:?}"
+    );
+}
+
+/// A trackpad moves a little during a click.
+#[tokio::test]
+async fn shaky_click_opens_a_link() {
+    let f = with_messages(vec![reply("[documentation](https://a.example)")]).await;
+    let mut ui = f.ui();
+    let link = ui.find("documentation").unwrap().visible_bounds().unwrap();
+    let to = link.center() + iced::Vector::new(2.0, 0.0);
+    drag_and_copy(&mut ui, link.center(), to);
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(&messages[..], [Message::Chat(Action::OpenLink(_))]),
+        "{messages:?}"
+    );
+}
+
+/// Else Cmd-C in a text field would copy it.
+#[tokio::test]
+async fn buttons_and_typing_end_the_selection() {
+    let f = with_messages(vec![user("Hi"), reply("one two three")]).await;
+    let select = |ui: &mut Simulator<'_, Message>| {
+        let text = ui.find("one two three").unwrap().visible_bounds().unwrap();
+        let end = Point::new(text.x + text.width, text.center_y());
+        drag_and_copy(ui, Point::new(text.x, text.center_y()), end);
+    };
+    let copies = |ui: Simulator<'_, Message>| {
+        let messages = ui.into_messages();
+        let copied =
+            |m: &Message| matches!(m, Message::Chat(Action::Copy(t)) if t == "one two three");
+        messages.filter(copied).count()
+    };
+    let copy = || {
+        let mut key = iced_test::simulator::press_key(keyboard::Key::Character("c".into()), None);
+        if let iced::Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut key {
+            *modifiers = Modifiers::COMMAND;
+        }
+        key
+    };
+    let mut ui = f.ui();
+    select(&mut ui);
+    ui.simulate([copy()]);
+    assert_eq!(copies(ui), 2);
+
+    let mut ui = f.ui();
+    select(&mut ui);
+    ui.click("Regenerate").unwrap();
+    ui.simulate([copy()]);
+    assert_eq!(copies(ui), 1);
+
+    // The search field uses the key itself.
+    let mut ui = f.ui();
+    select(&mut ui);
+    ui.click(iced_test::selector::id(crate::sidebar::SEARCH_ID))
+        .unwrap();
+    ui.simulate([copy()]);
+    assert_eq!(copies(ui), 1);
+
+    let mut ui = f.ui();
+    select(&mut ui);
+    ui.typewrite("x");
+    ui.simulate([copy()]);
+    assert_eq!(copies(ui), 1);
+}
+
+#[tokio::test]
+async fn windows_line_breaks_are_one_line_break() {
+    let f = with_messages(vec![user("é\r\nb")]).await;
+    assert!(f.finds("é\nb"));
+}
+
+/// Scrolling with the bar, then Shift-click, selects long texts.
+#[tokio::test]
+async fn scroll_bar_keeps_the_selection() {
+    let text = format!("first line\n\n{}", "line\n\n".repeat(200));
+    let f = with_messages(vec![reply(&text)]).await;
+    let mut ui = f.ui();
+    let line = ui.find("first line").unwrap().visible_bounds().unwrap();
+    let end = Point::new(line.x + line.width, line.center_y());
+    drag_and_copy(&mut ui, Point::new(line.x, line.center_y()), end);
+    let bar = Point::new(DEFAULT_SIZE.width - 3.0, DEFAULT_SIZE.height / 2.0);
+    ui.point_at(bar);
+    ui.simulate(iced_test::simulator::click());
+    let mut copy = iced_test::simulator::press_key(keyboard::Key::Character("c".into()), None);
+    if let iced::Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut copy {
+        *modifiers = Modifiers::COMMAND;
+    }
+    ui.simulate([copy]);
+    let copies = ui.into_messages();
+    let copies = copies.filter(|m| matches!(m, Message::Chat(Action::Copy(_))));
+    assert_eq!(copies.count(), 2);
+}
+
+#[tokio::test]
+async fn code_scroll_bar_keeps_the_selection() {
+    let code = format!("```text\nstart {}\n```", "long ".repeat(100));
+    let f = with_messages(vec![reply(&format!("first line\n\n{code}"))]).await;
+    let mut ui = f.ui();
+    let line = ui.find("first line").unwrap().visible_bounds().unwrap();
+    let end = Point::new(line.x + line.width, line.center_y());
+    drag_and_copy(&mut ui, Point::new(line.x, line.center_y()), end);
+    let long = ui.find(format!("start {}", "long ".repeat(100))).unwrap();
+    let long = long.visible_bounds().unwrap();
+    // Below the line are the padding and, in it, the bar.
+    let bar = Point::new(
+        long.x + 20.0,
+        long.y + long.height + STYLE.text_size * 0.92 - 3.0,
+    );
+    drag_and_copy(&mut ui, bar, bar);
+    let copies = ui.into_messages();
+    let copies =
+        copies.filter(|m| matches!(m, Message::Chat(Action::Copy(t)) if t == "first line"));
+    assert_eq!(copies.count(), 2);
+}
+
+/// Else Cmd-C in the message field copies the selection of the chat.
+#[tokio::test]
+async fn focusing_a_field_ends_the_selection() {
+    let mut f = with_messages(vec![reply("one")]).await;
+    let before = f.app.chat().focused;
+    let open = f.open().id;
+    f.send(Message::SessionOpened(Some(open)));
+    assert!(f.app.chat().focused > before);
 }

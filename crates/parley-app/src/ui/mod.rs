@@ -5,20 +5,20 @@ mod chat;
 pub mod chats_error;
 pub mod confirm;
 mod downloads;
-#[cfg(target_os = "macos")]
 pub mod fonts;
 pub use parley_core::format;
 mod map_events;
 mod menu;
 mod models;
 mod params;
+mod selectable;
 pub mod settings;
-mod sidebar;
+pub mod sidebar;
 pub mod style;
 
 use std::path::Path;
 
-use iced::widget::{Stack, container, row, rule, stack};
+use iced::widget::{Stack, container, row, stack};
 use iced::{Element, Length, Theme};
 use parley_core::settings::Settings;
 
@@ -38,6 +38,9 @@ pub const SHORT_NAME: &str = "parley";
 /// What the main window shows.
 pub struct MainView<'a> {
     pub sidebar: &'a Sidebar,
+    pub sidebar_width: f32,
+    /// The divider is being dragged.
+    pub sidebar_resizing: bool,
     pub chat: &'a Chat,
     pub downloads: &'a Downloads,
     /// Colours the Markdown.
@@ -61,16 +64,18 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     } else {
         chat::view(view.chat, view.settings, view.models, &view.theme, notices)
     };
+    let width = view.sidebar_width;
     let window = row![
-        sidebar::view(view.sidebar, &view.theme),
-        rule::vertical(1),
+        sidebar::view(view.sidebar, width, &view.theme),
+        sidebar::divider(),
         pane
     ]
     .width(Length::Fill)
     .height(Length::Fill);
     // Always a stack, so opening an overlay keeps the state of the widgets.
     Stack::with_children([window.into()])
-        .extend(sidebar::menu(view.sidebar))
+        .extend(sidebar::menu(view.sidebar, width))
+        .extend(view.sidebar_resizing.then(sidebar::resize_cursor))
         .extend(view.dialog.map(confirm::view))
         .into()
 }
