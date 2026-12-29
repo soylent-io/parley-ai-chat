@@ -4613,7 +4613,7 @@ dependencies = [
 
 [[package]]
 name = "parley-app"
-version = "26.12.0-rc0"
+version = "26.12.0-rc1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4643,7 +4643,7 @@ dependencies = [
 
 [[package]]
 name = "parley-core"
-version = "26.12.0-rc0"
+version = "26.12.0-rc1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4667,7 +4667,7 @@ dependencies = [
 
 [[package]]
 name = "parley-pdf"
-version = "26.12.0-rc0"
+version = "26.12.0-rc1"
 dependencies = [
  "jiff 1.1.1",
  "lopdf",
@@ -4682,7 +4682,7 @@ dependencies = [
 
 [[package]]
 name = "parley-platform"
-version = "26.12.0-rc0"
+version = "26.12.0-rc1"
 dependencies = [
  "arboard",
  "futures",
@@ -4707,7 +4707,7 @@ dependencies = [
 
 [[package]]
 name = "parley-providers"
-version = "26.12.0-rc0"
+version = "26.12.0-rc1"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4729,7 +4729,7 @@ dependencies = [
 
 [[package]]
 name = "parley-typst"
-version = "26.12.0-rc0"
+version = "26.12.0-rc1"
 dependencies = [
  "mitex",
  "mitex-spec",
@@ -8921,7 +8921,7 @@ checksum = "5a9ad9395d31fa8d98f36d24dd4385da5ddf54e17dfa2a1a95e3cc5036e9b9a2"
 
 [[package]]
 name = "xtask"
-version = "26.12.0-rc0"
+version = "26.12.0-rc1"
 dependencies = [
  "libc",
  "parley-core",
