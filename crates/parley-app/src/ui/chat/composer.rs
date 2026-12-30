@@ -1,20 +1,25 @@
-//! Where the user writes: a text field with Send or Stop.
+//! Where the user writes: a text field, and below it what the message is sent to
+//! and Send or Stop.
 
-use iced::advanced::text::highlighter::PlainText;
+use iced::Widget;
+use iced::advanced::text::parser::PlainText;
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
-use iced::widget::text_editor::{Binding, Content, KeyPress, Status, TextEditor};
-use iced::widget::{button, column, row, text};
-use iced::{Alignment, Element};
+use iced::widget::text_editor::{self, Binding, Content, KeyPress, TextEditor};
+use iced::widget::{button, column, container, row, text};
+use iced::{Alignment, Border, Color, Element, Length, Theme, border};
 use parley_core::os::Os;
 use parley_core::settings::Settings;
 
 use crate::app::Message;
 use crate::chat::{Action, COMPOSER_ID, Chat, OpenChat, Readiness};
+use crate::models::Models;
 use crate::shortcut::Shortcut;
 use crate::ui::fonts;
-use crate::ui::map_events::without_shortcuts;
-use crate::ui::style::STYLE;
+use crate::ui::icons::{self, icon_button, main_button};
+use crate::ui::map_events::{editor_without_shortcuts, keyed};
+use crate::ui::models as ui_models;
+use crate::ui::style::{STYLE, slot};
 
 use super::attachments;
 
@@ -22,16 +27,21 @@ use super::attachments;
 const MAX_LINES: u8 = 8;
 const LINE_HEIGHT: f32 = 1.3;
 const PADDING: f32 = 8.0;
-pub const MAX_HEIGHT: f32 = STYLE.text_size * LINE_HEIGHT * MAX_LINES as f32 + 2.0 * PADDING;
+pub const MAX_HEIGHT: f32 = STYLE.chat_text_size * LINE_HEIGHT * MAX_LINES as f32 + 2.0 * PADDING;
 /// About as many characters fit in a line.
-const LINE_CHARS: usize = 100;
+const LINE_CHARS: usize = 80;
 
-pub fn view<'a>(chat: &Chat, open: &'a OpenChat, settings: &'a Settings) -> Element<'a, Message> {
+pub fn view<'a>(
+    chat: &Chat,
+    open: &'a OpenChat,
+    settings: &'a Settings,
+    models: &'a Models,
+) -> Element<'a, Message> {
     let readiness = open.readiness(settings);
     let is_replying = chat.is_replying(open.id);
     let problem = match readiness {
         Readiness::NoEndpoint => Some("No provider set up"),
-        Readiness::NoModel => Some("Choose a model above"),
+        Readiness::NoModel => Some("Choose a model below"),
         Readiness::Loading | Readiness::Ready => None,
     };
     let enabled = problem.is_none();
@@ -44,22 +54,24 @@ pub fn view<'a>(chat: &Chat, open: &'a OpenChat, settings: &'a Settings) -> Elem
     };
     let field = field(&open.composer, COMPOSER_ID, keys)
         .placeholder("Write a message")
-        .max_height(MAX_HEIGHT);
+        .height(Length::Fit.max(MAX_HEIGHT))
+        .style(|theme, status| text_editor::Style {
+            background: Color::TRANSPARENT.into(),
+            border: Border::default(),
+            ..text_editor::default(theme, status)
+        });
     let field = if enabled {
         field.on_action(|action| Message::Chat(Action::Edit(action)))
     } else {
         field
     };
     let press = if is_replying {
-        let stop = button(text("Stop").size(STYLE.text_size));
-        stop.style(button::secondary)
-            .on_press(Message::Chat(Action::Stop))
+        main_button(icons::STOP, "Stop", Some(Message::Chat(Action::Stop)))
     } else {
         let can_send = open.is_complete() && readiness == Readiness::Ready;
-        button(text("Send").size(STYLE.text_size))
-            .on_press_maybe(can_send.then_some(Message::Chat(Action::Send)))
+        let send = can_send.then_some(Message::Chat(Action::Send));
+        main_button(icons::SEND, "Send", send)
     };
-    let press = press.padding([PADDING, 2.0 * PADDING]);
     let prompt = problem.map(|problem| {
         row![
             text(problem).size(STYLE.text_size),
@@ -70,19 +82,39 @@ pub fn view<'a>(chat: &Chat, open: &'a OpenChat, settings: &'a Settings) -> Elem
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)
     });
-    let attach = button(text("+").size(STYLE.text_size))
-        .style(button::secondary)
-        .padding([PADDING, 1.5 * PADDING])
-        .on_press_maybe(enabled.then_some(Message::Chat(Action::PickFiles)));
-    column![
-        prompt,
-        attachments::chips(&open.chips),
-        row![attach, without_shortcuts(field), press]
-            .spacing(STYLE.spacing)
-            .align_y(Alignment::End),
+    let attach = enabled.then_some(Message::Chat(Action::PickFiles));
+    let attach = icon_button(icons::ATTACH, "Attach files", attach);
+    let target = open.target(settings);
+    let on_pick = |choice| Message::Chat(Action::Pick(choice));
+    let tools = row![
+        attach,
+        // Another chat's lists are not open.
+        keyed(
+            open.id,
+            ui_models::compact_picker(models, settings, target, on_pick)
+        ),
+        press
     ]
-    .spacing(STYLE.spacing)
-    .into()
+    .spacing(STYLE.spacing / 2.0)
+    .align_y(Alignment::Center);
+
+    let bar = column![
+        slot(attachments::chips(&open.chips), STYLE.spacing / 2.0),
+        slot(Some(editor_without_shortcuts(field)), STYLE.spacing / 2.0),
+        tools
+    ];
+    let bar = container(bar).padding(PADDING).style(|theme: &Theme| {
+        let background = theme.palette().background;
+        container::background(background.weakest.color)
+            .border(border::rounded(20).width(1).color(background.weak.color))
+    });
+    column![
+        slot(prompt, STYLE.spacing),
+        bar,
+        container(ui_models::status(models, target))
+            .padding(iced::Padding::from([0.0, 2.0 * PADDING]).top(STYLE.spacing)),
+    ]
+    .boxed()
 }
 
 /// What keys do in a field; the field itself handles the others.
@@ -100,7 +132,7 @@ pub fn field<'a>(
 ) -> TextEditor<'a, PlainText, Message> {
     iced::widget::text_editor(content)
         .id(id)
-        .size(STYLE.text_size)
+        .size(STYLE.chat_text_size)
         .font(fonts::CHAT)
         .line_height(LINE_HEIGHT)
         .padding(PADDING)
@@ -117,7 +149,7 @@ pub fn is_long(content: &Content) -> bool {
 
 /// What a key does in the field.
 fn binding(press: KeyPress, keys: &Keys) -> Option<Binding<Message>> {
-    if !matches!(press.status, Status::Focused { .. }) {
+    if !press.is_focused {
         return None;
     }
     let KeyPress {
@@ -132,6 +164,10 @@ fn binding(press: KeyPress, keys: &Keys) -> Option<Binding<Message>> {
         } else {
             Binding::Custom(Message::Chat(keys.enter.clone()))
         });
+    }
+    // iced takes it for undo.
+    if modifiers.command() && modifiers.shift() && key.to_latin(*physical_key) == Some('z') {
+        return Some(Binding::Redo);
     }
     match Shortcut::for_key(Os::current(), key, *physical_key, *modifiers) {
         Some(Shortcut::Escape) if let Some(escape) = &keys.escape => {

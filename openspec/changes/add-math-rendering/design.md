@@ -4,10 +4,10 @@
 
 Chat view, streaming and the custom `markdown::Viewer` come from change 8; Typst, `mitex`, the minimal `World`, fonts and the formula safety check from change 10 (PDF export). Threads and the "never log message content" rule are in `openspec/references/architecture.md`. Requirements are in `specs/math-rendering/spec.md`.
 
-Facts this design relies on (checked against iced 0.14.0 / iced_widget 0.14.2, pulldown-cmark 0.13.6 and the crates on crates.io/docs.rs):
+Facts this design relies on. The app has moved to our iced 0.15-dev fork since: check those about iced again before implementing. (Checked against iced 0.14.0 / iced_widget 0.14.2, pulldown-cmark 0.13.6 and the crates on crates.io/docs.rs):
 - iced's Markdown parser calls pulldown-cmark with tables, strikethrough, task lists and metadata blocks only; `Options::ENABLE_MATH` is **not** set and cannot be set from outside. So `$x$` stays text, `\(`/`\[` lose their backslash (CommonMark escapes), and `_`/`*` inside formulas become emphasis. Math must be taken out of the text before it reaches `markdown::Content`.
 - `markdown::Content::push_str` is append-only (it re-parses only the last top-level item). `Item::Image { url, .. }` is rendered through `Viewer::image(&self, settings, url, title, alt)`, which may return any `Element`. A Markdown image alone in its paragraph (blank lines around it) becomes its own `Item::Image`, also inside list items and quotes. Text before an image in the same paragraph would be swallowed into its alt text, so the image must be alone.
-- iced `svg` feature: `svg::Handle::from_memory(bytes)`, `svg(handle).width(..).height(..)`, `svg::Style { color }`; the tiny-skia backend rasterizes SVG at the window's physical scale and caches rasters for drawn handles only (trimmed each frame).
+- iced `svg` feature: `svg::Handle::from_memory(bytes)`, `svg(handle).width(..).height(..)`, `svg::Style { color }`; the vello-cpu backend (iced 0.15-dev, checked at our fork's rev `fb26494c`) rasterizes SVG at the window's physical scale and caches rasters for drawn handles only (trimmed each frame).
 - `typst-svg` 0.15.1: `typst_svg::svg(&Page, &SvgOptions) -> String`; glyphs become paths, so the output needs no fonts at display time. `typst-render` 0.15.1 would give a `tiny_skia::Pixmap` at a fixed `pixel_per_pt` instead.
 - `mitex` 0.2.4 (`convert_math(input, spec) -> Result<String, String>`), Apache-2.0; already used by change 10.
 

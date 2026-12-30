@@ -23,7 +23,7 @@ use crate::services::Services;
 #[derive(Debug, Clone)]
 pub enum Message {
     /// Something shows this endpoint's models: refresh them if they are old.
-    Shown(EndpointId),
+    Shown(Place, EndpointId),
     Refresh(EndpointId),
     FreeOnly(bool),
     /// Text in the model field.
@@ -140,7 +140,10 @@ struct Picker {
     endpoint: Option<EndpointId>,
     /// [`Models::revision`] the choices were made from.
     revision: u64,
-    typed: String,
+    /// While the field is open.
+    typed: Option<String>,
+    /// How often it was closed.
+    closed: u64,
     choices: combo_box::State<ModelChoice>,
 }
 
@@ -234,6 +237,17 @@ impl Models {
         &self.pickers[place as usize].choices
     }
 
+    /// What was typed into the field while it is open.
+    pub fn typed(&self, place: Place) -> Option<&str> {
+        self.pickers[place as usize].typed.as_deref()
+    }
+
+    /// Identifies the field's widget: a used one remembers which entry was
+    /// highlighted, and Enter would choose that.
+    pub fn field_key(&self, place: Place) -> u64 {
+        self.pickers[place as usize].closed
+    }
+
     fn picker(&mut self, place: Place) -> &mut Picker {
         &mut self.pickers[place as usize]
     }
@@ -248,7 +262,7 @@ impl Models {
         }
         if !is_same {
             picker.endpoint = endpoint.cloned();
-            picker.typed.clear();
+            picker.typed = None;
         }
         self.build(place);
     }
@@ -260,31 +274,48 @@ impl Models {
         let mut choices: Vec<_> = offered(list, self.free_only)
             .map(ModelChoice::from)
             .collect();
-        let id = picker.typed.trim();
+        let id = picker.typed.as_deref().unwrap_or_default().trim();
         let hides_paid = self.free_only && has_free(list);
         let listed = find_model(list, id).filter(|m| m.free || !hides_paid);
         if let Some(listed) = listed {
-            // Enter chooses the first match, and longer ids match too.
+            // Enter chooses the first match unless another is highlighted, and longer
+            // ids match too.
             choices.sort_by_key(|choice| choice.id != listed.id);
-        } else if !id.is_empty() {
+        } else if id.contains(|c: char| c.is_ascii_alphanumeric()) {
             choices.push(ModelChoice::unlisted(id));
+        } else if !id.is_empty() {
+            // iced looks only at ASCII letters and digits: every entry matches.
+            choices.insert(0, ModelChoice::unlisted(id));
         }
-        let typed = ModelChoice::text(&picker.typed);
         let revision = self.revision;
         let picker = self.picker(place);
-        picker.choices = combo_box::State::with_selection(choices, Some(&typed));
+        picker.choices = combo_box::State::new(choices);
         picker.revision = revision;
     }
 
     /// Empties the model field: its text was used or given up.
     pub fn close(&mut self, place: Place) {
-        self.picker(place).typed.clear();
-        self.build(place);
+        let picker = self.picker(place);
+        let Some(typed) = picker.typed.take() else {
+            return;
+        };
+        picker.closed += 1;
+        if !typed.trim().is_empty() {
+            self.build(place);
+        }
+    }
+
+    /// The focus moves or the fields go away; iced does not tell then.
+    pub fn close_all(&mut self) {
+        for place in [Place::Chat, Place::NewChats] {
+            self.close(place);
+        }
     }
 
     pub fn update(&mut self, message: Message, settings: &Settings) -> Vec<Effect> {
         match message {
-            Message::Shown(id) => {
+            Message::Shown(place, id) => {
+                self.picker(place).typed = Some(String::new());
                 if let Some(endpoint) = settings.endpoint(&id) {
                     return self.refresh_if_old(endpoint);
                 }
@@ -301,7 +332,7 @@ impl Models {
                 self.revision += 1;
             }
             Message::Typed(place, text) => {
-                self.picker(place).typed = text;
+                self.picker(place).typed = Some(text);
                 self.build(place);
             }
             Message::Closed(place) => self.close(place),

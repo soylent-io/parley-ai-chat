@@ -29,9 +29,10 @@ futures = "0.3"
 genai = "=0.7.6"
 getrandom = "0.4"
 httpdate = "1"
-iced = { version = "0.14", default-features = false, features = ["advanced", "tokio", "markdown", "tiny-skia", "crisp", "x11", "wayland", "image-without-codecs"] }
-iced_highlighter = "0.14"
-iced_test = "0.14"
+# Our fork, which follows iced's master.
+iced = { git = "https://github.com/soylent-io/iced", rev = "fb26494c2371aa2e545b30aef7943d4e7938afbf", default-features = false, features = ["advanced", "tokio", "markdown", "vello-cpu", "crisp", "x11", "wayland", "image-without-codecs"] }
+iced_highlighter = { git = "https://github.com/soylent-io/iced", rev = "fb26494c2371aa2e545b30aef7943d4e7938afbf" }
+iced_test = { git = "https://github.com/soylent-io/iced", rev = "fb26494c2371aa2e545b30aef7943d4e7938afbf" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 interprocess = "2"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo"] }

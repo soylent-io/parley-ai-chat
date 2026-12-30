@@ -7,18 +7,21 @@ mod markdown;
 mod messages;
 mod thumbnail;
 
-use iced::widget::{button, center, column, container, rule, scrollable, sensor, stack, text};
-use iced::{Alignment, Element, Length, Theme};
+use iced::Widget;
+use iced::widget::{button, center, column, container, scrollable, sensor, stack, text};
+use iced::{Alignment, Element, Length, Theme, border};
 use parley_core::settings::Settings;
 
-use super::style::{STYLE, muted, small};
+use super::style::{STYLE, muted, scrolled, secondary, slot, small};
 use super::{at_bottom, at_top};
 use crate::app::Message;
 use crate::chat::{Action, Chat, Event, MESSAGES_ID, OpenChat, Position};
 use crate::models::Models;
 
 /// Longer lines are hard to read.
-const MAX_WIDTH: f32 = 820.0;
+const MAX_WIDTH: f32 = 720.0;
+/// Of the messages, relative to the text size.
+const LINE_HEIGHT: f32 = 1.5;
 
 /// `theme` colours the Markdown.
 ///
@@ -33,35 +36,39 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let Some(open) = chat.open_chat() else {
         let hint = center(text("No chat selected").size(STYLE.text_size));
-        return stack![hint, notices.map(at_bottom)].into();
+        return stack![hint, notices.map(at_bottom)].boxed();
     };
     let error = open.error.as_ref();
     let error = error.map(|error| small(error).style(text::danger));
     let notice = open.notice.as_ref();
     let notice = notice.map(muted);
-    let bottom = column![notice, error, composer::view(chat, open, settings)]
-        .spacing(STYLE.spacing)
-        .max_width(MAX_WIDTH);
-    let header = container(header::view(chat, open, settings, models)).max_width(MAX_WIDTH);
+    let bottom = column![
+        slot(notice, STYLE.spacing),
+        slot(error, STYLE.spacing),
+        composer::view(chat, open, settings, models)
+    ];
     let preview = open.preview.as_ref();
     let (over_messages, over_preview) = match preview {
         Some(_) => (None, notices),
         None => (notices, None),
     };
     let chat_view = column![
-        container(header)
-            .center_x(Length::Fill)
-            .padding(iced::Padding::new(STYLE.spacing).horizontal(STYLE.padding)),
-        rule::horizontal(1),
+        header::view(chat, open, settings, models),
         message_list(chat, open, settings, theme, over_messages),
-        container(bottom)
-            .center_x(Length::Fill)
-            .padding(iced::Padding::new(STYLE.padding).top(STYLE.spacing)),
+        centered(bottom),
     ];
     let preview = preview.map(|preview| attachments::preview(open, preview));
     let drop_target = chat.is_drop_target.then(attachments::drop_target);
     // Always a stack, so the widgets below keep their state.
-    stack![chat_view, preview, over_preview.map(at_top), drop_target].into()
+    stack![chat_view, preview, over_preview.map(at_top), drop_target].boxed()
+}
+
+/// Above or below the messages, as wide as they are.
+fn centered<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
+    container(container(content).width(Length::Fill.max(MAX_WIDTH)))
+        .center_x(Length::Fill)
+        .padding(iced::Padding::new(STYLE.spacing).horizontal(STYLE.padding))
+        .boxed()
 }
 
 fn message_list<'a>(
@@ -77,13 +84,15 @@ fn message_list<'a>(
     // `on_scroll` is silent while everything fits.
     let content =
         sensor(content).on_resize(|size| Message::ChatEvent(Event::ContentResized(size.height)));
-    let list = scrollable(content)
+    let list = scrolled(content)
         .id(MESSAGES_ID)
-        .on_scroll(|viewport| {
+        // An animation would be lost while a reply scrolls the list to its end.
+        .smooth_scroll(false)
+        .on_scroll(|scrollable::Scroll { viewport, .. }| {
             Message::ChatEvent(Event::Scrolled(Position {
                 offset: viewport.absolute_offset().y,
-                height: viewport.bounds().height,
-                content_height: viewport.content_bounds().height,
+                height: viewport.bounds.height,
+                content_height: viewport.content.height,
             }))
         })
         .width(Length::Fill)
@@ -91,7 +100,11 @@ fn message_list<'a>(
     let list = sensor(list).on_resize(|size| Message::ChatEvent(Event::ListResized(size.height)));
     let jump = open.scroll.is_away().then(|| {
         button(text("↓ Jump to latest").size(STYLE.text_size))
-            .style(button::secondary)
+            .style(|theme, status| button::Style {
+                border: border::rounded(16),
+                ..secondary(theme, status)
+            })
+            .padding([6.0, 14.0])
             .on_press(Message::Chat(Action::JumpToLatest))
     });
     let over_list = (jump.is_some() || notices.is_some()).then(|| {
@@ -101,5 +114,5 @@ fn message_list<'a>(
                 .spacing(STYLE.spacing),
         )
     });
-    stack![list, over_list].into()
+    stack![list, over_list].boxed()
 }

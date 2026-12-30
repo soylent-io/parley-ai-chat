@@ -148,10 +148,11 @@ pub fn run() -> ExitCode {
 #[cfg(target_os = "macos")]
 fn install_macos_hooks(tx: futures::channel::mpsc::UnboundedSender<Message>) {
     use parley_platform::macos::{AppEvent, install_app_hooks};
-    install_app_hooks(move |event| {
+    install_app_hooks(ui::menu_name(), move |event| {
         let message = match event {
             AppEvent::Reopen => Message::Reopen,
             AppEvent::TerminateRequested => Message::TerminateRequested,
+            AppEvent::About => Message::ShowWindow(app::WindowKind::About),
         };
         let _ = tx.unbounded_send(message);
     });

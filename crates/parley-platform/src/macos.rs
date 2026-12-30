@@ -1,4 +1,4 @@
-//! macOS application hooks (Dock reopen, app-menu Quit), focus hand-back and
+//! macOS application hooks (Dock reopen, app-menu Quit and About), focus hand-back and
 //! screen lookup.
 //!
 //! winit owns the `NSApplicationDelegate` and does not expose the reopen and
@@ -10,7 +10,8 @@ use std::ffi::CString;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use objc2::encode::Encode;
+use objc2::ClassType;
+use objc2::encode::{Encode, EncodeReturn};
 use objc2::ffi;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -18,7 +19,7 @@ use objc2::sel;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSScreen, NSWorkspace,
 };
-use objc2_foundation::{MainThreadMarker, NSRect};
+use objc2_foundation::{MainThreadMarker, NSProcessInfo, NSRect, NSString};
 
 /// Events forwarded from the application delegate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,8 @@ pub enum AppEvent {
     /// Quit was requested by the app menu, Dock or logout (`applicationShouldTerminate:`).
     /// Answer with [`reply_to_terminate`] once shutdown work is done.
     TerminateRequested,
+    /// "About" in the app menu.
+    About,
 }
 
 /// `NSTerminateLater`
@@ -51,6 +54,10 @@ extern "C" fn should_handle_reopen(_: &AnyObject, _: Sel, _: &AnyObject, _: Bool
 extern "C" fn should_terminate(_: &AnyObject, _: Sel, _: &AnyObject) -> usize {
     emit(AppEvent::TerminateRequested);
     TERMINATE_LATER
+}
+
+extern "C" fn show_about(_: &AnyObject, _: Sel, _: *const AnyObject) {
+    emit(AppEvent::About);
 }
 
 /// Adds `imp` for `sel` to `class`. `types` is the Objective-C type encoding.
@@ -77,12 +84,17 @@ unsafe fn add_method(class: &AnyClass, sel: Sel, imp: ffi::IMP, types: &str) {
     }
 }
 
-/// Adds the hooks to winit's application delegate. Call once, after the event
-/// loop exists (e.g. from iced's boot).
-pub fn install_app_hooks(handler: impl Fn(AppEvent) + Send + Sync + 'static) {
+/// Adds the hooks to winit's application delegate and names the app menu's entries
+/// after `name`. Call once, after the event loop exists and before it runs (e.g. from
+/// iced's boot).
+pub fn install_app_hooks(name: &str, handler: impl Fn(AppEvent) + Send + Sync + 'static) {
     if HANDLER.set(Box::new(handler)).is_err() {
         return;
     }
+    // winit takes it for the menu. Only an app bundle has the right one.
+    // SAFETY: documented NSProcessInfo method, called on the main thread.
+    unsafe { NSProcessInfo::processInfo().setProcessName(&NSString::from_str(name)) };
+    replace_about_panel();
     let Some(class) = AnyClass::get(WINIT_DELEGATE_CLASS) else {
         tracing::warn!("winit application delegate not found; Dock reopen and Quit hooks disabled");
         return;
@@ -113,6 +125,31 @@ pub fn install_app_hooks(handler: impl Fn(AppEvent) + Send + Sync + 'static) {
                 unsafe extern "C" fn(),
             >(should_terminate)),
             &format!("{usize_}{obj}{sel_}{obj}"),
+        );
+    }
+}
+
+/// The menu entry of winit opens the system's panel, which lacks the licences.
+fn replace_about_panel() {
+    let types = format!(
+        "{}{}{}{}",
+        <()>::ENCODING_RETURN,
+        <&AnyObject>::ENCODING,
+        Sel::ENCODING,
+        <*const AnyObject>::ENCODING
+    );
+    let types = CString::new(types).expect("encoding has no NUL");
+    // SAFETY: valid class, selector and NUL-terminated encoding; the IMP is an
+    // `extern "C"` fn with exactly the argument and return types named in it.
+    unsafe {
+        ffi::class_replaceMethod(
+            std::ptr::from_ref(NSApplication::class()).cast_mut().cast(),
+            sel!(orderFrontStandardAboutPanel:).as_ptr().cast(),
+            Some(std::mem::transmute::<
+                extern "C" fn(&AnyObject, Sel, *const AnyObject),
+                unsafe extern "C" fn(),
+            >(show_about)),
+            types.as_ptr(),
         );
     }
 }

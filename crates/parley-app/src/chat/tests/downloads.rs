@@ -17,7 +17,7 @@ use super::pane::with_messages;
 use super::*;
 use crate::downloads::{JobId, Message as Download, SessionFormat, Status, Subject};
 use crate::services::PdfRenderer;
-use crate::ui::style::STYLE;
+use crate::ui::menu::ENTRY_HEIGHT;
 
 /// Makes a "PDF" of the texts. Never reports progress, as while the real one searches for fonts.
 #[derive(Default)]
@@ -62,11 +62,10 @@ impl Fixture {
     }
 
     /// Clicks an entry of a menu.
-    fn pick_entry(&mut self, menu: &'static str, index: u8) {
+    pub fn pick_entry(&mut self, menu: &'static str, index: u8) {
         let mut ui = self.ui();
         let button = ui.click(id(menu)).unwrap().visible_bounds().unwrap();
-        let line = STYLE.small_text_size * 1.3 + 4.0;
-        let y = button.y + button.height + line * (f32::from(index) + 0.5);
+        let y = button.y + button.height + ENTRY_HEIGHT * (f32::from(index) + 0.5);
         let position = Point::new(button.center_x(), y);
         ui.point_at(position);
         let moved = iced::mouse::Event::CursorMoved { position };
@@ -186,7 +185,7 @@ async fn attachment() {
 async fn messages() {
     let mut f = titled("Two", vec![user("*Question*"), reply("**Answer**")]).await;
     f.save_in("out");
-    f.press_button("Save as Markdown");
+    f.press_button(icons::SAVE);
     let path = f.saved().await;
     assert_eq!(fs::read_to_string(&path).unwrap(), "*Question*\n");
     let name = path.file_name().unwrap().to_str().unwrap();
@@ -232,7 +231,8 @@ async fn session_from_the_header_and_the_sidebar() {
     let labels = ["Export as Markdown", "Export as JSON", "Export as PDF"];
     for (index, label) in (0..).zip(labels) {
         let header = f.save_in(&format!("header{index}"));
-        f.pick_entry(EXPORT_MENU_ID, index);
+        // Below Refresh and Parameters.
+        f.pick_entry(CHAT_MENU_ID, index + 2);
         f.saved().await;
         let sidebar = f.save_in(&format!("sidebar{index}"));
         f.send(Message::Sidebar(sidebar::Action::OpenMenu(session)));
@@ -272,17 +272,17 @@ async fn ask_mode_remembers_the_folder() {
     let mut f = with_messages(vec![user("Hi")]).await;
     let default = f.app.downloads().folder(f.app.settings()).to_owned();
     let first = f.save_in("projects");
-    f.press_button("Save as Markdown");
+    f.press_button(icons::SAVE);
     f.saved().await;
     // The Downloads folder at first.
     assert_eq!(f.suggested().0, default);
-    f.press_button("Save as Markdown");
+    f.press_button(icons::SAVE);
     f.saved().await;
     assert_eq!(f.suggested().0, first);
     // It is gone.
     fs::remove_dir_all(&first).unwrap();
     f.save_in("other");
-    f.press_button("Save as Markdown");
+    f.press_button(icons::SAVE);
     f.saved().await;
     assert_eq!(f.suggested().0, default);
 }
@@ -290,7 +290,7 @@ async fn ask_mode_remembers_the_folder() {
 #[tokio::test]
 async fn a_cancelled_dialog_saves_nothing() {
     let mut f = with_messages(vec![user("Hi")]).await;
-    f.press_button("Save as Markdown");
+    f.press_button(icons::SAVE);
     f.until(Fixture::is_idle).await;
     assert!(f.dialogs.asked.lock().unwrap().is_some());
 }
@@ -332,7 +332,7 @@ async fn saved_file_is_revealed() {
 
     // The next one takes its place, whatever happens to the first.
     let first = f.app.downloads().jobs().next().unwrap().0;
-    f.press_button("Save as Markdown");
+    f.press_button(icons::SAVE);
     f.until(|f| !f.finds("Saved A.pdf")).await;
     f.send(Message::Downloads(Download::Hide(first)));
     assert_eq!(f.app.downloads().jobs().count(), 1);
@@ -342,23 +342,16 @@ async fn saved_file_is_revealed() {
 
 /// At the smallest size of the window.
 #[tokio::test]
-async fn export_leaves_room_for_the_model() {
+async fn the_message_bar_leaves_room_for_the_model() {
     let f = titled("A", vec![user("Hi")]).await;
-    let mut ui = iced_test::Simulator::with_size(
-        iced::Settings::default(),
-        crate::geometry::MIN_SIZE,
-        f.app.view(f.window),
-    );
+    let size = crate::geometry::MIN_SIZE;
+    let view = f.app.view(f.window);
+    let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), size, view);
     let mut bounds = |target: &str| ui.find(target).unwrap().visible_bounds().unwrap();
-    let (parameters, refresh) = (bounds("Parameters"), bounds("Refresh"));
-    assert!(parameters.x + parameters.width < crate::geometry::MIN_SIZE.width);
-    assert!(parameters.height < 30.0 && refresh.height < 30.0);
-    let menu = ui
-        .find(id(EXPORT_MENU_ID))
-        .unwrap()
-        .visible_bounds()
-        .unwrap();
-    assert!(menu.y > parameters.y + parameters.height);
+    let (attach, send) = (bounds(icons::ATTACH), bounds(icons::SEND));
+    assert!(send.x + send.width < size.width);
+    assert!((attach.center_y() - send.center_y()).abs() < 1.0);
+    assert!(send.x - attach.x > 250.0);
 }
 
 #[tokio::test]
@@ -372,7 +365,7 @@ async fn failed_reveal_stays_until_it_is_dismissed() {
     f.send(Message::Downloads(Download::Expired(job)));
     assert!(f.finds("Cannot show the file."));
 
-    f.press_button("Save as Markdown");
+    f.press_button(icons::SAVE);
     let is_saved = |status: &Status| matches!(status, Status::Saved(_));
     f.until(|f| f.job(is_saved).is_some()).await;
     let (saved, _) = f.job(is_saved).unwrap();
@@ -387,7 +380,7 @@ async fn failure_stays_until_it_is_dismissed() {
     let file = f.dir.path().join("file");
     fs::write(&file, "").unwrap();
     *f.dialogs.folder.lock().unwrap() = Some(file);
-    f.press_button("Save as Markdown");
+    f.press_button(icons::SAVE);
     let error = f.failed().await;
     assert!(error.starts_with("Could not save the file: "), "{error}");
     assert_eq!(f.app.settings().downloads.last_folder, None);

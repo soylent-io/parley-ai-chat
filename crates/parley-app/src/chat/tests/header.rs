@@ -1,13 +1,19 @@
-//! The model picker and the parameters above the messages, and Settings → New
-//! chats.
+//! The model picker in the message bar, the parameters above the messages, and
+//! Settings → New chats.
 
-use iced_test::simulator::Simulator;
+use iced::keyboard::key::Named;
+use iced::mouse;
+use iced_test::selector::id;
+use iced_test::simulator::{self, Simulator};
 use parley_core::llm::{NetworkError, ReasoningEffort};
 use parley_core::model_list::ModelList;
 
 use super::*;
 use crate::models::{Message as Models, Pick, Place};
 use crate::providers;
+use crate::shortcut::Shortcut;
+use crate::testing::Screen;
+use crate::ui::{ENDPOINT_ID, ENDPOINT_WIDTH};
 use ReasoningEffort::{High, Low, Medium};
 use parley_core::llm::Part;
 use parley_core::samples::png;
@@ -57,11 +63,16 @@ async fn chat_with(fetched_at: UnixMillis, models: Vec<ModelInfo>) -> Fixture {
     f
 }
 
-/// The model field is left of the Refresh button.
+/// The model field is right of the endpoint list, which has no text to find.
+fn model_field(ui: &mut Simulator<'_, Message>) -> iced::Point {
+    let attach = ui.find(icons::ATTACH).unwrap().bounds();
+    attach.center() + iced::Vector::new(150.0, 0.0)
+}
+
 fn click_model(ui: &mut Simulator<'_, Message>) {
-    let refresh = ui.find("Refresh").unwrap().bounds();
-    ui.point_at(refresh.center() - iced::Vector::new(100.0, 0.0));
-    ui.simulate(iced_test::simulator::click());
+    let field = model_field(ui);
+    ui.point_at(field);
+    ui.simulate(simulator::click());
 }
 
 impl Fixture {
@@ -159,7 +170,9 @@ async fn typed_model_id_is_used_and_marked() {
     click_model(&mut ui);
     ui.typewrite("my/model-9");
     let messages: Vec<_> = ui.into_messages().collect();
-    assert!(matches!(&messages[0], Message::Models(Models::Shown(id)) if *id == "a".into()));
+    assert!(
+        matches!(&messages[0], Message::Models(Models::Shown(Place::Chat, id)) if *id == "a".into())
+    );
     f.send_all(messages);
     // The list offers it.
     let offered = |f: &Fixture| {
@@ -180,20 +193,69 @@ async fn typed_model_id_is_used_and_marked() {
     assert_eq!(f.request(0).model, "my/model-9");
 }
 
+#[tokio::test]
+async fn typed_model_stays_while_the_field_has_the_focus() {
+    let mut f = Fixture::chat().await;
+    let typed = Message::Models(Models::Typed(Place::Chat, "ge".into()));
+    f.app.update(typed);
+    // There is none.
+    let next = Message::Shortcut(f.window, Shortcut::NextChat);
+    f.app.update(next);
+    assert_eq!(f.app.models().typed(Place::Chat), Some("ge"));
+    f.app.update(Message::Shortcut(f.window, Shortcut::Search));
+    assert_eq!(f.app.models().typed(Place::Chat), None);
+}
+
+#[tokio::test]
+async fn endpoint_list_is_as_wide_as_its_name() {
+    let mut widths = vec![];
+    for name in ["a", "google gemini", &"long name ".repeat(8)] {
+        let mut f = Fixture::new(with_endpoints(&[name]), async |_| {}).await;
+        f.new_chat().await;
+        let list = f.ui().find(id(ENDPOINT_ID)).unwrap();
+        widths.push(list.bounds().width);
+    }
+    assert!(widths[1] > widths[0] + 50.0, "{widths:?}");
+    assert!(widths[1] < widths[2], "{widths:?}");
+    assert!(widths[2] <= ENDPOINT_WIDTH + 0.1, "{widths:?}");
+}
+
+/// iced's field remembers the highlighted entry.
+#[tokio::test]
+async fn used_model_field_starts_at_the_first_entry() {
+    let models = ["a-1", "other-lite", "other"].map(plain_model);
+    let mut f = chat_with(now(), models.into()).await;
+    let field = mouse::Cursor::Available(model_field(&mut f.ui()));
+    let mut screen = Screen::new().await;
+    for (keys, expected) in [(2, "other"), (0, "a-1")] {
+        let messages = screen.show(&f.app, f.window, None, field, simulator::click());
+        f.send_all(messages);
+        let down = (0..keys).flat_map(|_| simulator::tap_key(Named::ArrowDown, None));
+        let keys: Vec<_> = down.chain(simulator::tap_key(Named::Enter, None)).collect();
+        let messages = screen.show(&f.app, f.window, None, field, keys);
+        f.send_all(messages);
+        assert_eq!(f.model(), Some(expected));
+    }
+}
+
 /// Enter in the model field, with a real list and without a match.
 #[tokio::test]
 async fn enter_chooses_the_offered_model() {
     let models = ["a-1", "other-lite", "other"].map(plain_model);
     let mut f = chat_with(now(), models.into()).await;
     for (typed, expected) in [("oth", "other-lite"), ("other", "other"), ("new", "new")] {
-        f.models(Models::Typed(Place::Chat, typed.into()));
-        let mut ui = f.ui();
-        click_model(&mut ui);
-        ui.simulate([iced_test::simulator::press_key(
-            iced::keyboard::key::Named::Enter,
-            None,
-        )]);
-        let messages: Vec<_> = ui.into_messages().collect();
+        let field = mouse::Cursor::Available(model_field(&mut f.ui()));
+        let mut screen = Screen::new().await;
+        let messages = screen.show(&f.app, f.window, None, field, simulator::click());
+        f.send_all(messages);
+        for char in typed.chars() {
+            let typed = char.to_string();
+            let typed = simulator::typewrite(&typed);
+            let messages = screen.show(&f.app, f.window, None, field, typed);
+            f.send_all(messages);
+        }
+        let enter = simulator::press_key(iced::keyboard::key::Named::Enter, None);
+        let messages = screen.show(&f.app, f.window, None, field, [enter]);
         let last = messages.last();
         assert!(
             matches!(last, Some(Message::Chat(Action::Pick(Pick::Model(id)))) if id == expected),
@@ -259,7 +321,7 @@ async fn unsupported_parameters_are_kept_but_not_sent() {
 async fn parameters_are_saved_with_the_chat() {
     let mut f = chat_with(now(), vec![plain_model("a-1")]).await;
     assert!(!f.finds("Max tokens"));
-    f.press_button("Parameters");
+    f.pick_entry(CHAT_MENU_ID, 1);
     assert!(f.finds("Max tokens"));
     f.params(|p| p.max_tokens = Some(100));
     f.take_effects();
@@ -287,7 +349,7 @@ async fn gemini_3_recommends_its_temperature() {
 
 #[tokio::test]
 async fn old_list_is_refreshed_when_the_picker_opens() {
-    let shown = || Models::Shown("a".into());
+    let shown = || Models::Shown(Place::Chat, "a".into());
     let mut f = chat_with(now(), vec![plain_model("a-1")]).await;
     f.models(shown());
     assert_eq!(f.listings(), 0, "it is new");
@@ -313,9 +375,10 @@ async fn failed_refresh_keeps_the_list() {
         Err(ErrorKind::Network(NetworkError::Connect).into()),
         Ok(vec![plain_model("a-1"), plain_model("a-2")]),
     ]);
-    f.press_button("Refresh");
-    assert!(f.click("Refresh").is_empty(), "it is running");
+    f.pick_entry(CHAT_MENU_ID, 0);
+    f.pick_entry(CHAT_MENU_ID, 0);
     f.fetched("a").await;
+    assert_eq!(f.listings(), 1, "it was running");
     let status = f.app.models().status(&endpoint("a"), None);
     let expected = format!("{updated} · refresh failed: ");
     assert!(status.starts_with(&expected), "{status}");
@@ -353,9 +416,8 @@ async fn removed_endpoint_loses_its_list() {
 async fn header_is_disabled_without_an_endpoint() {
     let mut f = Fixture::new(Settings::default(), async |_| {}).await;
     f.new_chat().await;
-    for label in ["Refresh", "Parameters"] {
-        assert!(f.click(label).is_empty(), "{label}");
-    }
+    assert!(f.ui().find(id(CHAT_MENU_ID)).is_err());
+    assert!(f.click(icons::ATTACH).is_empty());
 }
 
 #[tokio::test]
@@ -364,10 +426,10 @@ async fn missing_model_is_asked_for() {
     settings.endpoints[0].default_model = None;
     let mut f = Fixture::new(settings, async |_| {}).await;
     f.new_chat().await;
-    assert!(f.finds("Choose a model above"));
+    assert!(f.finds("Choose a model below"));
     assert!(!f.finds("Open Settings"));
     f.act(Action::Pick(Pick::Model("m".into())));
-    assert!(!f.finds("Choose a model above"));
+    assert!(!f.finds("Choose a model below"));
     f.ask("Hello").await;
     assert_eq!(f.request(0).model, "m");
 }
@@ -457,7 +519,7 @@ async fn pending_attachments_are_checked_for_the_chosen_model() {
     f.type_text("Look");
     f.act(Action::ToggleParams);
     f.pick("text");
-    for text in ["Refresh", "Max tokens", "a.png", "IMG"] {
+    for text in ["Max tokens", "a.png", "IMG"] {
         assert!(f.finds(text), "{text}");
     }
     f.act(Action::Send);

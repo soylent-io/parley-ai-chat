@@ -19,7 +19,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use iced::widget::image::Handle;
-use iced::widget::{operation, text_editor};
+use iced::widget::operation::{self, Animation};
+use iced::widget::text_editor;
 use iced::{Task, window};
 use jiff::ZonedDateTime;
 use parley_core::attachment::{self, PendingAttachment};
@@ -46,7 +47,7 @@ use crate::services::Services;
 pub use attachments::{Check, Chip, ImageSize, Pasted, Preview, SentFile, Source, Thumbnail};
 use attachments::{Composing, Unsent, all_stored, discard, discard_unused, load_image, stored};
 pub use editor::Editor;
-pub use highlight::HighlightCache;
+pub use highlight::{CodeTheme, HighlightCache};
 pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
 
@@ -57,7 +58,7 @@ const HIGHLIGHT_TIME: Duration = Duration::from_secs(2);
 /// The space above it.
 const MATCH_MARGIN: f32 = 12.0;
 
-pub const EXPORT_MENU_ID: &str = "export-menu";
+pub const CHAT_MENU_ID: &str = "chat-menu";
 pub const REPLY_MENU_ID: &str = "reply-menu";
 pub const MESSAGES_ID: &str = "chat-messages";
 pub const COMPOSER_ID: &str = "composer";
@@ -1362,7 +1363,7 @@ pub fn perform(
                 .then(move |result| saved(result, session, "the chat's settings"))
         }
         Effect::Changed(session) => Task::done(Message::SessionChanged(session)),
-        Effect::Copy(text) => iced::clipboard::write(text),
+        Effect::Copy(text) => iced::clipboard::write(text).discard(),
         Effect::OpenLink(session, url) => {
             let services = services.clone();
             let open = async move { (services.open_url(&url).await, url) };
@@ -1379,9 +1380,8 @@ pub fn perform(
             Task::future(async move { services.read_clipboard().await })
                 .then(|clip| match clip {
                     Some(clip) => Task::done(Pasted::from_clip(clip, &ZonedDateTime::now())),
-                    None => {
-                        iced::clipboard::read().map(|text| Pasted::Text(text.unwrap_or_default()))
-                    }
+                    None => iced::clipboard::read_text()
+                        .map(|text| Pasted::Text(text.map_or_default(Arc::unwrap_or_clone))),
                 })
                 .map(move |pasted| Message::ChatEvent(Event::Pasted(session, pasted)))
         }
@@ -1404,9 +1404,10 @@ pub fn perform(
                 Message::ChatEvent(Event::ImageLoaded(session, id, size, image))
             })
         }
-        Effect::ScrollToEnd => operation::snap_to_end(MESSAGES_ID),
+        Effect::ScrollToEnd => operation::scrollable::snap_to_end(MESSAGES_ID, Animation::Instant),
         Effect::ScrollTo(y) => {
-            operation::scroll_to(MESSAGES_ID, operation::AbsoluteOffset { x: 0.0, y })
+            let offset = operation::scrollable::AbsoluteOffset { x: 0.0, y };
+            operation::scrollable::scroll_to(MESSAGES_ID, offset, Animation::Instant)
         }
         Effect::ScrollToMatch => reveal(MESSAGES_ID, MATCH_ID, Place::Top(MATCH_MARGIN)),
         Effect::EndHighlightLater(number) => {

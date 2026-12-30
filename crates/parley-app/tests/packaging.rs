@@ -88,7 +88,7 @@ fn linux_files_use_identity() {
 #[test]
 fn macos_and_windows_templates_take_identity_from_cargo() {
     let plist = repo_file("packaging/macos/Info.plist");
-    for key in ["@NAME@", "@SHORT_NAME@", "@ID@", "@VERSION@"] {
+    for key in ["@NAME@", "@MENU_NAME@", "@SHORT_NAME@", "@ID@", "@VERSION@"] {
         assert!(plist.contains(key), "Info.plist lacks {key}");
     }
     // The app keeps its Dock icon.

@@ -496,7 +496,7 @@ impl Providers {
 
     pub fn perform(&mut self, effect: Effect) -> Task<Message> {
         if let Effect::Copy(text) = effect {
-            return iced::clipboard::write(text);
+            return iced::clipboard::write(text).discard();
         }
         let is_sign_in = matches!(effect, Effect::SignIn(_));
         let task = Task::stream(run(effect, self.services.clone()));

@@ -4,7 +4,7 @@ use futures::StreamExt;
 use iced::keyboard::{Modifiers, key::Named};
 use iced::mouse;
 use iced::{Point, Theme, window};
-use iced_test::runtime::{Action as RuntimeAction, task::into_stream, user_interface::Cache};
+use iced_test::runtime::{Action as RuntimeAction, task::into_stream};
 use iced_test::simulator::Simulator;
 use parley_core::clock::{FakeClock, UnixMillis};
 use parley_core::dirs::AppDirs;
@@ -17,6 +17,7 @@ use parley_core::domain::SessionSettings;
 
 use super::*;
 use crate::app::{self, App, Deps, WindowKind};
+use crate::testing::Screen;
 
 const HOUR: UnixMillis = 60 * 60 * 1000;
 const DAY: UnixMillis = 24 * HOUR;
@@ -1103,54 +1104,6 @@ async fn every_page_of_a_long_list_loads() {
     assert_eq!(f.titles(), expected);
 }
 
-/// Unlike the simulator, keeps the state of the widgets from view to view.
-struct Screen {
-    renderer: iced::Renderer,
-    cache: Cache,
-}
-
-impl Screen {
-    async fn new() -> Self {
-        Self {
-            renderer: crate::testing::renderer().await,
-            cache: Cache::default(),
-        }
-    }
-
-    /// Draws the app, runs the operation and sends the events.
-    fn show(
-        &mut self,
-        f: &Fixture,
-        operation: Option<&mut dyn iced::advanced::widget::Operation>,
-        cursor: mouse::Cursor,
-        events: impl IntoIterator<Item = iced::Event>,
-    ) -> Vec<Message> {
-        let mut ui = iced_test::runtime::UserInterface::build(
-            f.app.view(f.window),
-            iced::Size::new(800.0, 600.0),
-            std::mem::take(&mut self.cache),
-            &mut self.renderer,
-        );
-        if let Some(operation) = operation {
-            ui.operate(&self.renderer, operation);
-        }
-        let redraw = window::Event::RedrawRequested(std::time::Instant::now());
-        let events: Vec<_> = std::iter::once(iced::Event::Window(redraw))
-            .chain(events)
-            .collect();
-        let mut messages = Vec::new();
-        let _ = ui.update(
-            &events,
-            cursor,
-            &mut self.renderer,
-            &mut iced::advanced::clipboard::Null,
-            &mut messages,
-        );
-        self.cache = ui.into_cache();
-        messages
-    }
-}
-
 #[tokio::test]
 async fn a_click_that_ends_renaming_still_presses_its_button() {
     use iced::mouse::{
@@ -1164,12 +1117,15 @@ async fn a_click_that_ends_renaming_still_presses_its_button() {
     let cursor = mouse::Cursor::Available(iced::Point::new(230.0, y));
     let mut screen = Screen::new().await;
     f.act(Action::StartRename(f.id("b"))).await;
-    screen.show(&f, None, cursor, []);
+    screen.show(&f.app, f.window, None, cursor, []);
     let press = iced::Event::Mouse(ButtonPressed(Button::Left));
-    assert_eq!(screen.show(&f, None, cursor, [press]).len(), 0);
+    assert_eq!(
+        screen.show(&f.app, f.window, None, cursor, [press]).len(),
+        0
+    );
     f.act(Action::RenameSubmit).await;
     let release = iced::Event::Mouse(ButtonReleased(Button::Left));
-    let messages = screen.show(&f, None, cursor, [release]);
+    let messages = screen.show(&f.app, f.window, None, cursor, [release]);
     assert!(
         matches!(&messages[..], [Message::Sidebar(Action::OpenMenu(id))] if *id == c),
         "{messages:?}"
@@ -1183,7 +1139,7 @@ async fn widgets_survive_every_change_of_the_list() {
     let rows: Vec<_> = (0..60).map(days_ago).collect();
     let (first, last) = (rows[0].id, rows[59].id);
     let mut screen = Screen::new().await;
-    screen.show(&f, None, mouse::Cursor::Unavailable, []);
+    screen.show(&f.app, f.window, None, mouse::Cursor::Unavailable, []);
     for step in [
         Message::SidebarEvent(loaded(rows, None)),
         Message::Sidebar(Action::StartRename(first)),
@@ -1202,7 +1158,7 @@ async fn widgets_survive_every_change_of_the_list() {
         Message::Sidebar(Action::Show(SessionFilter::Active)),
     ] {
         f.app.update(step);
-        screen.show(&f, None, mouse::Cursor::Unavailable, []);
+        screen.show(&f.app, f.window, None, mouse::Cursor::Unavailable, []);
     }
 }
 
@@ -1218,21 +1174,29 @@ async fn title_field_keeps_the_focus_while_rows_move() {
         .update(Message::SidebarEvent(Event::Scrolled(25.0 * ROW_HEIGHT)));
     f.app.update(Message::Sidebar(Action::StartRename(edited)));
     let mut focus = iced::advanced::widget::operation::focusable::focus::<()>(RENAME_ID.into());
-    screen.show(&f, Some(&mut focus), mouse::Cursor::Unavailable, []);
-    for change in [
+    screen.show(
+        &f.app,
+        f.window,
+        Some(&mut focus),
+        mouse::Cursor::Unavailable,
+        [],
+    );
+    let changes = [
         Event::Scrolled(27.0 * ROW_HEIGHT),
         Event::Scrolled(24.0 * ROW_HEIGHT),
         Event::Reread(SessionSummary {
             updated_at: now + 1,
             ..below
         }),
-    ] {
+    ];
+    // The app does not take the text over, but the cursor moves on.
+    for (change, expected) in changes.into_iter().zip(["ychat", "cyhat", "chyat"]) {
         f.app.update(Message::SidebarEvent(change.clone()));
         let typed = iced_test::simulator::typewrite("y");
-        let messages = screen.show(&f, None, mouse::Cursor::Unavailable, typed);
+        let messages = screen.show(&f.app, f.window, None, mouse::Cursor::Unavailable, typed);
         assert!(
             messages.iter().any(
-                |m| matches!(m, Message::Sidebar(Action::RenameInput(text)) if text == "chaty")
+                |m| matches!(m, Message::Sidebar(Action::RenameInput(text)) if text == expected)
             ),
             "{change:?}: {messages:?}"
         );

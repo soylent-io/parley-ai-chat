@@ -2,10 +2,11 @@
 
 use std::fmt;
 
+use iced::Widget;
 use iced::widget::{
     Column, Row, button, column, combo_box, container, pick_list, row, rule, text, text_input,
 };
-use iced::{Alignment, Element, Theme};
+use iced::{Alignment, Element, Length, Theme};
 use parley_core::Redacted;
 use parley_core::endpoint::{Endpoint, PresetId};
 use parley_core::settings::Settings;
@@ -15,9 +16,10 @@ use super::{STYLE, section};
 use crate::app;
 use crate::providers::form::{Busy, Form, FormError};
 use crate::providers::{FormMessage, Message, Providers, Status};
-use crate::ui::map_events::{without_shortcuts, without_wheel};
+use crate::ui::map_events::{keyed, without_shortcuts, without_wheel};
 use crate::ui::models::free_only_checkbox;
 use crate::ui::style::{body, small};
+use crate::ui::style::{link_color, slot};
 
 /// Wide enough for a base URL.
 const FORM_WIDTH: f32 = 480.0;
@@ -31,28 +33,31 @@ pub fn view<'a>(providers: &'a Providers, settings: &'a Settings) -> Element<'a,
         list(providers, settings)
     };
     let error = providers.error.as_deref().map(small);
-    let content = Element::from(column![error, content].spacing(STYLE.spacing));
+    let content = column![slot(error, STYLE.spacing), content];
     section("Providers")
-        .push(content.map(app::Message::Providers))
-        .into()
+        .push(content.map(app::Message::Providers).boxed())
+        .boxed()
 }
 
-fn action(label: &str, message: impl Into<Option<Message>>) -> button::Button<'_, Message> {
+fn action(
+    label: &str,
+    message: impl Into<Option<Message>>,
+) -> button::Button<'_, Message, text::Text<'_>> {
     button(body(label)).on_press_maybe(message.into())
 }
 
 fn link<'a>(label: &'a str, url: &str) -> Element<'a, Message> {
     button(small(label))
         .style(|theme: &Theme, status| button::Style {
-            text_color: theme.palette().primary,
+            text_color: link_color(theme),
             ..button::text(theme, status)
         })
         .padding(0)
         .on_press(Message::OpenUrl(url.to_owned()))
-        .into()
+        .boxed()
 }
 
-fn line<'a>(items: impl IntoIterator<Item = Element<'a, Message>>) -> Row<'a, Message> {
+fn line<'a>(items: impl IntoIterator<Item = Element<'a, Message>>) -> Row<Element<'a, Message>> {
     Row::with_children(items)
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)
@@ -75,7 +80,8 @@ const ADD_ID: &str = "add-provider";
 
 fn add_list<'a>() -> Element<'a, Message> {
     let presets: Vec<_> = PRESETS.iter().map(|preset| Preset(preset.id)).collect();
-    let list = pick_list(presets, None::<Preset>, |preset| Message::Choose(preset.0))
+    let list = pick_list(None::<Preset>, presets, Preset::to_string)
+        .on_select(|preset| Message::Choose(preset.0))
         .placeholder("Add a provider…")
         // Grey would look disabled.
         .style(|theme, status| {
@@ -86,7 +92,7 @@ fn add_list<'a>() -> Element<'a, Message> {
             }
         })
         .text_size(STYLE.text_size);
-    container(without_wheel(list)).id(ADD_ID).into()
+    container(without_wheel(list)).id(ADD_ID).boxed()
 }
 
 fn empty_view<'a>() -> Element<'a, Message> {
@@ -95,7 +101,7 @@ fn empty_view<'a>() -> Element<'a, Message> {
         add_list(),
     ]
     .spacing(STYLE.spacing)
-    .into()
+    .boxed()
 }
 
 /// How a preset can be used at no cost, and its pages.
@@ -103,7 +109,7 @@ fn about_preset<'a>(preset: &'static PresetInfo) -> Element<'a, Message> {
     let links = preset.links.iter().map(|(label, url)| link(label, url));
     column![small(preset.free_hint), line(links)]
         .spacing(STYLE.spacing / 2.0)
-        .into()
+        .boxed()
 }
 
 // List
@@ -117,14 +123,14 @@ fn list<'a>(providers: &'a Providers, settings: &'a Settings) -> Element<'a, Mes
             rule::horizontal(1)
         ]
         .spacing(STYLE.spacing)
-        .into()
+        .boxed()
     });
     column![
         Column::with_children(endpoints).spacing(STYLE.spacing),
         add_list(),
     ]
     .spacing(STYLE.spacing)
-    .into()
+    .boxed()
 }
 
 fn endpoint_view<'a>(
@@ -147,20 +153,20 @@ fn endpoint_view<'a>(
             "Remove this provider?"
         };
         line([
-            body(question).into(),
+            body(question).boxed(),
             action("Remove", Message::ConfirmRemove)
                 .style(button::danger)
-                .into(),
-            action("Keep", Message::CancelRemove).into(),
+                .boxed(),
+            action("Keep", Message::CancelRemove).boxed(),
         ])
     } else {
         let verify = (!matches!(status, Some(Status::Checking(_)))).then(|| Message::Verify(id()));
         let make_default =
-            (!is_default).then(|| action("Make default", Message::MakeDefault(id())).into());
+            (!is_default).then(|| action("Make default", Message::MakeDefault(id())).boxed());
         let actions = [
-            action("Edit", Message::Edit(id())).into(),
-            action("Verify", verify).into(),
-            action("Remove…", Message::Remove(id())).into(),
+            action("Edit", Message::Edit(id())).boxed(),
+            action("Verify", verify).boxed(),
+            action("Remove…", Message::Remove(id())).boxed(),
         ];
         line(actions.into_iter().chain(make_default))
     };
@@ -173,7 +179,7 @@ fn endpoint_view<'a>(
         actions,
     ]
     .spacing(STYLE.spacing / 2.0)
-    .into()
+    .boxed()
 }
 
 fn status_text(status: &Status) -> &str {
@@ -204,14 +210,14 @@ fn form_view(form: &Form) -> Element<'_, Message> {
     let title = if form.is_new { "Add" } else { "Edit" };
 
     let buttons = line([
-        action("Verify", on(FormMessage::Verify)).into(),
-        action("Save", on(FormMessage::Save)).into(),
+        action("Verify", on(FormMessage::Verify)).boxed(),
+        action("Save", on(FormMessage::Save)).boxed(),
         action(
             "Cancel",
             form.can_cancel()
                 .then_some(Message::Form(FormMessage::Cancel)),
         )
-        .into(),
+        .boxed(),
     ]);
     let error = form.error.as_ref().map(|error| error_view(error, idle));
 
@@ -235,19 +241,19 @@ fn form_view(form: &Form) -> Element<'_, Message> {
         ]
         .spacing(STYLE.spacing),
     )
-    .max_width(FORM_WIDTH)
-    .into()
+    .width(Length::Fit.max(FORM_WIDTH))
+    .boxed()
 }
 
-fn labeled<'a>(label: &'a str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn labeled<'a>(label: &'a str, content: impl Widget<Message> + 'a) -> Element<'a, Message> {
     column![small(label), without_shortcuts(content)]
         .spacing(2)
-        .into()
+        .boxed()
 }
 
 fn field<'a>(
-    placeholder: &str,
-    value: &str,
+    placeholder: &'a str,
+    value: &'a str,
     enabled: bool,
     message: fn(String) -> FormMessage,
 ) -> text_input::TextInput<'a, Message> {
@@ -258,8 +264,8 @@ fn field<'a>(
 
 fn input<'a>(
     label: &'a str,
-    placeholder: &str,
-    value: &str,
+    placeholder: &'a str,
+    value: &'a str,
     enabled: bool,
     message: fn(String) -> FormMessage,
 ) -> Element<'a, Message> {
@@ -282,12 +288,12 @@ fn key_view(form: &Form, idle: bool) -> Element<'_, Message> {
     .secure(true);
     let stored = form.key_stored.then(|| {
         line([
-            small(KEY_STORED).into(),
+            small(KEY_STORED).boxed(),
             button(small("Remove key"))
                 .style(button::text)
                 .padding(0)
                 .on_press_maybe(on(FormMessage::RemoveKey))
-                .into(),
+                .boxed(),
         ])
     });
     let sign_in = (preset.id == PresetId::OpenRouter)
@@ -300,7 +306,7 @@ fn key_view(form: &Form, idle: bool) -> Element<'_, Message> {
         sign_in_view(form),
     ]
     .spacing(STYLE.spacing)
-    .into()
+    .boxed()
 }
 
 /// While the browser is open.
@@ -317,10 +323,10 @@ fn sign_in_view(form: &Form) -> Option<Element<'_, Message>> {
         .spacing(STYLE.spacing)
     });
     let waiting = line([
-        body("Waiting for browser…").into(),
-        action("Cancel sign-in", Message::Form(FormMessage::CancelSignIn)).into(),
+        body("Waiting for browser…").boxed(),
+        action("Cancel sign-in", Message::Form(FormMessage::CancelSignIn)).boxed(),
     ]);
-    Some(column![waiting, address].spacing(STYLE.spacing).into())
+    Some(column![waiting, address].spacing(STYLE.spacing).boxed())
 }
 
 fn model_view(form: &Form, idle: bool) -> Element<'_, Message> {
@@ -329,7 +335,13 @@ fn model_view(form: &Form, idle: bool) -> Element<'_, Message> {
         let picker = combo_box(&form.choices, "Search models…", None, |choice| {
             Message::Form(FormMessage::Model(choice.id))
         });
-        without_shortcuts(picker.size(STYLE.text_size).menu_height(240.0))
+        let picker = without_shortcuts(
+            picker
+                .size(STYLE.text_size)
+                .menu_height(Length::Fit.max(240.0)),
+        );
+        // A used one remembers which entry was highlighted.
+        keyed(model, picker)
     });
     let free_only = form.has_free_models().then(|| {
         free_only_checkbox(form.free_only)
@@ -350,7 +362,7 @@ fn model_view(form: &Form, idle: bool) -> Element<'_, Message> {
         picker,
     ]
     .spacing(STYLE.spacing)
-    .into()
+    .boxed()
 }
 
 fn progress(form: &Form) -> Option<&'static str> {
@@ -373,7 +385,7 @@ fn error_view(error: &FormError, idle: bool) -> Element<'_, Message> {
             .then(|| action("Save anyway", idle.then_some(save))),
     ]
     .spacing(STYLE.spacing / 2.0)
-    .into()
+    .boxed()
 }
 
 #[cfg(test)]

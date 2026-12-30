@@ -7,7 +7,7 @@ Lets the user chat with a model in the selected session: send text, read streame
 ## Requirements
 
 ### Requirement: Message list
-The chat pane SHALL show the selected session's messages in order, user and assistant visually distinct. Assistant text SHALL be rendered as markdown with syntax-highlighted code blocks; user text SHALL be shown as typed.
+The chat pane SHALL show the selected session's messages in order, user and assistant visually distinct. Assistant text SHALL be rendered as markdown with syntax-highlighted code blocks; user text SHALL be shown as typed. Messages and the message field SHALL use larger text than the controls, in a centred column of limited width.
 
 #### Scenario: Open a session
 - **WHEN** the user selects a session with earlier messages
@@ -40,7 +40,7 @@ Thinking text of an assistant message SHALL be shown in a section that is collap
 - **THEN** a collapsed "Thinking…" section appears above the answer and expands on click
 
 ### Requirement: Composer
-The composer SHALL accept multi-line text. Enter SHALL send; Shift-Enter SHALL insert a newline. Whitespace-only input MUST NOT be sent.
+The composer SHALL accept multi-line text. Enter SHALL send; Shift-Enter SHALL insert a newline. Whitespace-only input MUST NOT be sent. The message bar SHALL hold the text, the + button, the endpoint and model of the chat, and Send.
 
 #### Scenario: Send with Enter
 - **WHEN** the user types "Hello" and presses Enter
@@ -84,7 +84,7 @@ A failed reply SHALL show a short error description, the provider's message and 
 - **THEN** the failed message is replaced by a streamed reply
 
 ### Requirement: Copy
-Each message SHALL have a Copy button that copies its text (assistant: markdown source). Each code block SHALL have a Copy button that copies the code without fences.
+Each message SHALL have a Copy button that copies its text (assistant: markdown source). The buttons of a message SHALL appear while the mouse is over it; those of the last reply SHALL always be shown. Each code block SHALL have a Copy button that copies the code without fences.
 
 #### Scenario: Copy code block
 - **WHEN** the user presses Copy on a code block

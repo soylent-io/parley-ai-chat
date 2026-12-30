@@ -1,4 +1,4 @@
-//! Redraw times with the tiny-skia renderer (headless,
+//! Redraw times with the vello-cpu renderer (headless,
 //! scale factor 2, including pixel readback). Manual measurement for
 //! `docs/footprint.md`:
 //!
@@ -129,9 +129,8 @@ async fn long_chat() {
     report("first view, layout and frame @2x", vec![start.elapsed()]);
     // As after each message: the widgets keep their state.
     let mut renderer = <iced::Renderer as Headless>::new(
-        iced::Font::default(),
-        iced::Pixels(14.0),
-        Some("tiny-skia"),
+        iced::advanced::renderer::Settings::default(),
+        Some("vello-cpu"),
     )
     .await
     .unwrap();

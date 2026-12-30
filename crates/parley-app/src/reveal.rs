@@ -3,8 +3,9 @@
 use iced::advanced::widget::operation::scrollable::scroll_to;
 use iced::advanced::widget::operation::{Outcome, Scrollable};
 use iced::advanced::widget::{Id, Operation, operate};
-use iced::widget::operation::AbsoluteOffset;
-use iced::{Rectangle, Task, Vector};
+use iced::widget::operation::Animation;
+use iced::widget::operation::scrollable::AbsoluteOffset;
+use iced::{Rectangle, Size, Task, Vector};
 
 /// Where the widget should be afterwards.
 #[derive(Debug, Clone, Copy)]
@@ -66,21 +67,21 @@ impl<T: 'static> Operation<T> for Reveal {
         &mut self,
         id: Option<&Id>,
         bounds: Rectangle,
-        content_bounds: Rectangle,
+        content: Size,
         translation: Vector,
         _state: &mut dyn Scrollable,
     ) {
         if id == Some(&self.list) {
             self.viewport = Some(Viewport {
-                top: content_bounds.y,
+                top: bounds.y,
                 offset: translation.y,
                 height: bounds.height,
-                end: (content_bounds.height - bounds.height).max(0.0),
+                end: (content.height - bounds.height).max(0.0),
             });
         }
     }
 
-    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle, _viewport: &Rectangle) {
         if id == Some(&self.target)
             && let Some(viewport) = &self.viewport
         {
@@ -104,7 +105,11 @@ impl<T: 'static> Operation<T> for Reveal {
                     x: None,
                     y: Some(y),
                 };
-                Outcome::Chain(Box::new(scroll_to(self.list.clone(), offset)))
+                Outcome::Chain(Box::new(scroll_to(
+                    self.list.clone(),
+                    offset,
+                    Animation::Instant,
+                )))
             }
             None => Outcome::None,
         }
@@ -113,8 +118,9 @@ impl<T: 'static> Operation<T> for Reveal {
 
 #[cfg(test)]
 mod tests {
+    use iced::advanced::shell;
     use iced::widget::{Column, container, scrollable, space};
-    use iced::{Element, Renderer, Size, Theme};
+    use iced::{Element, Event, Renderer, Theme, Widget, mouse, window};
     use iced_test::runtime::UserInterface;
     use iced_test::runtime::user_interface::Cache;
 
@@ -133,7 +139,7 @@ mod tests {
             &mut self,
             _id: Option<&Id>,
             _bounds: Rectangle,
-            _content_bounds: Rectangle,
+            _content: Size,
             translation: Vector,
             _state: &mut dyn Scrollable,
         ) {
@@ -146,12 +152,12 @@ mod tests {
         let rows = (0..10).map(|row| {
             let item = container(space().height(50.0));
             if row == target {
-                item.id("target").into()
+                item.id("target").boxed()
             } else {
-                item.into()
+                item.boxed()
             }
         });
-        scrollable(Column::with_children(rows)).id("list").into()
+        scrollable(Column::with_children(rows)).id("list").boxed()
     }
 
     #[tokio::test]
@@ -173,6 +179,16 @@ mod tests {
                     next = Some(chained);
                 }
             }
+            // iced moves the content only with the next frame.
+            let frame = window::Event::RedrawRequested(std::time::Instant::now());
+            let _ = ui.update(
+                &window::Headless,
+                &shell::Waker::noop(),
+                &[Event::Window(frame)],
+                mouse::Cursor::Unavailable,
+                &mut renderer,
+                &mut shell::Bus::new(),
+            );
             let mut offset = Offset::default();
             ui.operate(&renderer, &mut offset);
             cache = ui.into_cache();

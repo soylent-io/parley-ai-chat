@@ -104,7 +104,7 @@ async fn copy_buttons() {
     assert_eq!(f.take_effects(), [Effect::Copy(CODE.into())]);
 
     let f = with_messages(vec![reply("*two*")]).await;
-    let messages = f.click("Copy");
+    let messages = f.click(icons::COPY);
     assert!(matches!(&messages[..], [Message::Chat(Action::Copy(text))] if text == "*two*"));
 }
 
@@ -113,7 +113,7 @@ async fn reply_without_markdown_is_shown_as_it_is() {
     let html = "<div>\nHello\n</div>";
     let f = with_messages(vec![reply(html)]).await;
     assert!(f.finds(html));
-    let messages = f.click("Copy");
+    let messages = f.click(icons::COPY);
     assert!(matches!(&messages[..], [Message::Chat(Action::Copy(text))] if text == html));
 }
 
@@ -121,10 +121,7 @@ async fn reply_without_markdown_is_shown_as_it_is() {
 async fn links_are_clickable() {
     let f = with_messages(vec![reply("[docs](https://a.example)")]).await;
     let mut ui = f.ui();
-    // The line above the button.
-    let copy = ui.find("Copy").unwrap().visible_bounds().unwrap();
-    ui.point_at(copy.center() - iced::Vector::new(0.0, copy.height + STYLE.spacing));
-    ui.simulate(iced_test::simulator::click());
+    ui.click("docs").unwrap();
     let clicked: Vec<_> = ui.into_messages().collect();
     let [Message::Chat(Action::OpenLink(url))] = &clicked[..] else {
         panic!("{clicked:?}");
@@ -171,7 +168,7 @@ async fn usage_and_status_lines() {
     let mut f = Fixture::chat().await;
     f.ask("Hello").await;
     assert!(f.finds("…"));
-    let stop = f.click("Stop");
+    let stop = f.click(icons::STOP);
     assert!(matches!(stop[..], [Message::Chat(Action::Stop)]));
     f.answer(Ok(ChatEvent::ThinkingDelta("Hm".into())));
     f.until(|f| !f.last().message.parts.is_empty()).await;
@@ -187,7 +184,7 @@ async fn usage_and_status_lines() {
         "a-1 · 1.2k in · 340 out",
         "▸ Thought for 1 s",
         "The model sent no text.",
-        "Send",
+        icons::SEND,
     ] {
         assert!(f.finds(text), "{text}");
     }
@@ -216,9 +213,12 @@ async fn enter_sends_and_shift_enter_does_not() {
 async fn blank_text_cannot_be_sent() {
     let mut f = Fixture::chat().await;
     f.type_text(" \n ");
-    assert!(f.click("Send").is_empty());
+    assert!(f.click(icons::SEND).is_empty());
     f.type_text("x");
-    assert!(matches!(f.click("Send")[..], [Message::Chat(Action::Send)]));
+    assert!(matches!(
+        f.click(icons::SEND)[..],
+        [Message::Chat(Action::Send)]
+    ));
 }
 
 #[tokio::test]
@@ -254,7 +254,7 @@ async fn missing_endpoint_offers_settings() {
     assert!(f.finds("No provider set up"));
     let messages = f.click("Open Settings");
     assert!(matches!(messages[..], [Message::OpenSettings]));
-    assert!(f.click("Send").is_empty());
+    assert!(f.click(icons::SEND).is_empty());
     let mut ui = f.ui();
     ui.click(iced_test::selector::id(COMPOSER_ID)).unwrap();
     ui.typewrite("x");
@@ -332,7 +332,6 @@ async fn wheel_reports_the_position() {
 /// Everything Markdown has is drawn in both themes; code changes its colours.
 #[tokio::test]
 async fn markdown_follows_the_theme() {
-    crate::ui::fonts::apply(&parley_core::settings::FontSettings::default());
     let text = format!(
         "# Title\n\nUse `cargo`, **bold** *text* and [docs](https://a.example).\n\n> quoted\n\n\
          | col | b |\n|---|---|\n| cell | 2 |\n\n---\n\n![alt text](x.png)\n\n\
@@ -399,7 +398,7 @@ fn copied(ui: Simulator<'_, Message>) -> Option<String> {
 
 #[tokio::test]
 async fn selection_spans_blocks_and_messages() {
-    let markdown = "Some *formatted* text\n\n- one\n- [x] two\n\n\
+    let markdown = "# Title\nSome *formatted* text\n\n- one\n- [x] two\n\n\
                     | a | b | c |\n|---|---|---|\n| d | | ![e](x.png) f |\n\n```rust\nlet x;\n\nlet y;\n```";
     let f = with_messages(vec![user("Question\nin two lines"), reply(markdown)]).await;
     let mut ui = f.ui();
@@ -410,7 +409,7 @@ async fn selection_spans_blocks_and_messages() {
     drag_and_copy(&mut ui, start, end);
     assert_eq!(
         copied(ui).unwrap(),
-        "Question\nin two lines\n\nSome formatted text\n\n• one\n[x] two\n\n\
+        "Question\nin two lines\n\nTitle\n\nSome formatted text\n\n• one\n[x] two\n\n\
          a\tb\tc\nd\t\te f\n\nlet x;\n\nlet y;"
     );
 }
@@ -504,7 +503,7 @@ async fn buttons_and_typing_end_the_selection() {
 
     let mut ui = f.ui();
     select(&mut ui);
-    ui.click("Regenerate").unwrap();
+    ui.click(icons::REGENERATE).unwrap();
     ui.simulate([copy()]);
     assert_eq!(copies(ui), 1);
 
@@ -564,7 +563,7 @@ async fn code_scroll_bar_keeps_the_selection() {
     // Below the line are the padding and, in it, the bar.
     let bar = Point::new(
         long.x + 20.0,
-        long.y + long.height + STYLE.text_size * 0.92 - 3.0,
+        long.y + long.height + STYLE.chat_text_size * 0.92 - 3.0,
     );
     drag_and_copy(&mut ui, bar, bar);
     let copies = ui.into_messages();

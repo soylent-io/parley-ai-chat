@@ -7,8 +7,9 @@ pub mod confirm;
 mod downloads;
 pub mod fonts;
 pub use parley_core::format;
+pub mod icons;
 mod map_events;
-mod menu;
+pub mod menu;
 mod models;
 mod params;
 mod selectable;
@@ -18,6 +19,7 @@ pub mod style;
 
 use std::path::Path;
 
+use iced::Widget;
 use iced::widget::{Stack, container, row, stack};
 use iced::{Element, Length, Theme};
 use parley_core::settings::Settings;
@@ -29,9 +31,18 @@ use crate::models::Models;
 use crate::providers::Providers;
 use crate::sidebar::Sidebar;
 use confirm::Confirm;
+#[cfg(test)]
+pub use models::{ENDPOINT_ID, ENDPOINT_WIDTH};
 
 /// Full app name: main window title, About window.
 pub const APP_NAME: &str = "Parley - AI Chat";
+
+/// In the macOS app menu.
+#[cfg(target_os = "macos")]
+pub fn menu_name() -> &'static str {
+    APP_NAME.split(' ').next().unwrap_or(APP_NAME)
+}
+
 /// Short name where space is tight.
 pub const SHORT_NAME: &str = "parley";
 
@@ -60,7 +71,7 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let notices = downloads::notices(view.downloads);
     let pane = if view.settings_open {
         // Always a stack, so what is typed stays.
-        stack![settings::view(view), notices.map(at_bottom)].into()
+        stack![settings::view(view), notices.map(at_bottom)].boxed()
     } else {
         chat::view(view.chat, view.settings, view.models, &view.theme, notices)
     };
@@ -73,26 +84,26 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     .width(Length::Fill)
     .height(Length::Fill);
     // Always a stack, so opening an overlay keeps the state of the widgets.
-    Stack::with_children([window.into()])
+    Stack::with_children([window.boxed()])
         .extend(sidebar::menu(view.sidebar, width))
         .extend(view.sidebar_resizing.then(sidebar::resize_cursor))
         .extend(view.dialog.map(confirm::view))
-        .into()
+        .boxed()
 }
 
 /// Over the start of what is behind it.
-fn at_top<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn at_top<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
     container(content)
         .center_x(Length::Fill)
         .padding(style::STYLE.spacing)
-        .into()
+        .boxed()
 }
 
 /// Over the end of what is behind it.
-fn at_bottom<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn at_bottom<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
     container(content)
         .center_x(Length::Fill)
         .align_bottom(Length::Fill)
         .padding(style::STYLE.spacing)
-        .into()
+        .boxed()
 }

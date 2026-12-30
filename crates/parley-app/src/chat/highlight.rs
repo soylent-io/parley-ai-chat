@@ -1,15 +1,66 @@
 //! Syntax colours of a message's code blocks.
 //!
-//! iced's Markdown parser could do it (feature `highlighter`), but only for dark
-//! themes, for every block at once and without carrying the state from line to
-//! line, so multi-line comments and strings come out wrong.
+//! iced's Markdown parser could do it (feature `highlighter`), but it colours every
+//! block when the chat opens, and makes a span of every token.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use iced::advanced::text::Span as IcedSpan;
 use iced::widget::{markdown::Uri, span};
-use iced_highlighter::{Settings, Stream, Theme as CodeTheme};
+use iced::{Code, Color, Font, color, font};
+use iced_highlighter::{Settings, Stream};
 use parley_core::markdown::code_language;
+
+/// The colours of code: those of the Base16 Ocean and `InspiredGitHub` themes, with
+/// the ones that are hard to read changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeTheme {
+    Dark,
+    Light,
+}
+
+#[expect(clippy::unreadable_literal, reason = "RGB")]
+impl CodeTheme {
+    pub fn background(self) -> Color {
+        match self {
+            Self::Dark => color!(0x2B303B),
+            Self::Light => color!(0xF6F8FA),
+        }
+    }
+
+    /// Of what has no colour of its own.
+    pub fn text(self) -> Color {
+        match self {
+            Self::Dark => color!(0xC0C5CE),
+            Self::Light => color!(0x323232),
+        }
+    }
+
+    fn color(self, code: Code) -> Option<Color> {
+        let (dark, light) = match code {
+            Code::Comment => (color!(0x96A0AE), color!(0x696E77)),
+            Code::String => (color!(0xA3BE8C), color!(0x183691)),
+            Code::Keyword => (color!(0xB996B3), color!(0xA71D5D)),
+            Code::Constant => (color!(0xD08770), color!(0x006F96)),
+            Code::Function => (color!(0x8FA1B3), color!(0x795DA3)),
+            Code::Type => (color!(0xEBCB8B), color!(0x795DA3)),
+            Code::Support => (color!(0x96B5B4), color!(0x006F96)),
+            Code::Variable => (color!(0xD8848A), color!(0xB54708)),
+            Code::Invalid => (color!(0xD8848A), color!(0xB52A1D)),
+            Code::Punctuation | Code::Path | Code::Other => return None,
+        };
+        Some(match self {
+            Self::Dark => dark,
+            Self::Light => light,
+        })
+    }
+}
+
+const COMMENT_FONT: Font = Font {
+    style: font::Style::Italic,
+    ..Font::MONOSPACE
+};
 
 type Span = IcedSpan<'static, Uri>;
 /// A highlighted line. Shared: the view gets a copy per redraw.
@@ -61,7 +112,6 @@ impl Block {
             theme,
             language: language.to_owned(),
             highlighter: Stream::new(&Settings {
-                theme,
                 token: code_language(language).to_owned(),
             }),
             code: String::new(),
@@ -80,7 +130,7 @@ impl Block {
         for line in code[self.complete_len..].split_inclusive('\n') {
             let text = line.strip_suffix('\n');
             let text = text.map(|text| text.strip_suffix('\r').unwrap_or(text));
-            let spans = spans(&mut self.highlighter, text.unwrap_or(line));
+            let spans = spans(&mut self.highlighter, self.theme, text.unwrap_or(line));
             self.lines.push(spans.into());
             if text.is_some() {
                 self.highlighter.commit();
@@ -93,10 +143,13 @@ impl Block {
 }
 
 /// Highlights the line after the last committed one.
-fn spans(highlighter: &mut Stream, line: &str) -> Vec<Span> {
+fn spans(highlighter: &mut Stream, theme: CodeTheme, line: &str) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
-    for (range, highlight) in highlighter.highlight_line(line) {
-        let (color, font) = (highlight.color(), highlight.font());
+    let mut parts: Vec<_> = highlighter.parse_line(line).collect();
+    join_delimiters(&mut parts, line);
+    for (range, code) in parts {
+        let color = theme.color(code);
+        let font = (code == Code::Comment).then_some(COMMENT_FONT);
         match spans.last_mut() {
             // Spans are large, and most neighbours look the same.
             Some(last) if (last.color, last.font) == (color, font) => {
@@ -112,14 +165,42 @@ fn spans(highlighter: &mut Stream, line: &str) -> Vec<Span> {
     spans
 }
 
+/// `iced_highlighter` takes the quotes of a string and the slashes of a comment for
+/// punctuation.
+fn join_delimiters(parts: &mut [(Range<usize>, Code)], line: &str) {
+    let mut previous = None;
+    for index in 0..parts.len() {
+        let after = parts.get(index + 1).map(|(_, code)| *code);
+        let (range, code) = &mut parts[index];
+        let before = previous.replace(*code);
+        if *code != Code::Punctuation {
+            continue;
+        }
+        let text = line[range.clone()].trim();
+        let is_comment = [before, after].contains(&Some(Code::Comment))
+            // An empty one.
+            || ["//", "/*", "*/", "<!--"].iter().any(|mark| text.starts_with(mark))
+            || text == line.trim() && ["#", "--", ";", "%"].contains(&text);
+        // Not that of a Rust lifetime.
+        let is_quote =
+            text.ends_with(['"', '\'', '`']) && !(text == "'" && after == Some(Code::Keyword));
+        if is_comment {
+            *code = Code::Comment;
+        } else if is_quote {
+            *code = Code::String;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::ui::style::MIN_CONTRAST;
 
-    const DARK: CodeTheme = CodeTheme::Base16Ocean;
-    const LIGHT: CodeTheme = CodeTheme::InspiredGitHub;
+    const DARK: CodeTheme = CodeTheme::Dark;
+    const LIGHT: CodeTheme = CodeTheme::Light;
 
     /// How many lines stay as they were; checks the text.
     fn reused(cache: &mut HighlightCache, theme: CodeTheme, language: &str, code: &str) -> usize {
@@ -176,6 +257,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn colors_are_readable() {
+        for theme in [DARK, LIGHT] {
+            for code in [
+                Code::Comment,
+                Code::String,
+                Code::Keyword,
+                Code::Constant,
+                Code::Function,
+                Code::Type,
+                Code::Support,
+                Code::Variable,
+                Code::Invalid,
+                Code::Other,
+            ] {
+                let color = theme.color(code).unwrap_or(theme.text());
+                let contrast = color.relative_contrast(theme.background());
+                assert!(contrast >= MIN_CONTRAST, "{theme:?} {code:?}: {contrast}");
+            }
+        }
+    }
+
     fn colors(lines: &[Line]) -> Vec<Vec<Option<[u8; 4]>>> {
         let color = |span: &Span| span.color.map(iced::Color::into_rgba8);
         lines
@@ -198,6 +301,34 @@ mod tests {
             assert!(distinct.len() > 2, "{colors:?}");
         }
         assert_ne!(dark, light);
+    }
+
+    #[test]
+    fn delimiters_have_the_color_of_what_they_enclose() {
+        let parts = |line: &str| {
+            let mut cache = HighlightCache::default();
+            let line = cache.lines(0, LIGHT, "rust", line)[0].clone();
+            let parts = line
+                .iter()
+                .map(|span| (span.text.trim().to_owned(), span.color));
+            parts.collect::<Vec<_>>()
+        };
+        let string = LIGHT.color(Code::String);
+        let comment = LIGHT.color(Code::Comment);
+        for (line, part) in [
+            ("f(\"text\"); // comment", ("\"text\"", string)),
+            ("f(\"text\"); // comment", ("// comment", comment)),
+            ("let s = \"\";", ("\"\"", string)),
+            (r#"let s = "\n";"#, ("\"", string)),
+            ("f(/* a */, b)", ("/* a */", comment)),
+        ] {
+            let parts = parts(line);
+            assert!(parts.contains(&(part.0.to_owned(), part.1)), "{parts:?}");
+        }
+        let mut cache = HighlightCache::default();
+        let line = &cache.lines(0, LIGHT, "python", "# one\n#\n# two")[1];
+        assert_eq!(line[0].color, comment);
+        assert!(!parts("fn f<'a>() {}").contains(&("'".into(), string)));
     }
 
     #[test]

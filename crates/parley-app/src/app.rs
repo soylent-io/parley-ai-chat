@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::FutureExt;
-use iced::{Element, Point, Rectangle, Size, Subscription, Task, Theme, keyboard, window};
+use iced::{
+    Element, Point, Rectangle, Size, Subscription, Task, Theme, Widget as _, keyboard, window,
+};
 use jiff::tz::TimeZone;
 use parley_core::clock::{Clock, SystemClock};
 use parley_core::dirs::AppDirs;
@@ -177,6 +179,17 @@ pub enum Effect {
     Models(models::Effect),
     Chat(chat::Effect),
     Downloads(downloads::Effect),
+}
+
+impl Effect {
+    fn takes_focus(&self) -> bool {
+        match self {
+            Self::Unfocus => true,
+            Self::Sidebar(effect) => effect.takes_focus(),
+            Self::Chat(effect) => effect.takes_focus(),
+            _ => false,
+        }
+    }
 }
 
 /// The app's windows, at most one of each.
@@ -521,12 +534,24 @@ impl App {
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         tracing::debug!(message = %message.name(), "update");
         let was_shown = self.is_chat_shown();
+        let place = self.place();
         let mut effects = self.handle(message);
-        self.show_models();
         if !was_shown && self.is_chat_shown() {
             effects.extend(self.show_chat(Chat::shown));
         }
+        // iced does not tell when a model field goes away or an operation takes its focus.
+        if self.place() != place || effects.iter().any(Effect::takes_focus) {
+            self.models.close_all();
+        }
+        self.show_models();
         effects
+    }
+
+    /// What the main window shows.
+    fn place(&self) -> (bool, bool, Option<SessionId>) {
+        let is_open = matches!(self.windows.get(WindowKind::Main), WindowState::Open(_));
+        let session = self.chat.open_chat().map(|open| open.id);
+        (is_open, self.settings_open, session)
     }
 
     /// The pickers offer the models of the endpoints that are chosen now.
@@ -1513,7 +1538,7 @@ impl App {
         match self.windows.kind_of(id) {
             Some(WindowKind::Main) => self.main_view(),
             Some(WindowKind::About) => ui::about::view(),
-            None => iced::widget::space().into(),
+            None => iced::widget::space().boxed(),
         }
     }
 
@@ -2365,6 +2390,29 @@ mod tests {
                 app.update(close.clone());
                 assert!(!app.settings_open, "{close:?}");
             }
+        }
+    }
+
+    #[test]
+    fn typed_model_is_given_up_with_the_field() {
+        let (mut app, _dir) = app();
+        let id = open(&mut app);
+        let typed_after = |app: &mut App, message| {
+            app.update(Message::Models(models::Message::Typed(
+                models::Place::Chat,
+                "ge".into(),
+            )));
+            app.update(message);
+            app.models.typed(models::Place::Chat).map(str::to_owned)
+        };
+        for message in [
+            Message::Tray(TrayEvent::Menu("settings".into())),
+            Message::CloseSettings,
+            Message::OpenSettings,
+            Message::Shortcut(id, Shortcut::Escape),
+        ] {
+            let typed = typed_after(&mut app, message.clone());
+            assert_eq!(typed, None, "{message:?}");
         }
     }
 

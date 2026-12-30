@@ -170,7 +170,7 @@ fn the_list_comes_back_as_it_was() {
     found(&mut sidebar, vec![hit.clone()]);
     assert_eq!(
         sidebar.act(&Action::ClearSearch),
-        [Effect::ScrollTo(600.0)],
+        [Effect::ScrollTo(600.0), Effect::DeselectSearch],
         "although the selected chat is out of view"
     );
     assert!(sidebar.is_selected(first));
@@ -180,7 +180,10 @@ fn the_list_comes_back_as_it_was() {
     found(&mut sidebar, vec![hit]);
     sidebar.act(&Action::OpenHighlighted);
     let end = items_height(&sidebar.items()) - 300.0;
-    assert_eq!(sidebar.act(&Action::ClearSearch), [Effect::ScrollTo(end)]);
+    assert_eq!(
+        sidebar.act(&Action::ClearSearch),
+        [Effect::ScrollTo(end), Effect::DeselectSearch]
+    );
     assert!(sidebar.is_selected(last.id));
 }
 
@@ -416,4 +419,45 @@ async fn opening_a_result_leaves_settings() {
     f.act(input("bread")).await;
     f.act(Action::OpenHighlighted).await;
     assert!(!f.finds("Appearance"));
+}
+
+#[tokio::test]
+async fn cleared_field_can_be_typed_in() {
+    use iced::advanced::widget::operation::{focusable, text_input};
+    use iced::keyboard::Modifiers;
+    use iced::mouse::Cursor;
+    use iced_test::simulator::{press_key, typewrite};
+
+    let mut f = chats().await;
+    f.act(input("hel")).await;
+    let mut screen = crate::testing::Screen::new().await;
+    let mut focus = focusable::focus::<()>(SEARCH_ID.into());
+    screen.show(&f.app, f.window, Some(&mut focus), Cursor::Unavailable, []);
+    // Selected backwards.
+    let mut end = text_input::move_cursor_to_end::<()>(SEARCH_ID.into());
+    let mut home = press_key(Named::Home, None);
+    if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { modifiers, .. }) = &mut home {
+        *modifiers = Modifiers::SHIFT;
+    }
+    screen.show(
+        &f.app,
+        f.window,
+        Some(&mut end),
+        Cursor::Unavailable,
+        [home],
+    );
+    f.app.update(Message::Sidebar(Action::ClearSearch));
+    let mut deselect = text_input::move_cursor_to::<()>(SEARCH_ID.into(), START);
+    let typed = typewrite("x");
+    let messages = screen.show(
+        &f.app,
+        f.window,
+        Some(&mut deselect),
+        Cursor::Unavailable,
+        typed,
+    );
+    assert!(
+        matches!(messages.last(), Some(Message::Sidebar(Action::SearchInput(text))) if text == "x"),
+        "{messages:?}"
+    );
 }

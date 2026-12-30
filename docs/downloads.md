@@ -4,9 +4,9 @@
 |---|---|---|
 | Code block | **Save** above the code | `<chat>.<ext>` after its language, `.txt` if it has none |
 | Attachment | **Save** next to a file, or below an opened image | its name; images as stored (see [attachments.md](attachments.md)) |
-| Your message | **Save as Markdown** below it | `<chat> - message <date time>.md` |
+| Your message | **Save as Markdown** (the arrow) below it | `<chat> - message <date time>.md` |
 | Reply | **⋯** below it: Save as Markdown, Export PDF | `<chat> - reply <date time>.md` or `.pdf` |
-| Chat | **Export** at the top right of the chat, or the chat's menu in the sidebar | `<chat>.md`, `.json` or `.pdf` |
+| Chat | **⋮** at the top right of the chat, or the chat's menu in the sidebar | `<chat>.md`, `.json` or `.pdf` |
 
 A reply can be saved when it is finished. Characters that a file name cannot have on macOS, Windows or Linux become `-`.
 

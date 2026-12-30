@@ -1,13 +1,13 @@
 # Chatting
 
-Choose a chat in the sidebar or press **+ New chat**, type at the bottom and press Enter. The provider, model and parameters are above the messages, see [models.md](models.md). If a chat's provider was removed, the default one answers and stays with the chat.
+Choose a chat in the sidebar or press **+ New chat**, type at the bottom and press Enter. The provider and the model are below the text, the parameters in the **⋮** menu at the top right, see [models.md](models.md). If a chat's provider was removed, the default one answers and stays with the chat.
 
 | In the message field | |
 |---|---|
-| Send | Enter or the Send button |
+| Send | Enter or **↑** |
 | New line | Shift-Enter |
 | Attach files | **+**, drop or paste them (see [attachments.md](attachments.md)) |
-| Stop the reply | Esc or the Stop button |
+| Stop the reply | Esc or **□**, which replaces **↑** |
 
 The first message names the chat, unless you renamed it. Text and attachments you have not sent stay with their chat until Parley quits.
 
@@ -22,9 +22,11 @@ The first message names the chat, unless you renamed it. Text and attachments yo
 
 ## Edit and regenerate
 
-- **Edit** below your message opens it for changes. Enter or **Save & send** sends it again, Shift-Enter starts a new line, Esc or **Cancel** leaves everything as it was. Attachments can be removed, not added.
+The buttons of a message show while the mouse is over it, those of the last reply always. Keep the mouse on one to see its name.
+
+- **Edit** (the pencil) below your message opens it for changes. Enter or **Save & send** sends it again, Shift-Enter starts a new line, Esc or **Cancel** leaves everything as it was. Attachments can be removed, not added.
 - Sending deletes all messages after the edited one and asks first if there is more than its reply. The message keeps its place, and the chat its name.
-- **Regenerate** below the last reply replaces it with a new one, using the chat's current provider and model.
+- **Regenerate** (the round arrows) below the last reply replaces it with a new one, using the chat's current provider and model.
 - A chat is one line of messages: there are no branches, and deleted messages and earlier replies cannot be brought back.
 - Neither is offered while a reply streams. A change you have not sent stays with its chat until Parley quits.
 

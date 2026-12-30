@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use iced::Widget;
 use iced::widget::{button, center, column, text};
 use iced::{Element, Length};
 
@@ -22,9 +23,9 @@ pub fn view<'a>(error: &'a str, database: &'a Path) -> Element<'a, Message> {
             button(text("Quit").size(STYLE.text_size)).on_press(Message::Quit),
         ]
         .spacing(STYLE.spacing)
-        .max_width(480),
+        .width(Length::Fit.max(480)),
     )
     .padding(STYLE.padding)
     .height(Length::Fill)
-    .into()
+    .boxed()
 }

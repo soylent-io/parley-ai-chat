@@ -192,11 +192,11 @@ async fn edit_stays_with_its_chat() {
 #[tokio::test]
 async fn nothing_is_edited_during_a_reply() {
     let mut f = with_exchanges(1).await;
-    assert!(f.finds("Edit") && f.finds("Regenerate"));
+    assert!(f.finds(icons::EDIT) && f.finds(icons::REGENERATE));
     // Opened before.
     f.edit(0, "changed");
     f.ask("next").await;
-    assert!(!f.finds("Edit") && !f.finds("Regenerate"));
+    assert!(!f.finds(icons::EDIT) && !f.finds(icons::REGENERATE));
     assert!(f.click("Save & send").is_empty());
     f.act(Action::SaveEdit);
     f.act(Action::EditMessage(f.id_at(2)));
@@ -204,7 +204,7 @@ async fn nothing_is_edited_during_a_reply() {
     f.act(Action::Retry);
     assert_eq!(f.texts(), ["q0", "a0", "next", ""]);
     f.finish_reply("a").await;
-    assert!(f.finds("Edit") && f.finds("Regenerate"));
+    assert!(f.finds(icons::EDIT) && f.finds(icons::REGENERATE));
 }
 
 #[tokio::test]
@@ -284,7 +284,7 @@ async fn regenerate_replaces_the_reply() {
     let mut f = with_exchanges(2).await;
     for text in ["b", "c"] {
         let replaced = f.last().message.id;
-        f.press_button("Regenerate");
+        f.press_button(icons::REGENERATE);
         f.requested().await;
         assert_eq!(f.asked(), ["User: q0", "Assistant: a0", "User: q1"]);
         f.finish_reply(text).await;
@@ -314,11 +314,18 @@ async fn regenerate_is_only_on_the_last_reply() {
         (vec![user("q"), stopped()], true),
         (vec![user("q"), reply("a"), user("q")], false),
     ] {
-        assert_eq!(with_messages(messages).await.finds("Regenerate"), expected);
+        assert_eq!(
+            with_messages(messages).await.finds(icons::REGENERATE),
+            expected
+        );
     }
     let f = with_exchanges(2).await;
     let mut ui = f.ui();
-    let button = ui.find("Regenerate").unwrap().visible_bounds().unwrap();
+    let button = ui
+        .find(icons::REGENERATE)
+        .unwrap()
+        .visible_bounds()
+        .unwrap();
     let question = ui.find("q1").unwrap().visible_bounds().unwrap();
     assert!(button.y > question.y);
 }
@@ -327,12 +334,12 @@ async fn regenerate_is_only_on_the_last_reply() {
 async fn editor_opens_and_cancels() {
     let mut f = with_exchanges(1).await;
     f.take_effects();
-    f.press_button("Edit");
+    f.press_button(icons::EDIT);
     assert!(f.take_effects().contains(&Effect::FocusEditor));
-    assert!(!f.finds("Edit"));
+    assert!(!f.finds(icons::EDIT));
     f.press_button("Cancel");
     assert_eq!(f.take_effects(), [Effect::FocusComposer]);
-    assert!(f.finds("Edit"));
+    assert!(f.finds(icons::EDIT));
     assert!(f.finds("q0"));
 }
 

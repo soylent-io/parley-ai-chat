@@ -74,7 +74,7 @@ async fn picked_files_become_chips() {
     let mut f = Fixture::chat().await;
     let files = vec![f.file("a.png", png(4, 4)), f.file("b.txt", "text")];
     *f.dialogs.files.lock().unwrap() = files;
-    let clicked = f.click("+");
+    let clicked = f.click(icons::ATTACH);
     assert!(matches!(clicked[..], [Message::Chat(Action::PickFiles)]));
     f.act(Action::PickFiles);
     f.until(|f| f.open().chips.len() == 2).await;
@@ -304,9 +304,12 @@ async fn attachments_need_no_text() {
     // Not yet stored.
     f.act(Action::Send);
     assert!(!f.app.chat().is_replying(f.open().id));
-    assert!(f.click("Send").is_empty());
+    assert!(f.click(icons::SEND).is_empty());
     f.read().await;
-    assert!(matches!(f.click("Send")[..], [Message::Chat(Action::Send)]));
+    assert!(matches!(
+        f.click(icons::SEND)[..],
+        [Message::Chat(Action::Send)]
+    ));
     f.act(Action::Send);
     f.requested().await;
     let parts = &f.request(0).messages[0].parts;
@@ -604,4 +607,31 @@ async fn paste_shortcut_reaches_the_chat() {
         matches!(messages[..], [Message::Chat(Action::Paste)]),
         "{messages:?}"
     );
+}
+
+#[tokio::test]
+async fn field_keeps_the_focus_when_files_come_and_go() {
+    use iced::mouse::Cursor;
+    use iced_test::simulator::{click, typewrite};
+
+    let mut f = Fixture::chat().await;
+    let field = f.ui().find(iced_test::selector::id(COMPOSER_ID)).unwrap();
+    let field = Cursor::Available(field.visible_bounds().unwrap().center());
+    let mut screen = crate::testing::Screen::new().await;
+    screen.show(&f.app, f.window, None, field, click());
+    let mut types = |f: &Fixture| {
+        let messages = screen.show(&f.app, f.window, None, Cursor::Unavailable, typewrite("a"));
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::Chat(Action::Edit(_))))
+    };
+    assert!(types(&f));
+    f.attach("a.txt", "text").await;
+    assert!(types(&f));
+    let chip = f.open().chips[0].id;
+    f.act(Action::RemoveChip(chip));
+    assert!(types(&f));
+    let failed = Event::Failed(f.open().id, "failed".into());
+    f.send(Message::ChatEvent(failed));
+    assert!(f.finds("failed") && types(&f));
 }

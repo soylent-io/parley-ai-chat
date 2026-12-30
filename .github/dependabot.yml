@@ -5,7 +5,7 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # objc2 crates must match the versions winit 0.30 (via iced 0.14) uses;
+      # objc2 crates must match the versions winit 0.30 (via iced) uses;
       # lift this when iced/winit move to newer objc2.
       - dependency-name: "objc2*"
     groups:

@@ -14,15 +14,17 @@ On macOS it also prints the physical footprint (Activity Monitor's "Memory"). ma
 
 ## Release profile
 
-`lto = "thin"`, `codegen-units = 1`, `strip = true`, `opt-level = 3` (tiny-skia renders on the CPU).
+`lto = "thin"`, `codegen-units = 1`, `strip = true`, `opt-level = 3` (vello-cpu renders on the CPU).
 
 ## Renderer: tiny-skia vs wgpu
 
-macOS 26.7, Intel Core i5-1038NG7 (MacBook Pro 13" 2020, Iris Plus), the imported template's 480×360 window at 2× scale, release builds. The wgpu build is `--features wgpu`: wgpu with tiny-skia as fallback; `ICED_BACKEND=tiny-skia|wgpu` forces one at run time.
+Measured before iced 0.15, with tiny-skia as the software renderer; the comparison with vello-cpu, which ships now, is below.
+
+macOS 26.7, Intel Core i5-1038NG7 (MacBook Pro 13" 2020, Iris Plus), the imported template's 480×360 window at 2× scale, release builds. The wgpu build is `--features wgpu`: wgpu with tiny-skia as fallback; `ICED_BACKEND=tiny-skia|wgpu` forced one at run time.
 
 | Renderer | RSS, window open | RSS, no window | Footprint, window open | Footprint, no window | Idle CPU |
 |---|---|---|---|---|---|
-| tiny-skia (shipped) | 52.4 MB | 52.4 MB | 18.6 MB | 18.5 MB | 0.00 % |
+| tiny-skia | 52.4 MB | 52.4 MB | 18.6 MB | 18.5 MB | 0.00 % |
 | wgpu | 56.5 MB | 46.4 MB | 35.0 MB | 17.7 MB | 0.00 % |
 
 tiny-skia full-redraw time (headless, includes pixel readback; `cargo test --release -p parley-app --test render_bench -- --ignored --nocapture`):
@@ -36,7 +38,17 @@ Scrolling through 5,000 chats in the sidebar (`long_session_list` in the same fi
 
 The chat of `--long-chat` (`long_chat` in the same file, macOS, default size @2×): opening it takes 0.7 s once, for code colours, the first layout and the first frame; after that 3.6 ms per update and layout and 29 ms per frame. All messages are built, also those out of view.
 
-Result: tiny-skia stays. Its own memory with the window open is half of wgpu's. At the default size the median full redraw fits in a 60 Hz frame. A full-screen 4K window would take ~38 ms per full redraw. iced only redraws on change, so this matters only for views that animate at full screen size. Revisit wgpu if that happens. wgpu frame time was not measured: there is no headless harness for it.
+Since iced 0.15-dev the software renderer is vello-cpu. Compared on the same Mac (median of 20 frames @2×; memory by `cargo xtask footprint`):
+
+| | tiny-skia | vello-cpu |
+|---|---|---|
+| Redraw at 1000×700 | 12.2 ms | 4.8 ms |
+| Redraw at 1920×1080 | 39.7 ms | 17.5 ms |
+| Frame of the long chat | 23.5 ms | 9.0 ms |
+| RSS / physical footprint, window open, no messages | 70.5 / 32.0 MB | 72.3 / 34.3 MB |
+| The same with `--long-chat` | 128.5 / 86.5 MB | 141.9 / 100.8 MB |
+
+Result (before iced 0.15): the software renderer stays. Its own memory with the window open is half of wgpu's. At the default size the median full redraw fits in a 60 Hz frame. A full-screen 4K window would take ~38 ms per full redraw. iced only redraws on change, so this matters only for views that animate at full screen size. Revisit wgpu if that happens. wgpu frame time was not measured: there is no headless harness for it.
 
 ## Baselines and missed targets
 

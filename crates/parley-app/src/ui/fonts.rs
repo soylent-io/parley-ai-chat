@@ -17,6 +17,8 @@ use iced::advanced::graphics::text::font_system;
 use iced::font::Family;
 use parley_core::settings::FontSettings;
 
+use super::icons;
+
 /// The chat list, the messages and the message field. Nothing else uses serif.
 pub const CHAT: Font = Font {
     family: Family::Serif,
@@ -27,10 +29,10 @@ const INTERFACE: &str = "Inter";
 /// The variant without ligatures: code looks as it is typed.
 const CODE: &str = "JetBrains Mono NL";
 
-/// iced's own font for symbols.
-const ICONS: &str = "Iced-Icons";
+/// iced's own font for symbols and ours.
+const ICONS: [&str; 2] = ["Iced-Icons", icons::FAMILY];
 
-const BUNDLED: [&[u8]; 8] = [
+const BUNDLED: [&[u8]; 9] = [
     include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../../assets/fonts/Inter-Italic.ttf"),
     include_bytes!("../../assets/fonts/Inter-Bold.ttf"),
@@ -39,6 +41,7 @@ const BUNDLED: [&[u8]; 8] = [
     include_bytes!("../../assets/fonts/JetBrainsMonoNL-Italic.ttf"),
     include_bytes!("../../assets/fonts/JetBrainsMonoNL-Bold.ttf"),
     include_bytes!("../../assets/fonts/JetBrainsMonoNL-BoldItalic.ttf"),
+    include_bytes!("../../assets/fonts/ParleyIcons.ttf"),
 ];
 
 /// A font collection (tag, version, count) with nothing in it.
@@ -83,7 +86,7 @@ fn offered(face: &FaceInfo, only_code: bool) -> Option<&str> {
     let is_offered = is_regular(face)
         && (face.monospaced || !only_code)
         && !name.starts_with('.')
-        && name != ICONS;
+        && !ICONS.contains(&name);
     is_offered.then_some(name)
 }
 
@@ -261,11 +264,14 @@ mod tests {
 
     #[test]
     fn icons_are_not_offered() {
+        apply(&FontSettings::default());
         let mut fonts = font_system().write().unwrap();
         let fonts = fonts.raw().db();
-        assert!(fonts.faces().any(|face| has_name(face, ICONS)));
         let choices = list(fonts).chat;
-        assert!(choices.iter().all(|c| c.name.as_deref() != Some(ICONS)));
+        for name in ICONS {
+            assert!(fonts.faces().any(|face| has_name(face, name)), "{name}");
+            assert!(choices.iter().all(|c| c.name.as_deref() != Some(name)));
+        }
     }
 
     #[test]

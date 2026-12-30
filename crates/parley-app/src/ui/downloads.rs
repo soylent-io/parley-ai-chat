@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use iced::Widget;
 use iced::widget::{Row, button, column, container, opaque, pick_list, row, text};
 use iced::{Alignment, Element, Length};
 use parley_core::os::Os;
@@ -9,7 +10,8 @@ use parley_core::settings::SaveMode;
 use parley_pdf::Progress;
 use parley_platform::opener::reveal_label;
 
-use super::style::{STYLE, body, small, small_button};
+use super::map_events::without_wheel;
+use super::style::{STYLE, body, secondary, small, small_button};
 use crate::app;
 use crate::downloads::{Downloads, JobId, Message, Status};
 
@@ -23,7 +25,7 @@ pub fn notices(downloads: &Downloads) -> Option<Element<'_, app::Message>> {
         column(boxes)
             .align_x(Alignment::Center)
             .spacing(STYLE.spacing)
-            .into()
+            .boxed()
     })
 }
 
@@ -52,13 +54,13 @@ fn notice(job: JobId, status: &Status) -> Option<Element<'_, app::Message>> {
     Some(boxed(content))
 }
 
-fn action(label: &str, message: Message) -> button::Button<'_, app::Message> {
+fn action(label: &str, message: Message) -> button::Button<'_, app::Message, text::Text<'_>> {
     small_button(label)
         .style(button::text)
         .on_press(app::Message::Downloads(message))
 }
 
-fn boxed(content: Row<'_, app::Message>) -> Element<'_, app::Message> {
+fn boxed(content: Row<Element<'_, app::Message>>) -> Element<'_, app::Message> {
     let content = content.spacing(STYLE.spacing).align_y(Alignment::Center);
     // Below a long text, or it would leave no room for the buttons.
     let content = content.wrap();
@@ -67,26 +69,26 @@ fn boxed(content: Row<'_, app::Message>) -> Element<'_, app::Message> {
             .padding([6.0, 10.0])
             .style(container::bordered_box),
     )
+    .boxed()
 }
 
 /// The setting.
 pub fn settings<'a>(mode: SaveMode, folder: &Path) -> Element<'a, app::Message> {
-    let modes = pick_list(SaveMode::ALL, Some(mode), |mode| {
-        app::Message::Downloads(Message::ModeChanged(mode))
-    })
-    .text_size(STYLE.text_size);
+    let modes = pick_list(Some(mode), SaveMode::ALL, SaveMode::to_string)
+        .on_select(|mode| app::Message::Downloads(Message::ModeChanged(mode)))
+        .text_size(STYLE.text_size);
     let choose = button(body("Choose folder…"))
-        .style(button::secondary)
+        .style(secondary)
         .on_press(app::Message::Downloads(Message::PickFolder));
     let folder = small(folder.to_string_lossy().into_owned()).width(Length::Fill);
     column![
-        modes,
+        without_wheel(modes),
         row![choose, folder]
             .spacing(STYLE.spacing)
             .align_y(Alignment::Center),
     ]
     .spacing(STYLE.spacing)
-    .into()
+    .boxed()
 }
 
 #[cfg(test)]

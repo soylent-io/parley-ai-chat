@@ -67,7 +67,8 @@ APP="$work/dmg/$APP_NAME.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$APP_SHORT_NAME"
 cp "$ROOT/packaging/icons/parley.icns" "$APP/Contents/Resources/$APP_SHORT_NAME.icns"
-sed -e "s|@NAME@|$APP_NAME|g" -e "s|@SHORT_NAME@|$APP_SHORT_NAME|g" \
+# The menu bar shows the first word of the name.
+sed -e "s|@NAME@|$APP_NAME|g" -e "s|@MENU_NAME@|${APP_NAME%% *}|g" -e "s|@SHORT_NAME@|$APP_SHORT_NAME|g" \
   -e "s|@ID@|$APP_ID|g" -e "s|@VERSION@|$APP_NUMERIC_VERSION|g" \
   "$ROOT/packaging/macos/Info.plist" >"$APP/Contents/Info.plist"
 plutil -lint -s "$APP/Contents/Info.plist"

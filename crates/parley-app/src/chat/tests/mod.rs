@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::stream::SelectAll;
+use iced::clipboard::{Content, Error as ClipboardError};
 use iced::window;
 use iced_test::runtime::{
     Action as RuntimeAction, clipboard as runtime_clipboard, task::into_stream,
@@ -30,9 +31,6 @@ use parley_platform::dialogs::FakeFileDialog;
 use parley_platform::opener::RecordingOpener;
 use parley_platform::secrets::{MemorySecretStore, SecretError, SecretStore};
 use parley_providers::find_model;
-use raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
-};
 
 use super::*;
 use crate::app::{self, App, Deps, WindowKind};
@@ -40,6 +38,7 @@ use crate::services::{Backend, SignInEvent};
 use crate::sidebar;
 use crate::testing::first_message;
 use crate::ui::confirm::Choice;
+use crate::ui::icons;
 
 type Answer = Result<ChatEvent, ProviderError>;
 
@@ -136,21 +135,6 @@ fn with_endpoints(ids: &[&str]) -> Settings {
     }
 }
 
-/// Without a window system.
-struct NoWindow;
-
-impl HasWindowHandle for NoWindow {
-    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        Err(HandleError::Unavailable)
-    }
-}
-
-impl HasDisplayHandle for NoWindow {
-    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-        Err(HandleError::Unavailable)
-    }
-}
-
 struct Fixture {
     app: App,
     window: window::Id,
@@ -178,6 +162,10 @@ impl Fixture {
         secrets: Arc<dyn SecretStore>,
         prepare: impl AsyncFnOnce(&Store),
     ) -> Self {
+        // Shared by all tests: they must not change while one measures text.
+        static FONTS: std::sync::Once = std::sync::Once::new();
+        FONTS
+            .call_once(|| crate::ui::fonts::apply(&parley_core::settings::FontSettings::default()));
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         prepare(&store).await;
@@ -281,10 +269,19 @@ impl Fixture {
             };
             match action {
                 Some(RuntimeAction::Output(message)) => self.send(message),
-                Some(RuntimeAction::Window(runtime_window::Action::Run(_, run))) => run(&NoWindow),
+                Some(RuntimeAction::Window(runtime_window::Action::Run(_, run))) => {
+                    run(&window::Headless);
+                }
                 Some(RuntimeAction::Clipboard(runtime_clipboard::Action::Read {
                     channel, ..
-                })) => channel.send(self.copied_text.clone()).unwrap(),
+                })) => {
+                    let text = self
+                        .copied_text
+                        .clone()
+                        .ok_or(ClipboardError::ContentNotAvailable);
+                    let text = text.map(Content::Text);
+                    channel.send(text).unwrap();
+                }
                 Some(_) => {}
                 // The last effect may have ended without a message.
                 None => assert!(condition(self), "nothing is running"),
@@ -433,11 +430,11 @@ async fn reply_is_streamed_and_stored() {
     let mut f = Fixture::chat().await;
     f.type_text("Hello\nthere");
     f.act(Action::Send);
+    assert_eq!(f.title(), None);
     assert!(f.open().composer.is_empty());
     assert!(f.app.chat().is_replying(f.open().id));
     f.requested().await;
     assert_eq!(f.texts(), ["Hello\nthere", ""]);
-    assert_eq!(f.title(), None);
 
     f.answer(Ok(ChatEvent::ThinkingDelta("Hm".into())));
     f.until(|f| f.last().message.thinking() == "Hm").await;

@@ -3,6 +3,7 @@
 
 use std::ops::RangeInclusive;
 
+use iced::Widget;
 use iced::border::rounded;
 use iced::keyboard::key::Named;
 use iced::theme::palette::Pair;
@@ -19,7 +20,7 @@ use parley_core::store::{SearchHit, SessionFilter, SessionSummary};
 
 use super::fonts;
 use super::map_events::{with_ctrl_click, with_keys, without_shortcuts};
-use super::style::{STYLE, body, small};
+use super::style::{self, STYLE, body, secondary, small};
 use crate::app::{Message, Resize};
 use crate::downloads::SessionFormat;
 use crate::sidebar::{
@@ -30,20 +31,24 @@ use crate::sidebar::{
 /// Logical pixels.
 const WIDTH: f32 = 260.0;
 const WIDTHS: RangeInclusive<f32> = 200.0..=400.0;
-/// The model picker above the chat needs this much. Leaves the default width in
+/// The model picker below the chat needs this much. Leaves the default width in
 /// the smallest window.
 const MIN_PANE_WIDTH: f32 = 450.0;
 /// Easier to hit than the line in it.
 pub const DIVIDER_WIDTH: f32 = 7.0;
 const PADDING: f32 = 10.0;
+/// Of everything but the lists: they go to the edge, with their scroll bars in the
+/// padding.
+const RIGHT: iced::Padding = iced::Padding {
+    right: PADDING,
+    ..iced::Padding::ZERO
+};
 /// New chat button or the header of the archived view.
 const TOP_HEIGHT: f32 = 32.0;
 const SEARCH_HEIGHT: f32 = 30.0;
 const LIST_TOP: f32 = PADDING + SEARCH_HEIGHT + STYLE.spacing + TOP_HEIGHT + STYLE.spacing;
 /// Relative to the text size.
 const EXCERPT_LINE: f32 = 1.3;
-/// Keeps the "⋯" buttons clear of the scroll bar.
-const SCROLLBAR: f32 = 8.0;
 const MENU_WIDTH: f32 = 170.0;
 const MENU_ITEM_HEIGHT: f32 = 28.0;
 const MENU_PADDING: f32 = 4.0;
@@ -58,13 +63,17 @@ pub fn width(saved: Option<f32>, window: f32) -> f32 {
 
 /// Between the sidebar and the pane; dragging it changes the sidebar's width.
 pub fn divider<'a>() -> Element<'a, Message> {
-    mouse_area(container(rule::vertical(1)).center_x(DIVIDER_WIDTH))
-        .interaction(mouse::Interaction::ResizingHorizontally)
-        .on_press(Message::ResizeSidebar(Resize::Start))
-        // The app may see a quick click's release only here.
-        .on_release(Message::ResizeSidebar(Resize::End))
-        .on_double_click(Message::ResizeSidebar(Resize::Reset))
-        .into()
+    mouse_area(
+        container(rule::vertical(1))
+            .align_right(DIVIDER_WIDTH)
+            .style(background),
+    )
+    .interaction(mouse::Interaction::ResizingHorizontally)
+    .on_press(Message::ResizeSidebar(Resize::Start))
+    // The app may see a quick click's release only here.
+    .on_release(Message::ResizeSidebar(Resize::End))
+    .on_double_click(Message::ResizeSidebar(Resize::Reset))
+    .boxed()
 }
 
 /// Covers the window while the divider is dragged: the mouse may leave it.
@@ -73,17 +82,18 @@ pub fn resize_cursor<'a>() -> Element<'a, Message> {
         mouse_area(space().width(Length::Fill).height(Length::Fill))
             .interaction(mouse::Interaction::ResizingHorizontally),
     )
+    .boxed()
 }
 
 pub fn view<'a>(sidebar: &'a Sidebar, width: f32, theme: &Theme) -> Element<'a, Message> {
     let error = sidebar
         .error()
-        .map(|error| small(error).style(text::danger));
+        .map(|error| container(small(error).style(text::danger)).padding(RIGHT));
     let settings = footer("⚙ Settings".into(), Some(Message::OpenSettings));
     let content = if sidebar.search().is_active() {
         let results = match sidebar.search().results() {
             Some(results) => results_view(sidebar, results, theme),
-            None => space().height(Length::Fill).into(),
+            None => space().height(Length::Fill).boxed(),
         };
         column![results, error, settings]
     } else {
@@ -95,20 +105,30 @@ pub fn view<'a>(sidebar: &'a Sidebar, width: f32, theme: &Theme) -> Element<'a, 
             footer(label, press(sidebar, Action::Show(SessionFilter::Archived)))
         });
         column![
-            container(top(sidebar)).height(TOP_HEIGHT),
+            container(top(sidebar)).height(TOP_HEIGHT).padding(RIGHT),
             list(sidebar),
             error,
             column![archived, settings],
         ]
     };
-    column![
-        container(search_field(sidebar)).height(SEARCH_HEIGHT),
+    let content = column![
+        container(search_field(sidebar))
+            .height(SEARCH_HEIGHT)
+            .padding(RIGHT),
         content.spacing(STYLE.spacing),
     ]
     .width(width)
     .spacing(STYLE.spacing)
-    .padding(PADDING)
-    .into()
+    .padding(iced::Padding::new(PADDING).right(0.0));
+    container(content)
+        .height(Length::Fill)
+        .style(background)
+        .boxed()
+}
+
+/// Sets the sidebar off from the chat.
+fn background(theme: &Theme) -> container::Style {
+    container::background(theme.palette().background.weakest.color)
 }
 
 fn press(sidebar: &Sidebar, action: Action) -> Option<Message> {
@@ -119,7 +139,7 @@ fn footer<'a>(label: String, message: Option<Message>) -> Element<'a, Message> {
     button(text(label).size(STYLE.text_size))
         .style(button::text)
         .on_press_maybe(message)
-        .into()
+        .boxed()
 }
 
 fn search_field(sidebar: &Sidebar) -> Element<'_, Message> {
@@ -152,9 +172,10 @@ fn search_field(sidebar: &Sidebar) -> Element<'_, Message> {
 fn top(sidebar: &Sidebar) -> Element<'_, Message> {
     match sidebar.shown() {
         SessionFilter::Active => button(text("+ New chat").size(STYLE.text_size))
+            .style(secondary)
             .width(Length::Fill)
             .on_press_maybe(press(sidebar, Action::NewChat))
-            .into(),
+            .boxed(),
         SessionFilter::Archived => row![
             button(text("← Back").size(STYLE.text_size))
                 .style(button::text)
@@ -163,7 +184,7 @@ fn top(sidebar: &Sidebar) -> Element<'_, Message> {
         ]
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)
-        .into(),
+        .boxed(),
     }
 }
 
@@ -176,12 +197,13 @@ fn list(sidebar: &Sidebar) -> Element<'_, Message> {
     } else {
         items(sidebar)
     };
-    let list = scrolled(list, LIST_ID)
-        .on_scroll(|viewport| Message::SidebarEvent(Event::Scrolled(viewport.absolute_offset().y)));
+    let list = scrolled(list, LIST_ID).on_scroll(|scroll| {
+        Message::SidebarEvent(Event::Scrolled(scroll.viewport.absolute_offset().y))
+    });
     let list = sensor(list).on_resize(|size| Message::SidebarEvent(Event::Resized(size.height)));
     match Os::current() {
         Os::MacOs => with_ctrl_click(list),
-        Os::Windows | Os::Linux => list.into(),
+        Os::Windows | Os::Linux => list.boxed(),
     }
 }
 
@@ -189,14 +211,9 @@ fn list(sidebar: &Sidebar) -> Element<'_, Message> {
 fn scrolled<'a>(
     content: Element<'a, Message>,
     id: &'static str,
-) -> scrollable::Scrollable<'a, Message> {
-    scrollable(content)
+) -> scrollable::Scrollable<'a, Message, Element<'a, Message>> {
+    style::scrolled(content)
         .id(id)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(SCROLLBAR - 2.0)
-                .scroller_width(SCROLLBAR - 2.0),
-        ))
         .width(Length::Fill)
         .height(Length::Fill)
 }
@@ -204,8 +221,8 @@ fn scrolled<'a>(
 /// What there is to say instead of rows.
 fn note<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     container(body(content).font(fonts::CHAT))
-        .padding([STYLE.spacing, 0.0])
-        .into()
+        .padding(iced::Padding::from([STYLE.spacing, 0.0]).right(PADDING))
+        .boxed()
 }
 
 fn results_view<'a>(
@@ -217,7 +234,7 @@ fn results_view<'a>(
         let hint = format!(
             "Searching titles only — type {MIN_WORD} or more characters to search messages"
         );
-        small(hint).style(text::secondary)
+        container(small(hint).style(text::secondary)).padding(RIGHT)
     });
     let rows = if results.hits.is_empty() {
         note(format!("No chats match “{}”", results.text))
@@ -226,11 +243,11 @@ fn results_view<'a>(
             let is_highlighted = index == results.highlighted;
             result_row(hit, sidebar.date(&hit.session), is_highlighted, theme)
         });
-        Column::with_children(rows).spacing(2.0).into()
+        Column::with_children(rows).spacing(2.0).boxed()
     };
     column![hint, scrolled(rows, RESULTS_ID)]
         .spacing(STYLE.spacing)
-        .into()
+        .boxed()
 }
 
 fn result_row<'a>(
@@ -244,18 +261,18 @@ fn result_row<'a>(
     let title: Element<'_, _> = if has_match {
         marked(&hit.title, STYLE.text_size, theme)
             .wrapping(text::Wrapping::None)
-            .into()
+            .boxed()
     } else {
         text(title(&hit.session))
             .font(fonts::CHAT)
             .size(STYLE.text_size)
             .wrapping(text::Wrapping::None)
-            .into()
+            .boxed()
     };
     let archived = hit.session.archived_at.map(|_| {
         container(small("Archived"))
             .padding([0.0, 4.0])
-            .style(|theme: &Theme| highlight(theme.extended_palette().background.strong.color))
+            .style(|theme: &Theme| highlight(theme.palette().background.strong.color))
     });
     let first = row![
         container(title).width(Length::Fill).clip(true),
@@ -270,7 +287,7 @@ fn result_row<'a>(
                 .wrapping(text::Wrapping::WordOrGlyph)
                 .line_height(EXCERPT_LINE),
         )
-        .max_height(2.0 * EXCERPT_LINE * STYLE.small_text_size)
+        .height(Length::Fit.max(2.0 * EXCERPT_LINE * STYLE.small_text_size))
         .clip(true)
     });
     let mut label = container(column![first, excerpt].spacing(2.0))
@@ -282,14 +299,12 @@ fn result_row<'a>(
     let label = mouse_area(label)
         .interaction(mouse::Interaction::Pointer)
         .on_press(Message::Sidebar(Action::OpenResult(hit.session.id)));
-    container(label)
-        .padding(iced::Padding::ZERO.right(SCROLLBAR))
-        .into()
+    container(label).padding(RIGHT).boxed()
 }
 
 /// Text with its matches in a colour.
 fn marked<'a>(spans: &'a [Span], size: f32, theme: &Theme) -> Rich<'a, (), Message> {
-    let colors = theme.extended_palette().warning.weak;
+    let colors = theme.palette().warning.weak;
     let spans = spans.iter().map(|part| {
         let marked = part.is_match.then_some(colors);
         span(part.text.as_str())
@@ -321,9 +336,9 @@ fn items(sidebar: &Sidebar) -> Element<'_, Message> {
         let index = sidebar.item_index(&items, rename.id)?;
         built
             .contains(&index)
-            .then(|| column![gap(&items[..index]), title_field(rename)].into())
+            .then(|| column![gap(&items[..index]), title_field(rename)].boxed())
     });
-    Stack::with_children(std::iter::once(rows.into()).chain(title_field)).into()
+    Stack::with_children(std::iter::once(rows.boxed()).chain(title_field)).boxed()
 }
 
 fn header<'a>(group: Group) -> Element<'a, Message> {
@@ -335,7 +350,7 @@ fn header<'a>(group: Group) -> Element<'a, Message> {
     )
     .align_bottom(HEADER_HEIGHT)
     .padding([4.0, 8.0])
-    .into()
+    .boxed()
 }
 
 fn title_field(rename: &Rename) -> Element<'_, Message> {
@@ -348,8 +363,8 @@ fn title_field(rename: &Rename) -> Element<'_, Message> {
         .on_submit(Message::Sidebar(Action::RenameSubmit));
     container(without_shortcuts(field))
         .center_y(ROW_HEIGHT)
-        .padding(iced::Padding::ZERO.right(SCROLLBAR))
-        .into()
+        .padding(RIGHT)
+        .boxed()
 }
 
 fn session_row<'a>(sidebar: &'a Sidebar, session: &'a SessionSummary) -> Element<'a, Message> {
@@ -370,7 +385,7 @@ fn session_row<'a>(sidebar: &'a Sidebar, session: &'a SessionSummary) -> Element
         if is_selected {
             selected(theme)
         } else if menu_open {
-            highlighted(theme.extended_palette().background.weak)
+            highlighted(theme.palette().background.weaker)
         } else {
             container::Style::default()
         }
@@ -389,23 +404,12 @@ fn session_row<'a>(sidebar: &'a Sidebar, session: &'a SessionSummary) -> Element
     )
     .align_right(Length::Fill)
     .height(Length::Fill)
-    .style(|theme: &Theme| {
-        highlight(
-            theme
-                .extended_palette()
-                .background
-                .strong
-                .color
-                .scale_alpha(0.25),
-        )
-    });
-    container(hover(label, actions))
-        .padding(iced::Padding::ZERO.right(SCROLLBAR))
-        .into()
+    .style(|theme: &Theme| highlight(theme.palette().background.strong.color.scale_alpha(0.25)));
+    container(hover(label, actions)).padding(RIGHT).boxed()
 }
 
 fn selected(theme: &Theme) -> container::Style {
-    highlighted(theme.extended_palette().primary.weak)
+    highlighted(theme.palette().background.weak)
 }
 
 fn highlighted(pair: Pair) -> container::Style {
@@ -431,7 +435,7 @@ pub fn menu(sidebar: &Sidebar, width: f32) -> Option<Element<'_, Message>> {
     } else {
         vec![("Unarchive".to_owned(), Action::Unarchive(id))]
     };
-    let export = |format| (format!("Export as {format}"), Action::Export(id, format));
+    let export = |format: SessionFormat| (format.export_label(), Action::Export(id, format));
     actions.extend(SessionFormat::ALL.map(export));
     actions.push(("Delete".to_owned(), Action::Delete(id)));
     let y = LIST_TOP + menu_top(y, menu_height(actions.len()), sidebar.height());
@@ -441,7 +445,7 @@ pub fn menu(sidebar: &Sidebar, width: f32) -> Option<Element<'_, Message>> {
             .width(Length::Fill)
             .height(MENU_ITEM_HEIGHT)
             .on_press(Message::Sidebar(action))
-            .into()
+            .boxed()
     });
     let menu = container(Column::with_children(entries))
         .width(MENU_WIDTH)
@@ -450,8 +454,8 @@ pub fn menu(sidebar: &Sidebar, width: f32) -> Option<Element<'_, Message>> {
     let outside = mouse_area(space().width(Length::Fill).height(Length::Fill))
         .on_press(Message::Sidebar(Action::Dismiss))
         .on_right_press(Message::Sidebar(Action::Dismiss));
-    let x = width - PADDING - SCROLLBAR - MENU_WIDTH;
-    Some(stack![opaque(outside), pin(opaque(menu)).x(x).y(y)].into())
+    let x = width - PADDING - MENU_WIDTH;
+    Some(stack![opaque(outside), pin(opaque(menu)).x(x).y(y)].boxed())
 }
 
 fn menu_item(theme: &Theme, status: button::Status) -> button::Style {

@@ -1,6 +1,6 @@
 # Models and parameters
 
-Above the messages each chat shows its provider and model. Changes are saved with the chat and apply from the next message; a reply in progress finishes with the model it started with. The line below a reply names the model that wrote it.
+Each chat shows its provider and model in the message bar. Changes are saved with the chat and apply from the next message; a reply in progress finishes with the model it started with. The line below a reply names the model that wrote it.
 
 - **Provider:** choosing another one selects its default model.
 - **Model:** type to filter the list, Enter or a click chooses. For a model that is not in the list, type its id and choose **Use “id”**. "Not listed by …" marks such a model; it is used all the same.
@@ -8,7 +8,7 @@ Above the messages each chat shows its provider and model. Changes are saved wit
 
 ## Parameters
 
-**Parameters** opens the settings for the chat's replies. "Default" sends nothing, so the provider decides. Only what the model supports is shown and sent. Other values stay with the chat and are used again when you switch back; until then "Not supported by …" lists them. A reasoning effort the model does not have becomes the nearest one it has.
+**⋮** at the top right → Parameters opens the settings for the chat's replies. "Default" sends nothing, so the provider decides. Only what the model supports is shown and sent. Other values stay with the chat and are used again when you switch back; until then "Not supported by …" lists them. A reasoning effort the model does not have becomes the nearest one it has.
 
 | Provider | Temperature | Max tokens | Reasoning |
 |---|---|---|---|
@@ -29,7 +29,7 @@ Settings → New chats sets the provider, model and parameters that new chats st
 Parley keeps each provider's model list and what the models support, so both are known without a connection. A list is fetched again
 
 - when you open the model field or send a message, and there is no list or it is older than 24 hours,
-- with **Refresh**,
+- with **⋮** → Refresh models, or **Refresh** in Settings,
 - after the provider's URL or key changed.
 
-The line below the model shows when the list was updated. If fetching fails, the old list stays and the line says why.
+The line below the message bar shows when the list was updated. If fetching fails, the old list stays and the line says why.

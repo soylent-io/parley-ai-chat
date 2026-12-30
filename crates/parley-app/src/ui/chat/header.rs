@@ -1,17 +1,44 @@
-//! Above the messages: what the chat is sent to, with which parameters, and
-//! its export.
+//! Above the messages: the chat's menu and the parameters it opens.
 
-use iced::widget::{button, column, container, row, space};
-use iced::{Alignment, Element, Length};
+use std::fmt;
+
+use iced::Element;
+use iced::Widget;
+use iced::widget::{column, row, space};
+use parley_core::endpoint::EndpointId;
 use parley_core::settings::Settings;
 
+use super::centered;
 use crate::app::Message;
-use crate::chat::{Action, Chat, EXPORT_MENU_ID, OpenChat};
+use crate::chat::{Action, CHAT_MENU_ID, Chat, OpenChat};
 use crate::downloads::{SessionFormat, Subject, save_message};
-use crate::models::{Models, Place};
-use crate::ui::menu::{MENU_HEIGHT, menu};
-use crate::ui::style::{STYLE, body, toggle_style};
-use crate::ui::{models as ui_models, params};
+use crate::models::{self, Models};
+use crate::ui::icons;
+use crate::ui::map_events::keyed;
+use crate::ui::menu::menu;
+use crate::ui::params;
+use crate::ui::style::STYLE;
+
+#[derive(Debug, Clone)]
+enum Entry {
+    /// Whether it runs already.
+    Refresh(EndpointId, bool),
+    /// Whether they are shown.
+    Parameters(bool),
+    Export(SessionFormat),
+}
+
+impl fmt::Display for Entry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refresh(_, false) => f.write_str("Refresh models"),
+            Self::Refresh(_, true) => f.write_str("Refreshing models…"),
+            Self::Parameters(false) => f.write_str("Parameters"),
+            Self::Parameters(true) => f.write_str("Hide parameters"),
+            Self::Export(format) => f.write_str(&format.export_label()),
+        }
+    }
+}
 
 pub fn view<'a>(
     chat: &Chat,
@@ -19,41 +46,40 @@ pub fn view<'a>(
     settings: &Settings,
     models: &'a Models,
 ) -> Element<'a, Message> {
-    let on_pick = |choice| Message::Chat(Action::Pick(choice));
-    // None also while the chat loads, so that the height stays the same.
     let target = open.target(settings);
-    let picker = ui_models::picker(models, Place::Chat, settings, target, on_pick);
-    let toggle = button(body("Parameters"))
-        .style(toggle_style(chat.params_open))
-        .on_press_maybe(target.map(|_| Message::Chat(Action::ToggleParams)));
-    let panel = target
-        .filter(|_| chat.params_open)
-        .map(|target| params::view(models, target, open.params(), on_pick));
+    let mut entries = vec![];
+    if let Some(target) = target {
+        let id = &target.endpoint.id;
+        entries.push(Entry::Refresh(id.clone(), models.is_fetching(id)));
+        entries.push(Entry::Parameters(chat.params_open));
+    }
+    if !open.messages.is_empty() {
+        entries.extend(SessionFormat::ALL.map(Entry::Export));
+    }
     let id = open.id;
-    let export: Element<_> = if open.messages.is_empty() {
-        // As high, or the messages would move with the first one.
-        space().height(MENU_HEIGHT).into()
-    } else {
-        menu(
-            EXPORT_MENU_ID,
-            "Export",
-            SessionFormat::ALL,
-            move |format| save_message(Subject::Session(id, format)),
-        )
-    };
+    let menu = (!entries.is_empty()).then(|| {
+        let menu = menu(
+            CHAT_MENU_ID,
+            icons::MENU,
+            "Chat menu",
+            entries,
+            move |entry| match entry {
+                Entry::Refresh(id, _) => Message::Models(models::Message::Refresh(id)),
+                Entry::Parameters(_) => Message::Chat(Action::ToggleParams),
+                Entry::Export(format) => save_message(Subject::Session(id, format)),
+            },
+        );
+        // Another chat's is not open.
+        keyed(id, menu)
+    });
+    let panel = target.filter(|_| chat.params_open).map(|target| {
+        let on_pick = |choice| Message::Chat(Action::Pick(choice));
+        centered(params::view(models, target, open.params(), on_pick))
+    });
     column![
-        row![picker, toggle]
-            .spacing(STYLE.spacing)
-            .align_y(Alignment::Center),
-        // Not above, where it would take the place of the model's name.
-        row![
-            container(ui_models::status(models, target)).width(Length::Fill),
-            export
-        ]
-        .spacing(STYLE.spacing)
-        .align_y(Alignment::Center),
-        panel,
+        // As high without the menu, or the messages would move.
+        row![space::horizontal().height(icons::BUTTON), menu].padding([4.0, STYLE.spacing]),
+        panel
     ]
-    .spacing(STYLE.spacing / 2.0)
-    .into()
+    .boxed()
 }

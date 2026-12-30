@@ -43,7 +43,7 @@ Each message SHALL have a "Save as Markdown" action writing its text to a `.md` 
 - **THEN** a `.md` file with the message's markdown text is written
 
 ### Requirement: Export session
-The user SHALL be able to export a session as Markdown, JSON or PDF from the chat header and the sidebar context menu. Attachments SHALL be written to a `<title>_files` folder next to the export and referenced by relative path. The JSON export SHALL carry a format name and version and MUST NOT contain API keys or endpoint URLs.
+The user SHALL be able to export a session as Markdown, JSON or PDF from the chat menu above the messages and the sidebar context menu. Attachments SHALL be written to a `<title>_files` folder next to the export and referenced by relative path. The JSON export SHALL carry a format name and version and MUST NOT contain API keys or endpoint URLs.
 
 #### Scenario: Markdown export with images
 - **WHEN** the user exports a session with two images as Markdown

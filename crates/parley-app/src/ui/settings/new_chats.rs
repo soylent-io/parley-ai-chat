@@ -1,11 +1,10 @@
 //! Settings → New chats.
 
-use iced::Element;
+use iced::{Element, Length, Widget};
 use parley_core::chat::Target;
 
 use super::{STYLE, section};
 use crate::app::Message;
-use crate::models::Place;
 use crate::ui::{MainView, models, params};
 
 /// Nothing without an endpoint: the section below asks for one.
@@ -14,15 +13,9 @@ pub fn view<'a>(view: &MainView<'a>) -> Option<Element<'a, Message>> {
     let endpoint = settings.default_endpoint()?;
     let model = endpoint.default_model.as_deref();
     let target = Target { endpoint, model };
-    let picker = models::picker(
-        view.models,
-        Place::NewChats,
-        settings,
-        Some(target),
-        Message::NewChats,
-    );
+    let picker = models::picker(view.models, settings, target, Message::NewChats);
     let section = section("New chats")
-        .push(picker)
+        .push(picker.boxed())
         .push(models::status(view.models, Some(target)))
         .push(params::view(
             view.models,
@@ -30,5 +23,9 @@ pub fn view<'a>(view: &MainView<'a>) -> Option<Element<'a, Message>> {
             settings.new_session,
             Message::NewChats,
         ));
-    Some(section.max_width(40.0 * STYLE.text_size).into())
+    Some(
+        section
+            .width(Length::Fill.max(40.0 * STYLE.text_size))
+            .boxed(),
+    )
 }

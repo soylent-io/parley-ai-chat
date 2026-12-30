@@ -1,6 +1,6 @@
 //! Text that can be selected with the mouse and copied, across widgets.
 //!
-//! iced has this only inside text fields. A [`Text`] draws its own selected part;
+//! iced has this only within one text. A [`Text`] draws its own selected part;
 //! the [`area`] around the texts decides what that is. It reaches them with an
 //! [`Operation`], in the order they are read.
 
@@ -8,15 +8,15 @@ use std::any::Any;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use iced::advanced::clipboard::Kind;
+use iced::Widget as _;
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::graphics::text::cosmic_text::{Affinity, BufferLine, Cursor};
 use iced::advanced::mouse::{self, click};
 use iced::advanced::text::{
     self, Difference, LineHeight, Paragraph as _, Renderer as _, Shaping, Span, Wrapping,
 };
-use iced::advanced::widget::{Id, Operation, Tree, tree};
-use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, overlay, renderer};
+use iced::advanced::widget::{Id, Meta, Operation, Tree, tree};
+use iced::advanced::{Layout, Renderer as _, Shell, Widget, layout, overlay, renderer};
 use iced::widget::markdown::Uri;
 use parley_core::domain::MessageId;
 use unicode_segmentation::UnicodeSegmentation;
@@ -42,16 +42,21 @@ const BLANK_LINE: f32 = 0.6;
 pub enum Role {
     #[default]
     Block,
+    Heading,
     /// The bullet or number of a list item.
     Marker,
     /// Of the table with this number in the message.
-    Cell { message: MessageId, table: usize },
+    Cell {
+        message: MessageId,
+        table: usize,
+    },
 }
 
 /// A block of text.
 pub struct Text<'a, Message> {
     spans: Box<dyn AsRef<[Span<'a, Uri>]> + 'a>,
     size: Pixels,
+    line_height: LineHeight,
     font: Option<Font>,
     wrapping: Wrapping,
     color: Option<fn(&Theme) -> Color>,
@@ -64,6 +69,7 @@ impl<'a, Message> Text<'a, Message> {
         Self {
             spans: Box::new(spans),
             size: size.into(),
+            line_height: LineHeight::default(),
             font: None,
             wrapping: Wrapping::default(),
             color: None,
@@ -82,6 +88,13 @@ impl<'a, Message> Text<'a, Message> {
         Self {
             wrapping: Wrapping::WordOrGlyph,
             ..Self::new([Span::new(content)], size)
+        }
+    }
+
+    pub fn line_height(self, line_height: impl Into<LineHeight>) -> Self {
+        Self {
+            line_height: line_height.into(),
+            ..self
         }
     }
 
@@ -211,6 +224,8 @@ fn word(line: &str, at: Cursor) -> std::ops::Range<usize> {
     clicked.unwrap_or(0..0)
 }
 
+impl<Message> Meta for Text<'_, Message> {}
+
 impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<TextState>()
@@ -224,38 +239,37 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Shrink, Length::Shrink)
+        Size::new(Length::Fit, Length::Fit)
     }
 
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        _renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
         let state = tree.state.downcast_mut::<TextState>();
         state.role = self.role;
-        layout::sized(limits, Length::Shrink, Length::Shrink, |limits| {
+        tree.size = layout::sized(limits, Length::Fit, Length::Fit, |limits| {
             fn described<C>(
                 content: C,
-                (bounds, size): (Size, Pixels),
+                (bounds, size, line_height): (Size, Pixels, LineHeight),
                 font: Font,
                 wrapping: Wrapping,
-            ) -> text::Text<C, Font> {
+                hint_factor: Option<f32>,
+            ) -> text::Text<C> {
                 text::Text {
                     content,
                     bounds,
                     size,
-                    line_height: LineHeight::default(),
+                    line_height,
                     font,
                     align_x: text::Alignment::Default,
                     align_y: alignment::Vertical::Top,
                     shaping: Shaping::Advanced,
                     wrapping,
+                    ellipsis: text::Ellipsis::None,
+                    hint_factor,
                 }
             }
             let font = self.font.unwrap_or(fonts::CHAT);
-            let sizes = (limits.max(), self.size);
+            let sizes = (limits.bounds(), self.size, self.line_height);
+            let hint_factor = renderer.hint_factor();
             let spans = self.spans();
             let has_changed = state.spans != spans;
             if has_changed {
@@ -269,19 +283,19 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
             let difference = if has_changed {
                 Difference::Shape
             } else {
-                let text = described((), sizes, font, self.wrapping);
+                let text = described((), sizes, font, self.wrapping, hint_factor);
                 state.paragraph.compare(text)
             };
             match difference {
                 Difference::None => {}
                 Difference::Bounds => state.paragraph.resize(sizes.0),
                 Difference::Shape => {
-                    let text = described(spans, sizes, font, self.wrapping);
+                    let text = described(spans, sizes, font, self.wrapping, hint_factor);
                     state.paragraph = Paragraph::with_spans(text);
                 }
             }
             state.paragraph.min_bounds()
-        })
+        });
     }
 
     fn draw(
@@ -290,7 +304,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
         renderer: &mut Renderer,
         theme: &Theme,
         defaults: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
@@ -309,41 +323,54 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
             };
             renderer.fill_quad(quad, background);
         };
-        // As iced's rich text does.
         for (index, span) in self.spans().iter().enumerate() {
             let is_underlined = span.underline || state.hovered == Some(index);
             if span.highlight.is_none() && !is_underlined && !span.strikethrough {
                 continue;
             }
-            let size = span.size.unwrap_or(self.size);
-            let line_height = span.line_height.unwrap_or_default().to_absolute(size);
-            let baseline = size.0 + (line_height.0 - size.0) / 2.0;
+            let size = span.size.unwrap_or(self.size).0;
             let color = span.color.unwrap_or(text_color);
-            for bounds in state.paragraph.span_bounds(index) {
+            let lines = state.paragraph.span_bounds(index);
+            let last = lines.len().saturating_sub(1);
+            for (line, bounds) in lines.into_iter().enumerate() {
                 if let Some(highlight) = span.highlight {
+                    // iced leaves room for the padding at the ends of the span.
+                    let padding = iced::Padding {
+                        left: if line == 0 { span.padding.left } else { 0.0 },
+                        right: if line == last {
+                            span.padding.right
+                        } else {
+                            0.0
+                        },
+                        ..span.padding
+                    };
                     fill(
-                        bounds.expand(span.padding),
+                        bounds.expand(padding),
                         highlight.border,
                         highlight.background,
                     );
                 }
+                if !is_underlined && !span.strikethrough {
+                    continue;
+                }
+                let baseline = baseline(&state.paragraph, bounds);
                 let mut line = |up: f32| {
-                    let position = bounds.position() + Vector::new(0.0, baseline - up);
+                    let position = Point::new(bounds.x, baseline - up);
                     let line = Rectangle::new(position, Size::new(bounds.width, 1.0));
                     fill(line, iced::Border::default(), color.into());
                 };
                 if is_underlined {
-                    line(size.0 * 0.08);
+                    line(size * -0.08);
                 }
                 if span.strikethrough {
-                    line(size.0 / 2.0);
+                    line(size * 0.3);
                 }
             }
         }
         if let Some((start, end)) = state.selected {
-            let color = theme.palette().primary.scale_alpha(ALPHA);
+            let color = theme.seed().primary.scale_alpha(ALPHA);
             for run in state.paragraph.buffer().layout_runs() {
-                if let Some((x, width)) = run.highlight(start, end) {
+                for (x, width) in run.highlight(start, end) {
                     let position = Point::new(x, run.line_top);
                     let line = Rectangle::new(position, Size::new(width, run.line_height));
                     fill(line, iced::Border::default(), color.into());
@@ -356,12 +383,13 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        _viewport: &Rectangle,
         _renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
         let state = tree.state.downcast_mut::<TextState>();
-        operation.text(None, layout.bounds(), &state.text());
+        operation.text(None, layout.bounds(), &mut state.text());
         operation.custom(None, layout.bounds(), state);
     }
 
@@ -369,10 +397,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
@@ -410,7 +437,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
@@ -426,26 +453,21 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
     }
 }
 
-impl<'a, Message: 'a> From<Text<'a, Message>> for Element<'a, Message> {
-    fn from(text: Text<'a, Message>) -> Self {
-        Self::new(text)
-    }
-}
-
 /// Lets the user select the [`Text`]s in `content`; Cmd-C or Ctrl-C sends
 /// `on_copy`. Another `key` means other content, another `reset` ends the selection.
 pub fn area<'a, Message: 'a, Key: PartialEq + Copy + 'static>(
     key: Key,
     reset: u64,
-    content: impl Into<Element<'a, Message>>,
+    content: impl Widget<Message, Theme, Renderer> + 'a,
     on_copy: fn(String) -> Message,
 ) -> Element<'a, Message> {
-    Element::new(Area {
+    Area {
         key,
         reset,
         on_copy,
-        content: content.into(),
-    })
+        content: content.boxed(),
+    }
+    .boxed()
 }
 
 struct Area<'a, Message, Key> {
@@ -535,7 +557,7 @@ impl Operation for Visit<'_> {
         (self.scrolled, self.container) = outside;
     }
 
-    fn container(&mut self, _id: Option<&Id>, _bounds: Rectangle) {
+    fn container(&mut self, _id: Option<&Id>, _bounds: Rectangle, _viewport: &Rectangle) {
         self.containers += 1;
         self.entering_container = Some(self.containers);
     }
@@ -544,12 +566,12 @@ impl Operation for Visit<'_> {
         &mut self,
         _id: Option<&Id>,
         bounds: Rectangle,
-        content_bounds: Rectangle,
+        content: Size,
         translation: Vector,
         _state: &mut dyn iced::advanced::widget::operation::Scrollable,
     ) {
         self.entering = translation;
-        if content_bounds.width > bounds.width {
+        if content.width > bounds.width {
             let bounds = bounds - self.scrolled;
             self.scroll_bars.push(Rectangle {
                 y: bounds.y + bounds.height - SCROLL_BAR,
@@ -590,6 +612,7 @@ fn join(pieces: &[Piece]) -> String {
             joined.push_str(match last.role {
                 // Else its item is empty.
                 Role::Marker if first.role != Role::Marker => " ",
+                Role::Heading => "\n\n",
                 _ if gap > BLANK_LINE * line_height => "\n\n",
                 _ => "\n",
             });
@@ -649,7 +672,7 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
     fn visit(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         renderer: &Renderer,
         mut text: impl FnMut(Rectangle, usize, &mut TextState) + Send,
     ) -> Vec<Rectangle> {
@@ -662,8 +685,10 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
             entering_container: None,
             scroll_bars: Vec::new(),
         };
-        let content = self.content.as_widget_mut();
-        content.operate(&mut tree.children[0], layout, renderer, &mut visit);
+        let viewport = layout.bounds();
+        let tree = &mut tree.children[0];
+        self.content
+            .operate(tree, layout, &viewport, renderer, &mut visit);
         visit.scroll_bars
     }
 
@@ -671,7 +696,7 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
     fn is_on_scroll_bar(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         renderer: &Renderer,
         cursor: mouse::Cursor,
     ) -> bool {
@@ -684,7 +709,7 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
     fn at(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         renderer: &Renderer,
         point: Point,
         unit: Unit,
@@ -719,7 +744,7 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
     fn select(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         renderer: &Renderer,
         one: (Place, Place),
         other: (Place, Place),
@@ -746,14 +771,14 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
         });
     }
 
-    fn clear(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer) {
+    fn clear(&mut self, tree: &mut Tree, layout: Layout, renderer: &Renderer) {
         self.visit(tree, layout, renderer, |_, _, state| state.selected = None);
     }
 
     fn selected_text(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         renderer: &Renderer,
     ) -> Option<String> {
         let mut pieces = Vec::new();
@@ -772,7 +797,7 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
     }
 
     /// The left button was pressed.
-    fn press(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, point: Point) {
+    fn press(&mut self, tree: &mut Tree, layout: Layout, renderer: &Renderer, point: Point) {
         let state = tree.state.downcast_mut::<AreaState<Key>>();
         let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
         let extended = state.anchor.filter(|_| state.shift);
@@ -803,6 +828,8 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
     }
 }
 
+impl<Message, Key> Meta for Area<'_, Message, Key> {}
+
 impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
     for Area<'_, Message, Key>
 {
@@ -814,28 +841,22 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
         tree::State::new(AreaState::new(self.key, self.reset))
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
+    fn diff(&mut self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<AreaState<Key>>();
-        if state.key == self.key {
-            tree.diff_children(std::slice::from_ref(&self.content));
-        } else {
+        if state.key != self.key {
             *state = AreaState::new(self.key, self.reset);
-            tree.children = self.children();
+            tree.children.clear();
         }
+        tree.diff_children(std::slice::from_mut(&mut self.content));
     }
 
     fn update(
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
@@ -845,13 +866,12 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
             state.anchor = None;
             self.clear(tree, layout, renderer);
         }
-        self.content.as_widget_mut().update(
+        self.content.update(
             &mut tree.children[0],
             event,
             layout,
             cursor,
             renderer,
-            clipboard,
             shell,
             viewport,
         );
@@ -859,7 +879,8 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let point = cursor.position_over(*viewport);
-                let is_on_own_bar = cursor.is_levitating() && cursor.land().is_over(*viewport);
+                let is_on_own_bar = matches!(cursor, mouse::Cursor::Obstructed(_))
+                    && cursor.observe().is_over(*viewport);
                 match point.filter(|_| !shell.is_event_captured()) {
                     Some(point) => self.press(tree, layout, renderer, point),
                     // A button or a text field, which may take the focus: Cmd-C is
@@ -878,7 +899,7 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 // Also outside of the area.
                 let (Some(point), Some(pressed), Some(anchor)) =
-                    (cursor.land().position(), state.pressed, state.anchor)
+                    (cursor.observe().position(), state.pressed, state.anchor)
                 else {
                     return;
                 };
@@ -900,10 +921,6 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
             {
                 state.pressed = None;
                 state.has_moved = false;
-                // For the middle button on Linux.
-                if let Some(text) = self.selected_text(tree, layout, renderer) {
-                    clipboard.write(Kind::Primary, text);
-                }
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.shift = modifiers.shift();
@@ -944,7 +961,7 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
         renderer: &Renderer,
@@ -952,33 +969,19 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
         if tree.state.downcast_ref::<AreaState<Key>>().has_moved {
             return mouse::Interaction::Text;
         }
-        self.content.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
+        self.content
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
     }
 
     // The rest is the content's.
 
     fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
+        self.content.size()
     }
 
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let content = self.content.as_widget_mut();
-        content.layout(&mut tree.children[0], renderer, limits)
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
+        self.content.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
     }
 
     fn draw(
@@ -987,12 +990,11 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
         renderer: &mut Renderer,
         theme: &Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let content = self.content.as_widget();
-        content.draw(
+        self.content.draw(
             &tree.children[0],
             renderer,
             theme,
@@ -1006,30 +1008,41 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        viewport: &Rectangle,
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        let content = self.content.as_widget_mut();
-        content.operate(&mut tree.children[0], layout, renderer, operation);
+        self.content
+            .operate(&mut tree.children[0], layout, viewport, renderer, operation);
     }
 
     fn overlay<'b>(
         &'b mut self,
         tree: &'b mut Tree,
-        layout: Layout<'b>,
+        layout: Layout,
         renderer: &Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.content.as_widget_mut().overlay(
+        window: Size,
+    ) -> Vec<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.overlay(
             &mut tree.children[0],
             layout,
             renderer,
             viewport,
             translation,
+            window,
         )
     }
+}
+
+/// Of the line of text that has these bounds of a span.
+fn baseline(paragraph: &Paragraph, bounds: Rectangle) -> f32 {
+    let middle = bounds.center_y();
+    let mut lines = paragraph.buffer().layout_runs();
+    let line = lines.find(|line| middle < line.line_top + line.line_height);
+    line.map_or(bounds.y + bounds.height, |line| line.line_y)
 }
 
 #[cfg(test)]

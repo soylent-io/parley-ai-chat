@@ -3,26 +3,29 @@
 use std::fmt;
 use std::time::Duration;
 
-use iced::widget::{Column, button, column, container, keyed_column, row};
+use iced::Widget;
+use iced::widget::text::IntoFragment;
+use iced::widget::{Column, button, column, container, hover, keyed_column, row, space, text};
 use iced::{Alignment, Element, Length, Theme, border};
 use parley_core::chat::split_error;
 use parley_core::domain::{Message as ChatMessage, MessageStatus, Role, Usage};
 use parley_core::settings::Settings;
 
-use super::MAX_WIDTH;
 use super::attachments;
 use super::composer::{self, Keys};
 use super::markdown::{self, ReplyStyle};
+use super::{LINE_HEIGHT, MAX_WIDTH};
 use crate::app::Message;
 use crate::chat::{
     Action, Chat, EDITOR_ID, Editor, MATCH_ID, MessageView, OpenChat, REPLY_MENU_ID,
 };
 use crate::downloads::{Subject, save_message};
 use crate::ui::format;
-use crate::ui::map_events::without_shortcuts;
+use crate::ui::icons::{self, icon_button, icon_button_with};
+use crate::ui::map_events::editor_without_shortcuts;
 use crate::ui::menu::menu;
 use crate::ui::selectable;
-use crate::ui::style::{STYLE, muted, small_button};
+use crate::ui::style::{STYLE, muted, secondary, small_button};
 
 /// Leaves room beside the user's messages, so the sides differ.
 const USER_INDENT: f32 = 60.0;
@@ -39,12 +42,17 @@ pub fn view<'a>(
     let can_edit = !chat.is_replying(open.id);
     let editor = chat.editor(open);
     let last = open.messages.len().saturating_sub(1);
+    let is_reply = |view: &MessageView| view.message.role == Role::Assistant;
+    let last_reply = open.messages.iter().rposition(is_reply);
     let messages = open.messages.iter().enumerate();
     let style = ReplyStyle::new(theme);
     // Keyed: widgets with state do not pass it on to another message.
     let messages = keyed_column(messages.map(|(index, view)| {
         let element = match view.message.role {
-            Role::Assistant => reply(view, can_retry && index == last, &style),
+            Role::Assistant => {
+                let can_retry = can_retry && index == last;
+                reply(view, last_reply == Some(index), can_retry, &style)
+            }
             Role::User => match editor.filter(|editor| editor.message == view.message.id) {
                 Some(editor) => edited(open, editor, chat.can_save(open, editor, settings)),
                 None => user(open, view, can_edit),
@@ -55,11 +63,14 @@ pub fn view<'a>(
         (view.message.id, framed(element, is_match))
     }))
     .spacing(STYLE.padding - 2.0 * FRAME)
-    .width(Length::Fill)
-    .max_width(MAX_WIDTH + 2.0 * FRAME);
+    .width(Length::Fill.max(MAX_WIDTH + 2.0 * FRAME));
     selectable::area(open.id, chat.focused, messages, |text| {
         Message::Chat(Action::Copy(text))
     })
+}
+
+fn body<'a>(text: impl IntoFragment<'a>) -> selectable::Text<'a, Message> {
+    selectable::Text::plain(text, STYLE.chat_text_size).line_height(LINE_HEIGHT)
 }
 
 /// The frame is always there, so nothing moves when the highlight ends.
@@ -67,11 +78,11 @@ fn framed(message: Element<'_, Message>, is_match: bool) -> Element<'_, Message>
     let mut frame = container(message).padding(FRAME);
     if is_match {
         frame = frame.id(MATCH_ID).style(|theme: &Theme| {
-            let accent = theme.extended_palette().primary.base.color;
+            let accent = theme.palette().primary.base.color;
             container::Style::default().border(border::rounded(8).color(accent).width(2))
         });
     }
-    frame.into()
+    frame.boxed()
 }
 
 fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Element<'a, Message> {
@@ -79,39 +90,37 @@ fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Elemen
     // There may be only attachments.
     let has_text = !text.trim().is_empty();
     let bubble = has_text.then(|| {
-        container(selectable::Text::plain(text, STYLE.text_size))
-            .padding([8.0, 12.0])
+        container(body(text))
+            .padding([10.0, 16.0])
             .style(|theme: &Theme| {
-                let weak = theme.extended_palette().background.weak;
+                let weak = theme.palette().background.weak;
                 container::background(weak.color)
                     .color(weak.text)
-                    .border(border::rounded(10))
+                    .border(border::rounded(18))
             })
     });
     let files = attachments::sent(open, &view.message.attachments);
     let edit = can_edit.then(|| {
-        small_button("Edit")
-            .style(button::text)
-            .on_press(Message::Chat(Action::EditMessage(view.message.id)))
+        let edit = Message::Chat(Action::EditMessage(view.message.id));
+        icon_button(icons::EDIT, "Edit", Some(edit))
     });
-    container(
-        column![
-            files,
-            bubble,
-            row![
-                edit,
-                has_text.then(|| copy_button(view)),
-                small_button(ReplyAction::SaveMarkdown.to_string())
-                    .style(button::text)
-                    .on_press(save(ReplyAction::SaveMarkdown, &view.message)),
-            ]
-        ]
-        .align_x(Alignment::End)
-        .spacing(2.0),
+    let save = save(ReplyAction::SaveMarkdown, &view.message);
+    let actions = row![
+        edit,
+        has_text.then(|| copy_button(view)),
+        icon_button(icons::SAVE, ReplyAction::SaveMarkdown.label(), Some(save)),
+    ];
+    let message = container(
+        column![files, bubble, space().height(icons::BUTTON)]
+            .align_x(Alignment::End)
+            .spacing(2.0),
     )
     .align_right(Length::Fill)
-    .padding(iced::Padding::ZERO.left(USER_INDENT))
-    .into()
+    .padding(iced::Padding::ZERO.left(USER_INDENT));
+    let actions = container(actions)
+        .align_right(Length::Fill)
+        .align_bottom(Length::Fill);
+    hover(message, actions).boxed()
 }
 
 /// The user's message while it is edited.
@@ -126,68 +135,94 @@ fn edited<'a>(open: &'a OpenChat, editor: &'a Editor, can_save: bool) -> Element
         .on_action(|action| Message::Chat(Action::EditorInput(action)));
     // A field with a limit keeps the wheel from scrolling the chat.
     let field = if composer::is_long(&editor.text) {
-        field.max_height(composer::MAX_HEIGHT)
+        field.height(Length::Fit.max(composer::MAX_HEIGHT))
     } else {
         field
     };
     let attachments = attachments::edited(open, &editor.attachments);
     let buttons = row![
         small_button("Cancel")
-            .style(button::secondary)
+            .style(secondary)
             .on_press(Message::Chat(Action::CancelEdit)),
         small_button("Save & send")
             .on_press_maybe(can_save.then_some(Message::Chat(Action::SaveEdit))),
     ]
     .spacing(STYLE.spacing);
     container(
-        column![without_shortcuts(field), attachments, buttons]
+        column![editor_without_shortcuts(field), attachments, buttons]
             .align_x(Alignment::End)
             .spacing(STYLE.spacing),
     )
     .padding(iced::Padding::ZERO.left(USER_INDENT))
-    .into()
+    .boxed()
 }
 
-fn reply<'a>(view: &'a MessageView, can_retry: bool, style: &ReplyStyle) -> Element<'a, Message> {
+/// Its actions show while the mouse is over it, those of the last one always.
+fn reply<'a>(
+    view: &'a MessageView,
+    is_last: bool,
+    can_retry: bool,
+    style: &ReplyStyle,
+) -> Element<'a, Message> {
     let text = view.message.text();
     let has_text = !text.trim().is_empty();
     let content = has_text.then(|| {
         if view.content.items().is_empty() {
             // For example only HTML, which iced's Markdown leaves out.
-            selectable::Text::plain(text, STYLE.text_size).into()
+            body(text).boxed()
         } else {
             markdown::view(view, style)
         }
     });
     let retry = can_retry.then(|| {
-        let label = if view.has_failed() {
-            "Retry"
+        let retry = Message::Chat(Action::Retry);
+        if view.has_failed() {
+            let button = small_button("Retry").style(secondary);
+            button.on_press(retry).boxed()
         } else {
-            "Regenerate"
-        };
-        small_button(label)
-            .style(button::secondary)
-            .on_press(Message::Chat(Action::Retry))
+            icon_button(icons::REGENERATE, "Regenerate", Some(retry))
+        }
     });
-    let usage = usage_line(view.message.model.as_deref(), view.message.usage).map(muted);
+    let usage = usage_line(view.message.model.as_deref(), view.message.usage);
+    let usage = usage.map(|usage| {
+        let usage = muted(usage).wrapping(text::Wrapping::None);
+        usage.ellipsis(text::Ellipsis::Middle)
+    });
     // While it streams, the store is behind.
     let more = (has_text && !view.is_streaming()).then(|| {
-        menu(REPLY_MENU_ID, "⋯", ReplyAction::ALL, |action| {
-            save(action, &view.message)
-        })
+        menu(
+            REPLY_MENU_ID,
+            icons::MORE,
+            "More",
+            ReplyAction::ALL,
+            |action| save(action, &view.message),
+        )
     });
-    let footer = row![usage, has_text.then(|| copy_button(view)), retry, more]
-        .align_y(Alignment::Center)
+    let actions = row![has_text.then(|| copy_button(view)), retry, more]
+        .height(icons::BUTTON)
+        .align_y(Alignment::Center);
+    let (shown, on_hover) = if is_last {
+        (Some(actions), None)
+    } else {
+        (None, Some(actions))
+    };
+    let footer = row![
+        // The two buttons that may be there.
+        shown.unwrap_or_else(|| row![space().width(2.0 * icons::BUTTON)]),
+        container(usage).align_right(Length::Fill),
+    ]
+    .height(icons::BUTTON)
+    .spacing(STYLE.spacing)
+    .align_y(Alignment::Center);
+    let message = column![thinking(view), content, status(view, has_text), footer]
         .spacing(STYLE.spacing)
-        .wrap();
-    column![thinking(view), content, status(view, has_text), footer]
-        .spacing(STYLE.spacing)
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fill);
+    // Also for the last one, so that it keeps its state when another follows.
+    hover(message, container(on_hover).align_bottom(Length::Fill)).boxed()
 }
 
 /// The collapsed or expanded section above the answer.
-fn thinking(view: &MessageView) -> Option<Column<'_, Message>> {
+fn thinking(view: &MessageView) -> Option<Column<Element<'_, Message>>> {
     let thinking = view.message.thinking();
     if thinking.trim().is_empty() {
         return None;
@@ -199,8 +234,7 @@ fn thinking(view: &MessageView) -> Option<Column<'_, Message>> {
         .padding([2.0, 0.0])
         .on_press(Message::Chat(Action::ToggleThinking(view.message.id)));
     let content = view.thinking_open.then(|| {
-        let thinking = selectable::Text::plain(thinking, STYLE.text_size)
-            .color(|theme| theme.extended_palette().secondary.base.color);
+        let thinking = body(thinking).color(|theme| theme.palette().secondary.base.color);
         container(thinking).padding(iced::Padding::ZERO.left(STYLE.padding))
     });
     Some(column![toggle, content].spacing(STYLE.spacing))
@@ -222,16 +256,12 @@ fn status(view: &MessageView, has_text: bool) -> Option<Element<'_, Message>> {
             let (sentence, details) = split_error(error);
             let details = details.map(|details| {
                 selectable::Text::plain(details, STYLE.small_text_size)
-                    .color(|theme| theme.extended_palette().secondary.base.color)
+                    .color(|theme| theme.palette().secondary.base.color)
             });
             return Some(
-                column![
-                    selectable::Text::plain(sentence, STYLE.text_size)
-                        .color(|theme| theme.palette().danger),
-                    details,
-                ]
-                .spacing(2.0)
-                .into(),
+                column![body(sentence).color(|theme| theme.seed().danger), details,]
+                    .spacing(2.0)
+                    .boxed(),
             );
         }
         MessageStatus::Stopped => "Stopped",
@@ -239,7 +269,7 @@ fn status(view: &MessageView, has_text: bool) -> Option<Element<'_, Message>> {
         MessageStatus::Complete if !has_text => "The model sent no text.",
         MessageStatus::Streaming | MessageStatus::Complete => return None,
     };
-    Some(muted(line).into())
+    Some(muted(line).boxed())
 }
 
 /// In the menu of a reply; the first also below the own messages.
@@ -253,12 +283,18 @@ impl ReplyAction {
     const ALL: [Self; 2] = [Self::SaveMarkdown, Self::ExportPdf];
 }
 
-impl fmt::Display for ReplyAction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl ReplyAction {
+    fn label(self) -> &'static str {
+        match self {
             Self::SaveMarkdown => "Save as Markdown",
             Self::ExportPdf => "Export PDF",
-        })
+        }
+    }
+}
+
+impl fmt::Display for ReplyAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
     }
 }
 
@@ -272,10 +308,9 @@ fn save(action: ReplyAction, message: &ChatMessage) -> Message {
 }
 
 fn copy_button(view: &MessageView) -> Element<'_, Message> {
-    small_button("Copy")
-        .style(button::text)
-        .on_press_with(|| Message::Chat(Action::Copy(view.message.text().into_owned())))
-        .into()
+    icon_button_with(icons::COPY, "Copy", || {
+        Message::Chat(Action::Copy(view.message.text().into_owned()))
+    })
 }
 
 /// "model · 1.2k in · 340 out"; `None` if the provider reported nothing.

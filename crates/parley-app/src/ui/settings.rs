@@ -5,12 +5,13 @@ mod providers;
 
 use std::path::Path;
 
-use iced::widget::{Column, button, checkbox, column, pick_list, row, scrollable, space, text};
+use iced::Widget;
+use iced::widget::{Column, button, checkbox, column, pick_list, row, space, text};
 use iced::{Alignment, Element, Length};
 use parley_core::settings::{FontSettings, Settings, ThemePreference};
 
 use super::map_events::without_wheel;
-use super::style::STYLE;
+use super::style::{STYLE, scrolled, slot};
 use super::{MainView, about, fonts};
 use crate::app::{Message, WindowKind};
 
@@ -38,27 +39,29 @@ pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
         .save_error
         .map(|e| text(format!("Could not save settings: {e}")).size(STYLE.small_text_size));
 
-    scrollable(
+    scrolled(
         column![
-            header,
-            save_error,
-            appearance(view.settings),
-            window(view),
-            new_chats::view(view),
-            providers::view(view.providers, view.settings),
-            downloads(view),
-            diagnostics(view.log_dir),
-            about_section(),
+            slot(Some(header), STYLE.padding),
+            slot(save_error, STYLE.padding),
+            slot(Some(appearance(view.settings)), STYLE.padding),
+            slot(Some(window(view)), STYLE.padding),
+            slot(new_chats::view(view), STYLE.padding),
+            column![
+                providers::view(view.providers, view.settings),
+                downloads(view),
+                diagnostics(view.log_dir),
+                about_section(),
+            ]
+            .spacing(STYLE.padding),
         ]
-        .spacing(STYLE.padding)
         .padding(STYLE.padding),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .into()
+    .boxed()
 }
 
-fn section(title: &str) -> Column<'_, Message> {
+fn section(title: &str) -> Column<Element<'_, Message>> {
     column![text(title).size(STYLE.heading_size)].spacing(STYLE.spacing)
 }
 
@@ -66,67 +69,70 @@ fn section(title: &str) -> Column<'_, Message> {
 const LABEL_WIDTH: f32 = 100.0;
 const FONT_LIST_HEIGHT: f32 = 300.0;
 
-fn appearance(settings: &Settings) -> Column<'_, Message> {
+fn appearance(settings: &Settings) -> Column<Element<'_, Message>> {
     let line = |label, list: Element<'static, Message>| {
         row![text(label).size(STYLE.text_size).width(LABEL_WIDTH), list]
             .spacing(STYLE.spacing)
             .align_y(Alignment::Center)
     };
     let theme = pick_list(
-        ThemePreference::ALL,
         Some(settings.theme),
-        Message::ThemeChanged,
+        ThemePreference::ALL,
+        ThemePreference::to_string,
     )
+    .on_select(Message::ThemeChanged)
     .text_size(STYLE.text_size);
     let choices = fonts::choices();
     let current = settings.fonts.clone();
     let chat = pick_list(
-        &choices.chat[..],
         fonts::chosen(&choices.chat, current.chat.as_deref()),
-        {
-            let current = current.clone();
-            move |choice: fonts::Choice| {
-                Message::FontsChanged(FontSettings {
-                    chat: choice.name,
-                    ..current.clone()
-                })
-            }
-        },
+        &choices.chat[..],
+        fonts::Choice::to_string,
     )
-    .menu_height(FONT_LIST_HEIGHT)
-    .text_size(STYLE.text_size);
-    let code = pick_list(
-        &choices.code[..],
-        fonts::chosen(&choices.code, current.code.as_deref()),
-        move |choice: fonts::Choice| {
+    .on_select({
+        let current = current.clone();
+        move |choice| {
             Message::FontsChanged(FontSettings {
-                code: choice.name,
+                chat: choice.name,
                 ..current.clone()
             })
-        },
+        }
+    })
+    .menu_height(Length::Fit.max(FONT_LIST_HEIGHT))
+    .text_size(STYLE.text_size);
+    let code = pick_list(
+        fonts::chosen(&choices.code, current.code.as_deref()),
+        &choices.code[..],
+        fonts::Choice::to_string,
     )
-    .menu_height(FONT_LIST_HEIGHT)
+    .on_select(move |choice| {
+        Message::FontsChanged(FontSettings {
+            code: choice.name,
+            ..current.clone()
+        })
+    })
+    .menu_height(Length::Fit.max(FONT_LIST_HEIGHT))
     .text_size(STYLE.text_size);
     section("Appearance")
-        .push(line("Theme", theme.into()))
-        .push(line("Chat font", without_wheel(chat)))
-        .push(line("Code font", without_wheel(code)))
+        .push(line("Theme", without_wheel(theme)).boxed())
+        .push(line("Chat font", without_wheel(chat)).boxed())
+        .push(line("Code font", without_wheel(code)).boxed())
 }
 
-fn window<'a>(view: &MainView<'a>) -> Option<Column<'a, Message>> {
+fn window<'a>(view: &MainView<'a>) -> Option<Column<Element<'a, Message>>> {
     let content: Element<'a, Message> = match view.window_section {
         WindowSection::KeepRunning => checkbox(view.settings.keep_running)
             .label(KEEP_RUNNING_LABEL)
             .text_size(STYLE.text_size)
             .on_toggle(Message::KeepRunningChanged)
-            .into(),
-        WindowSection::NoTray => text(NO_TRAY_HINT).size(STYLE.small_text_size).into(),
+            .boxed(),
+        WindowSection::NoTray => text(NO_TRAY_HINT).size(STYLE.small_text_size).boxed(),
         WindowSection::Hidden => return None,
     };
     Some(section("Window").push(content))
 }
 
-fn downloads<'a>(view: &MainView<'a>) -> Column<'a, Message> {
+fn downloads<'a>(view: &MainView<'a>) -> Column<Element<'a, Message>> {
     let folder = view.downloads.folder(view.settings);
     section("Downloads").push(super::downloads::settings(
         view.settings.downloads.mode,
@@ -134,22 +140,24 @@ fn downloads<'a>(view: &MainView<'a>) -> Column<'a, Message> {
     ))
 }
 
-fn diagnostics(log_dir: &Path) -> Column<'_, Message> {
+fn diagnostics(log_dir: &Path) -> Column<Element<'_, Message>> {
     section("Diagnostics")
-        .push(text("Log folder").size(STYLE.text_size))
+        .push(text("Log folder").size(STYLE.text_size).boxed())
         .push(
             text(log_dir.to_string_lossy())
                 .size(STYLE.small_text_size)
-                .wrapping(text::Wrapping::WordOrGlyph),
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .boxed(),
         )
 }
 
-fn about_section<'a>() -> Column<'a, Message> {
+fn about_section<'a>() -> Column<Element<'a, Message>> {
     section("About")
-        .push(text(about::VERSION_LABEL).size(STYLE.text_size))
-        .push(text(about::COPYRIGHT).size(STYLE.small_text_size))
+        .push(text(about::VERSION_LABEL).size(STYLE.text_size).boxed())
+        .push(text(about::COPYRIGHT).size(STYLE.small_text_size).boxed())
         .push(
             button(text(about::TITLE).size(STYLE.text_size))
-                .on_press(Message::ShowWindow(WindowKind::About)),
+                .on_press(Message::ShowWindow(WindowKind::About))
+                .boxed(),
         )
 }

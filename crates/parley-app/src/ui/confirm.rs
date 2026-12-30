@@ -1,11 +1,12 @@
 //! A dialog that asks before something that cannot be undone.
 
+use iced::Widget;
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
 use iced::widget::{button, center, column, container, opaque, row, space, text};
-use iced::{Border, Color, Element, Theme};
+use iced::{Border, Color, Element, Length, Theme};
 
-use super::style::STYLE;
+use super::style::{STYLE, secondary};
 use crate::app::Message;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +69,7 @@ pub fn view(dialog: &Confirm) -> Element<'_, Message> {
             .style(move |theme: &Theme, status| {
                 let style = style(theme, status);
                 let color = if focused {
-                    theme.palette().text
+                    theme.seed().text
                 } else {
                     Color::TRANSPARENT
                 };
@@ -90,7 +91,7 @@ pub fn view(dialog: &Confirm) -> Element<'_, Message> {
         text(dialog.details).size(STYLE.text_size),
         row![
             space::horizontal(),
-            button("Cancel", Choice::Cancel, button::secondary),
+            button("Cancel", Choice::Cancel, secondary),
             button(dialog.confirm, Choice::Confirm, button::danger),
         ]
         .spacing(STYLE.spacing),
@@ -99,13 +100,14 @@ pub fn view(dialog: &Confirm) -> Element<'_, Message> {
     opaque(
         center(
             container(card)
-                .max_width(440)
+                .width(Length::Fit.max(440))
                 .padding(STYLE.padding)
                 .style(container::bordered_box),
         )
         .padding(STYLE.padding)
         .style(|_| container::background(Color::BLACK.scale_alpha(0.5))),
     )
+    .boxed()
 }
 
 #[cfg(test)]

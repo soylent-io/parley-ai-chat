@@ -1,5 +1,6 @@
 //! Files in the composer and in messages, and what covers the chat for them.
 
+use iced::Widget;
 use iced::widget::{Row, button, center, column, container, image, mouse_area, opaque, row, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Theme, border};
 use parley_core::domain::{Attachment, AttachmentId, AttachmentKind};
@@ -36,14 +37,14 @@ fn remove<'a>(action: Action) -> Element<'a, Message> {
     small_button("×")
         .style(button::text)
         .on_press(Message::Chat(action))
-        .into()
+        .boxed()
 }
 
 fn save(file: &Attachment) -> Element<'_, Message> {
     small_button("Save")
         .style(button::text)
         .on_press_with(|| save_message(Subject::Attachment(Box::new(file.clone()))))
-        .into()
+        .boxed()
 }
 
 /// Of a message while it is edited.
@@ -65,14 +66,14 @@ pub fn sent<'a>(open: &'a OpenChat, ids: &[AttachmentId]) -> Option<Element<'a, 
                 .padding(0)
                 .style(button::text)
                 .on_press(Message::Chat(Action::OpenPreview(file.attachment.id)))
-                .into(),
+                .boxed(),
             Thumbnail::None => boxed(file_label(&file.attachment).push(save(&file.attachment))),
         })
         .collect();
     (!elements.is_empty()).then(|| wrapped(elements))
 }
 
-fn file_label(file: &Attachment) -> Row<'_, Message> {
+fn file_label(file: &Attachment) -> Row<Element<'_, Message>> {
     let size = format::size(file.byte_size);
     label(Some(file.kind), &file.file_name, size, None)
 }
@@ -82,21 +83,21 @@ fn thumbnail(handle: Option<&image::Handle>) -> Element<'_, Message> {
     container(handle.map(ThumbnailImage::new))
         .center(THUMBNAIL)
         .style(container::rounded_box)
-        .into()
+        .boxed()
 }
 
 fn wrapped<'a>(elements: impl IntoIterator<Item = Element<'a, Message>>) -> Element<'a, Message> {
     Row::with_children(elements)
         .spacing(STYLE.spacing)
         .wrap()
-        .into()
+        .boxed()
 }
 
-fn boxed(content: Row<'_, Message>) -> Element<'_, Message> {
+fn boxed(content: Row<Element<'_, Message>>) -> Element<'_, Message> {
     container(content.spacing(STYLE.spacing).align_y(Alignment::Center))
         .padding([4.0, 8.0])
         .style(container::rounded_box)
-        .into()
+        .boxed()
 }
 
 fn label<'a>(
@@ -104,7 +105,7 @@ fn label<'a>(
     name: &str,
     details: String,
     source: Option<&'a str>,
-) -> Row<'a, Message> {
+) -> Row<Element<'a, Message>> {
     let badge = kind.map(|kind| {
         muted(match kind {
             AttachmentKind::Image => "IMG",
@@ -135,7 +136,7 @@ fn short_name(name: &str) -> String {
 pub fn drop_target<'a>() -> Element<'a, Message> {
     center(text("Drop files to attach").size(STYLE.title_size))
         .style(|theme: &Theme| {
-            let palette = theme.extended_palette();
+            let palette = theme.palette();
             let background = Color {
                 a: 0.9,
                 ..palette.background.base.color
@@ -143,7 +144,7 @@ pub fn drop_target<'a>() -> Element<'a, Message> {
             container::background(background)
                 .border(border::width(2).color(palette.primary.base.color))
         })
-        .into()
+        .boxed()
 }
 
 /// A click anywhere else than on Save closes it.
@@ -159,8 +160,8 @@ pub fn preview<'a>(open: &'a OpenChat, preview: &'a Preview) -> Element<'a, Mess
         .align_x(Alignment::Center);
     let content = center(content)
         .padding(STYLE.padding)
-        .style(|theme: &Theme| container::background(theme.palette().background));
-    opaque(mouse_area(content).on_press(Message::Chat(Action::ClosePreview)))
+        .style(|theme: &Theme| container::background(theme.seed().background));
+    opaque(mouse_area(content).on_press(Message::Chat(Action::ClosePreview))).boxed()
 }
 
 /// A long name leaves room for the button.
@@ -170,7 +171,7 @@ fn caption<'a>(name: &'a str, save: Option<Element<'a, Message>>) -> Element<'a,
         .align_y(Alignment::Center)
         .wrap()
         .align_x(Alignment::Center)
-        .into()
+        .boxed()
 }
 
 #[cfg(test)]
@@ -188,7 +189,7 @@ mod tests {
             let mut ui = Simulator::with_size(
                 iced::Settings::default(),
                 Size::new(420.0, 300.0),
-                caption(name, Some(save.into())),
+                caption(name, Some(save.boxed())),
             );
             ui.find("Save").unwrap().visible_bounds().unwrap()
         };

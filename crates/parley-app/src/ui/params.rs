@@ -1,6 +1,7 @@
 //! Controls for the generation parameters a model supports.
 
-use iced::widget::{Row, column, row, slider, text_input};
+use iced::Widget;
+use iced::widget::{Row, column, container, row, slider, text_input};
 use iced::{Alignment, Element};
 use parley_core::chat::Target;
 use parley_core::llm::{Params, ReasoningEffort, effective_params};
@@ -24,20 +25,25 @@ pub fn view<'a>(
     let model = target.model;
     let capabilities = models.capabilities(target.endpoint, model.unwrap_or_default());
     let effective = effective_params(&params, &capabilities);
-    let controls = Row::new()
-        .push(
-            capabilities
-                .temperature
-                .then(|| temperature(params, capabilities.temperature_limit(), on_pick)),
-        )
-        .push(max_tokens(params, capabilities.max_output_tokens, on_pick))
-        .push((!capabilities.reasoning.is_empty()).then(|| {
-            let efforts = capabilities.reasoning.iter().copied();
-            reasoning(params, efforts, effective.reasoning, on_pick)
-        }))
-        .spacing(2.0 * STYLE.spacing)
-        .align_y(Alignment::Center)
-        .wrap();
+    let temperature = capabilities
+        .temperature
+        .then(|| temperature(params, capabilities.temperature_limit(), on_pick));
+    let max_tokens = max_tokens(params, capabilities.max_output_tokens, on_pick);
+    let reasoning = (!capabilities.reasoning.is_empty()).then(|| {
+        let efforts = capabilities.reasoning.iter().copied();
+        reasoning(params, efforts, effective.reasoning, on_pick)
+    });
+    let beside = iced::Padding::ZERO.right(2.0 * STYLE.spacing);
+    let temperature = temperature.map(|temperature| container(temperature).padding(beside));
+    let controls = row![
+        // Always there, so the field keeps its focus.
+        container(temperature),
+        container(max_tokens).padding(beside),
+        reasoning
+    ]
+    .align_y(Alignment::Center)
+    .wrap()
+    .vertical_spacing(2.0 * STYLE.spacing);
     let discouraged =
         effective.temperature.is_some() && model.is_some_and(prefers_default_temperature);
     column![
@@ -46,10 +52,10 @@ pub fn view<'a>(
         discouraged.then(|| small("Gemini 3 recommends the default temperature")),
     ]
     .spacing(STYLE.spacing / 2.0)
-    .into()
+    .boxed()
 }
 
-fn labeled<'a>(label: &'a str, controls: Row<'a, Message>) -> Element<'a, Message> {
+fn labeled<'a>(label: &'a str, controls: Row<Element<'a, Message>>) -> Element<'a, Message> {
     row![
         small(label),
         controls
@@ -58,14 +64,14 @@ fn labeled<'a>(label: &'a str, controls: Row<'a, Message>) -> Element<'a, Messag
     ]
     .spacing(STYLE.spacing)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 fn choice(label: &str, is_chosen: bool, message: Message) -> Element<'_, Message> {
     small_button(label)
         .style(toggle_style(is_chosen))
         .on_press(message)
-        .into()
+        .boxed()
 }
 
 fn temperature<'a>(
@@ -104,7 +110,7 @@ fn max_tokens<'a>(
     on_pick: fn(Pick) -> Message,
 ) -> Element<'a, Message> {
     let value = params.max_tokens.map_or_default(|n| n.to_string());
-    let field = text_input(UNSET, &value)
+    let field = text_input(UNSET, value)
         .size(STYLE.small_text_size)
         .width(NUMBER_WIDTH)
         .on_input(move |text| {

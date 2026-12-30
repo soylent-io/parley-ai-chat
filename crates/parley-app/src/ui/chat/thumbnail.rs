@@ -1,11 +1,11 @@
 //! A small image in a long list.
 
 use iced::advanced::image::{Handle, Image, Renderer as _};
-use iced::advanced::layout::{Layout, Limits, Node};
+use iced::advanced::layout::{Layout, Limits};
 use iced::advanced::renderer::Style;
-use iced::advanced::widget::Tree;
+use iced::advanced::widget::{Meta, Tree};
 use iced::advanced::{Widget, mouse};
-use iced::{Element, Length, Rectangle, Renderer, Size, Theme};
+use iced::{Length, Rectangle, Renderer, Size, Theme};
 
 /// Fits an image into the space there is, without enlarging it.
 ///
@@ -30,13 +30,15 @@ impl<'a> Thumbnail<'a> {
     }
 }
 
+impl Meta for Thumbnail<'_> {}
+
 impl<Message> Widget<Message, Theme, Renderer> for Thumbnail<'_> {
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Shrink, Length::Shrink)
+        Size::new(Length::Fit, Length::Fit)
     }
 
-    fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, limits: &Limits) -> Node {
-        Node::new(Self::size(self, limits.max()))
+    fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &Limits) {
+        tree.size = Self::size(self, limits.bounds());
     }
 
     fn draw(
@@ -45,7 +47,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Thumbnail<'_> {
         renderer: &mut Renderer,
         _theme: &Theme,
         _style: &Style,
-        layout: Layout<'_>,
+        layout: Layout,
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
@@ -53,12 +55,6 @@ impl<Message> Widget<Message, Theme, Renderer> for Thumbnail<'_> {
         if let Some(visible) = bounds.intersection(viewport) {
             renderer.draw_image(Image::new(self.0.clone()), bounds, visible);
         }
-    }
-}
-
-impl<'a, Message> From<Thumbnail<'a>> for Element<'a, Message> {
-    fn from(thumbnail: Thumbnail<'a>) -> Self {
-        Self::new(thumbnail)
     }
 }
 

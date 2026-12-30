@@ -1,10 +1,11 @@
 //! About window: version, license and third-party licenses.
 
-use iced::widget::{button, column, scrollable, text};
+use iced::Widget;
+use iced::widget::{button, column, text};
 use iced::{Element, Length};
 
 use super::APP_NAME;
-use super::style::STYLE;
+use super::style::{STYLE, scrolled};
 use crate::app::{Message, WindowKind};
 
 /// Window title.
@@ -39,25 +40,27 @@ const THIRD_PARTY: &[&str] = &[
     "rfd — MIT",
     "Inter font — OFL-1.1",
     "JetBrains Mono font — OFL-1.1",
+    "Lucide icons — ISC AND MIT",
 ];
 
-/// The fonts' license asks for its text in each copy.
-const FONT_LICENSES: [&str; 2] = [
+/// These ask for their text in each copy.
+const FONT_LICENSES: [&str; 3] = [
     include_str!("../../assets/fonts/Inter-OFL.txt"),
     include_str!("../../assets/fonts/JetBrainsMono-OFL.txt"),
+    include_str!("../../assets/fonts/Lucide-LICENSE.txt"),
 ];
 
 pub fn view<'a>() -> Element<'a, Message> {
     let licenses = THIRD_PARTY.iter().fold(
         column![text("Third-party licenses").size(STYLE.text_size)].spacing(2),
-        |col, line| col.push(text(*line).size(STYLE.small_text_size)),
+        |col, line| col.push(text(*line).size(STYLE.small_text_size).boxed()),
     );
     let fonts = FONT_LICENSES.iter().fold(
-        column![text("Font licenses").size(STYLE.text_size)].spacing(STYLE.spacing),
-        |col, license| col.push(text(*license).size(STYLE.small_text_size)),
+        column![text("Font and icon licenses").size(STYLE.text_size)].spacing(STYLE.spacing),
+        |col, license| col.push(text(*license).size(STYLE.small_text_size).boxed()),
     );
     // Scrolls rather than clipping where text is larger than expected.
-    scrollable(
+    scrolled(
         column![
             text(APP_NAME).size(STYLE.title_size),
             text(VERSION_LABEL).size(STYLE.text_size),
@@ -72,5 +75,5 @@ pub fn view<'a>() -> Element<'a, Message> {
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .into()
+    .boxed()
 }

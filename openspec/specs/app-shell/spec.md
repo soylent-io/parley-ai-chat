@@ -141,7 +141,7 @@ The application SHALL fall back to software rendering when hardware-accelerated 
 - **THEN** the main window is shown using software rendering and a warning is logged
 
 ### Requirement: About window
-About SHALL open a small window titled "About Parley" with the app name, version, license, third-party licenses and a Close button. Opening it SHALL NOT open or focus the main window.
+About SHALL open a small window titled "About Parley" with the app name, version, license, third-party licenses and a Close button. Opening it SHALL NOT open or focus the main window. On macOS "About Parley" in the app menu SHALL open it.
 
 #### Scenario: Open About
 - **WHEN** the user presses About

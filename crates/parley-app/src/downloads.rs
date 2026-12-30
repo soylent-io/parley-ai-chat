@@ -69,6 +69,12 @@ impl SessionFormat {
     }
 }
 
+impl SessionFormat {
+    pub fn export_label(self) -> String {
+        format!("Export as {self}")
+    }
+}
+
 impl std::fmt::Display for SessionFormat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
