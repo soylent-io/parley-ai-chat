@@ -20,9 +20,7 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSMenuItem, NSRunningApplication, NSScreen,
     NSWorkspace,
 };
-use objc2_foundation::{
-    MainThreadMarker, NSDictionary, NSNumber, NSProcessInfo, NSRect, NSString, NSUserDefaults,
-};
+use objc2_foundation::{MainThreadMarker, NSProcessInfo, NSRect, NSString};
 
 /// Events forwarded from the application delegate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,20 +88,6 @@ unsafe fn add_method(class: &AnyClass, sel: Sel, imp: ffi::IMP, types: &str) {
     }
 }
 
-/// `AppKit`'s animation for opening a window holds the window, with its picture, for
-/// ever: 5 to 10 MB each time one is closed.
-fn keep_no_closed_windows() {
-    let key = NSString::from_str("NSAutomaticWindowAnimationsEnabled");
-    let off = NSNumber::new_bool(false);
-    // SAFETY: a number is an object; documented NSUserDefaults methods. The setting is
-    // for this run only.
-    unsafe {
-        let off: Retained<AnyObject> = Retained::cast(off);
-        let settings = NSDictionary::from_vec(&[&*key], vec![off]);
-        NSUserDefaults::standardUserDefaults().registerDefaults(&settings);
-    }
-}
-
 /// Adds the hooks to winit's application delegate and names the app menu's entries
 /// after `name`. Call once, after the event loop exists and before it runs (e.g. from
 /// iced's boot).
@@ -114,7 +98,6 @@ pub fn install_app_hooks(name: &str, handler: impl Fn(AppEvent) + Send + Sync + 
     // winit takes it for the menu. Only an app bundle has the right one.
     // SAFETY: documented NSProcessInfo method, called on the main thread.
     unsafe { NSProcessInfo::processInfo().setProcessName(&NSString::from_str(name)) };
-    keep_no_closed_windows();
     replace_about_panel();
     let Some(class) = AnyClass::get(WINIT_DELEGATE_CLASS) else {
         tracing::warn!("winit application delegate not found; Dock reopen and Quit hooks disabled");
