@@ -181,6 +181,10 @@ async fn edit_stays_with_its_chat() {
     assert!(f.take_effects().contains(&Effect::FocusComposer));
     f.reopen_window();
     assert!(f.take_effects().contains(&Effect::FocusEditor));
+    let main = f.open_settings();
+    let settings = std::mem::replace(&mut f.window, main);
+    f.send(Message::CloseRequested(settings));
+    assert_eq!(f.take_effects(), [Effect::FocusEditor]);
     f.send(Message::Sidebar(sidebar::Action::ConfirmDelete(first)));
     f.until(|f| f.app.chat().open_chat().is_none_or(|o| o.id != first))
         .await;

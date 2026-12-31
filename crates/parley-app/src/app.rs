@@ -584,6 +584,13 @@ impl App {
         match message {
             Message::Core(event) => self.on_core_event(event),
             Message::ChatsOpened(result) => self.chats_opened(result),
+            // AppKit brings the windows forward in their order.
+            Message::Reopen
+                if self.open_window(WindowKind::Main).is_some()
+                    && !self.is_last(WindowKind::Main) =>
+            {
+                vec![]
+            }
             Message::Activate | Message::Reopen => self.show(WindowKind::Main),
             Message::TerminateRequested => {
                 self.terminate_pending = true;
@@ -727,10 +734,12 @@ impl App {
     fn window_opened(&mut self, kind: WindowKind, id: window::Id) -> Vec<Effect> {
         self.windows.set(kind, WindowState::Open(id));
         if kind == WindowKind::Settings && matches!(self.chats, Chats::Failed(_)) {
-            let mut effects = self.replace_settings(id);
+            // First: opening the main window remembers the active app again.
+            let mut effects = Vec::new();
             if self.background {
                 effects.push(Effect::ReturnFocus);
             }
+            effects.extend(self.replace_settings(id));
             return effects;
         }
         let mut effects = vec![Effect::SetWindowIcon(id)];
@@ -1223,7 +1232,7 @@ impl App {
             on_close_requested(self.os, keep_running, self.has_tray()) == CloseAction::Quit
         } else {
             // The setting may have changed since the main window was closed.
-            !keep_running && kind.is_some_and(|kind| self.is_last(kind))
+            !self.settings.keep_running && kind.is_some_and(|kind| self.is_last(kind))
         };
         if quits {
             self.quit()
@@ -1254,8 +1263,13 @@ impl App {
             return vec![];
         };
         self.windows.set(kind, WindowState::Closed);
-        if kind != WindowKind::Main {
-            return vec![];
+        match kind {
+            WindowKind::Main => {}
+            // The button that opened it took the focus.
+            WindowKind::Settings if self.open_window(WindowKind::Main).is_some() => {
+                return self.show_chat(Chat::refocus);
+            }
+            WindowKind::Settings | WindowKind::About => return vec![],
         }
         self.save_geometry();
         // Before the width of the window is forgotten.
@@ -2445,6 +2459,25 @@ mod tests {
             assert_eq!(app.window(WindowKind::Settings), WindowState::Closed);
         }
         assert_eq!(app.window(WindowKind::Main), WindowState::Open(main));
+        assert_eq!(app.lifecycle, Lifecycle::Running);
+    }
+
+    #[test]
+    fn dock_click_keeps_the_order_of_the_windows() {
+        let (mut app, _dir) = app_on(Os::MacOs);
+        let main = open(&mut app);
+        let id = open_settings(&mut app);
+        assert_eq!(app.update(Message::Reopen), []);
+        app.update(Message::CloseRequested(id));
+        assert_eq!(app.update(Message::Reopen), [Effect::FocusWindow(main)]);
+    }
+
+    #[test]
+    fn closing_about_without_chats_keeps_running() {
+        let (mut app, _dir) = app();
+        app.update(Message::ChatsOpened(Err("broken".into())));
+        open_about(&mut app);
+        app.update(Message::CloseWindow(WindowKind::About));
         assert_eq!(app.lifecycle, Lifecycle::Running);
     }
 

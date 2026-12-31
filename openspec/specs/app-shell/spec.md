@@ -31,6 +31,10 @@ Closing the main window SHALL destroy the window and release its rendering resou
 - **WHEN** the window was closed on macOS and the user clicks the Dock icon
 - **THEN** the main window opens with its previous size and position and shows the chat it showed before
 
+#### Scenario: Dock icon with several windows
+- **WHEN** the main window and the Settings or About window are open and the user clicks the Dock icon
+- **THEN** the windows come forward in the order they had
+
 #### Scenario: Reopen after close
 - **WHEN** the window was closed and the user launches the application again
 - **THEN** the running instance opens its main window and no second instance remains
