@@ -13,7 +13,6 @@ use iced::{Alignment, Element, Length, Theme, border};
 use parley_core::settings::Settings;
 
 use super::style::{STYLE, muted, scrolled, secondary, slot, small};
-use super::{at_bottom, at_top};
 use crate::app::Message;
 use crate::chat::{Action, Chat, Event, MESSAGES_ID, OpenChat, Position};
 use crate::models::Models;
@@ -115,4 +114,21 @@ fn message_list<'a>(
         )
     });
     stack![list, over_list].boxed()
+}
+
+/// Over the start of what is behind it.
+fn at_top<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
+    container(content)
+        .center_x(Length::Fill)
+        .padding(STYLE.spacing)
+        .boxed()
+}
+
+/// Over the end of what is behind it.
+fn at_bottom<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
+    container(content)
+        .center_x(Length::Fill)
+        .align_bottom(Length::Fill)
+        .padding(STYLE.spacing)
+        .boxed()
 }

@@ -116,7 +116,7 @@ async fn failed_chat_is_loaded_again() {
 }
 
 #[tokio::test]
-async fn search_keeps_the_focus_when_settings_close() {
+async fn search_keeps_the_focus_when_the_window_reopens() {
     let mut f = with_messages(vec![user("bread")]).await;
     let session = f.open().id;
     f.send(Message::Sidebar(sidebar::Action::SearchInput(
@@ -124,8 +124,7 @@ async fn search_keeps_the_focus_when_settings_close() {
     )));
     f.until(|f| f.app.sidebar().search().results().is_some())
         .await;
-    f.send(Message::OpenSettings);
-    f.take_effects();
+    f.reopen_window();
     f.send(Message::Sidebar(sidebar::Action::OpenResult(session)));
     f.until(|f| f.open().highlighted.is_some()).await;
     let effects = f.take_effects();

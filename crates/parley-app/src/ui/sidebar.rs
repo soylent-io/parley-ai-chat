@@ -21,7 +21,7 @@ use parley_core::store::{SearchHit, SessionFilter, SessionSummary};
 use super::fonts;
 use super::map_events::{with_ctrl_click, with_keys, without_shortcuts};
 use super::style::{self, STYLE, body, secondary, small};
-use crate::app::{Message, Resize};
+use crate::app::{Message, Resize, WindowKind};
 use crate::downloads::SessionFormat;
 use crate::sidebar::{
     Action, Direction, Event, HEADER_HEIGHT, LIST_ID, RENAME_ID, RESULT_ID, RESULTS_ID, ROW_HEIGHT,
@@ -90,8 +90,12 @@ pub fn view<'a>(sidebar: &'a Sidebar, width: f32, theme: &Theme) -> Element<'a, 
     let error = sidebar
         .error()
         .map(|error| container(small(error).style(text::danger)).padding(RIGHT));
-    let settings =
-        (!HAS_APP_MENU).then(|| footer("⚙ Settings".into(), Some(Message::OpenSettings)));
+    let settings = (!HAS_APP_MENU).then(|| {
+        footer(
+            "⚙ Settings".into(),
+            Some(Message::ShowWindow(WindowKind::Settings)),
+        )
+    });
     let content = if sidebar.search().is_active() {
         let results = match sidebar.search().results() {
             Some(results) => results_view(sidebar, results, theme),

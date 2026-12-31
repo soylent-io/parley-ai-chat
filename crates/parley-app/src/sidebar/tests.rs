@@ -527,13 +527,11 @@ async fn new_chat_reuses_the_empty_session() {
 }
 
 #[tokio::test]
-async fn new_chat_leaves_the_archived_view_and_settings() {
+async fn new_chat_leaves_the_archived_view() {
     let mut f = abc(Os::current()).await;
     f.act(Action::Show(SessionFilter::Archived)).await;
-    f.send(Message::OpenSettings).await;
     f.shortcut(Shortcut::NewChat).await;
     assert_eq!(f.titles(), ["New chat", "a", "b", "c"]);
-    assert!(!f.finds("Appearance"), "Settings closed");
 }
 
 #[tokio::test]
@@ -845,14 +843,12 @@ async fn delete_asks_and_cancel_is_the_default() {
             Message::Sidebar(Action::Select(b)),
             Message::Sidebar(Action::Delete(b)),
             Message::Shortcut(f.window, Shortcut::NextChat),
-            Message::Shortcut(f.window, Shortcut::Settings),
-            Message::DialogKey(window::Id::unique(), Press),
         ] {
             assert_eq!(f.app.update(ignored.clone()), [], "{ignored:?}");
         }
         assert!(f.finds("Delete “a”?"));
         for &key in keys {
-            f.send(Message::DialogKey(f.window, key)).await;
+            f.send(Message::DialogKey(key)).await;
         }
         assert!(!f.finds("Delete “a”?"));
         let expected = if deletes {
@@ -877,9 +873,7 @@ async fn confirmed_delete_removes_the_session() {
     ] {
         assert!(f.finds(text), "{text}");
     }
-    f.shortcut(Shortcut::Settings).await;
     f.shortcut(Shortcut::Escape).await;
-    assert!(!f.finds("Appearance"), "Settings stayed closed");
     assert_eq!(f.titles(), ["a", "b", "c"]);
 
     f.shortcut(Shortcut::DeleteChat).await;
@@ -904,13 +898,13 @@ fn delete_keys_edit_the_title_while_renaming() {
 async fn escape_closes_one_thing_at_a_time() {
     let mut f = abc(Os::current()).await;
     let a = f.id("a");
-    f.send(Message::OpenSettings).await;
+    f.act(Action::SearchInput("a".into())).await;
     f.act(Action::OpenMenu(a)).await;
     f.shortcut(Shortcut::Escape).await;
     assert!(f.sidebar().menu().is_none());
-    assert!(f.finds("Appearance"));
+    assert!(f.sidebar().search().is_active());
     f.shortcut(Shortcut::Escape).await;
-    assert!(!f.finds("Appearance"));
+    assert!(!f.sidebar().search().is_active());
 }
 
 /// Presses a mouse button on `text`.

@@ -440,7 +440,7 @@ async fn defaults_apply_to_new_chats_only() {
     f.ask("Hello").await;
     f.finish_reply("Hi").await;
     let first = f.open().id;
-    f.send(Message::OpenSettings);
+    let main = f.open_settings();
     assert!(f.finds("New chats") && f.finds("Reasoning"));
     f.press_button("High");
     f.send(Message::NewChats(Pick::Model("a-2".into())));
@@ -448,7 +448,7 @@ async fn defaults_apply_to_new_chats_only() {
         f.app.settings().endpoints[0].default_model.as_deref(),
         Some("a-2")
     );
-    f.send(Message::CloseSettings);
+    f.window = main;
     assert_eq!(f.model(), Some("a-1"));
     assert_eq!(f.open().params(), Params::default());
 
@@ -469,7 +469,7 @@ async fn defaults_apply_to_new_chats_only() {
 async fn an_open_provider_form_gets_the_new_default_model() {
     let mut f = chat_with(now(), vec![plain_model("a-1"), plain_model("a-2")]).await;
     let form = |message| Message::Providers(providers::Message::Form(message));
-    f.send(Message::OpenSettings);
+    f.open_settings();
     f.send(Message::Providers(providers::Message::Edit("a".into())));
     f.send(Message::NewChats(Pick::Model("a-2".into())));
     f.send(form(providers::FormMessage::Name("Renamed".into())));

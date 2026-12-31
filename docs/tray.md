@@ -7,7 +7,7 @@ Parley shows an icon in the macOS menu bar, the Windows notification area and th
 | Item | Does |
 |---|---|
 | Open Parley | Opens or focuses the main window |
-| Settings… | Opens or focuses the main window with the Settings view |
+| Settings… | Opens or focuses the Settings window; the main window stays as it is |
 | About Parley | Opens or focuses the About window; the main window stays as it is |
 | Quit | Quits, stopping replies in progress |
 
@@ -34,7 +34,7 @@ The icon uses the StatusNotifierItem protocol over D-Bus (X11 and Wayland, no GT
 
 Under Wayland an app cannot raise its own open window: Open Parley, Settings… and a click then open a closed window but leave one that is behind others where it is.
 
-Without a tray, the Settings view says how to get one. If the tray goes away while Parley runs, closing the window quits; if the window is already closed, Parley keeps running and launching it again reopens the window. The icon returns with the tray.
+Without a tray, the Settings window says how to get one. If the tray goes away while Parley runs, closing the window quits; if the window is already closed, Parley keeps running and launching it again reopens the window. The icon returns with the tray.
 
 ## Icons
 

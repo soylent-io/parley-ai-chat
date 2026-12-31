@@ -55,6 +55,10 @@ pub enum Place {
     NewChats,
 }
 
+impl Place {
+    pub const ALL: [Self; 2] = [Self::Chat, Self::NewChats];
+}
+
 /// What the user chose for a chat or for new chats.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pick {
@@ -302,13 +306,6 @@ impl Models {
         picker.closed += 1;
         if !typed.trim().is_empty() {
             self.build(place);
-        }
-    }
-
-    /// The focus moves or the fields go away; iced does not tell then.
-    pub fn close_all(&mut self) {
-        for place in [Place::Chat, Place::NewChats] {
-            self.close(place);
         }
     }
 

@@ -299,13 +299,13 @@ async fn a_cancelled_dialog_saves_nothing() {
 async fn folder_mode_does_not_ask() {
     let mut f = titled("Main", vec![reply("```rust\nfn main() {}\n```")]).await;
     let folder = f.save_in("chosen");
-    f.send(Message::OpenSettings);
+    let main = f.open_settings();
     f.send(Message::Downloads(Download::ModeChanged(SaveMode::Folder)));
     f.press_button("Choose folder…");
     f.until(|f| f.app.settings().downloads.folder.is_some())
         .await;
     assert!(f.finds(&folder.to_string_lossy()));
-    f.send(Message::CloseSettings);
+    f.window = main;
     *f.dialogs.asked.lock().unwrap() = None;
     for name in ["Main.rs", "Main (1).rs"] {
         f.press_button("Save");

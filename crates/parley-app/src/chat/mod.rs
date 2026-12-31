@@ -656,7 +656,7 @@ impl Chat {
         vec![Effect::Load(open.load, open.id)]
     }
 
-    /// The pane is visible again: its widgets are new.
+    /// Its window was opened: the widgets are new.
     pub fn shown(&mut self) -> Vec<Effect> {
         self.is_drop_target = false;
         let Some(open) = &mut self.open else {
@@ -740,7 +740,7 @@ impl Chat {
         let id = open.id;
         match action {
             Action::Edit(action) => {
-                perform_edit(&mut open.composer, action);
+                open.composer.perform(action);
                 vec![]
             }
             Action::Send => self.send(settings),
@@ -748,7 +748,7 @@ impl Chat {
             Action::EditMessage(message) => self.edit_message(message),
             Action::EditorInput(action) => {
                 if let Some(editor) = self.editors.get_mut(&id) {
-                    perform_edit(&mut editor.text, action);
+                    editor.text.perform(action);
                 }
                 vec![]
             }
@@ -1306,16 +1306,6 @@ fn has_text(content: &text_editor::Content) -> bool {
     content.lines().any(|line| !line.text.trim().is_empty())
 }
 
-/// iced keeps the selection when it undoes and may crash with it later.
-fn perform_edit(content: &mut text_editor::Content, action: text_editor::Action) {
-    use text_editor::{Action, Edit, Motion};
-    let is_undo = matches!(action, Action::Edit(Edit::Undo | Edit::Redo));
-    if is_undo && content.selection().is_some() {
-        content.perform(Action::Move(Motion::Left));
-    }
-    content.perform(action);
-}
-
 /// The cursor is at the end.
 fn typed(text: &str) -> text_editor::Content {
     let mut content = text_editor::Content::with_text(text);
@@ -1423,8 +1413,8 @@ pub fn perform(
         Effect::EndHighlightLater(number) => {
             after(HIGHLIGHT_TIME, move || Event::HighlightOver(number))
         }
-        Effect::FocusComposer => operation::focus(COMPOSER_ID),
-        Effect::FocusEditor => operation::focus(EDITOR_ID),
+        Effect::FocusComposer => crate::ui::focus(COMPOSER_ID),
+        Effect::FocusEditor => crate::ui::focus(EDITOR_ID),
         // Handled by the app, which owns the running tasks, the dialog and the window.
         Effect::Stream(_)
         | Effect::EndStream(_)

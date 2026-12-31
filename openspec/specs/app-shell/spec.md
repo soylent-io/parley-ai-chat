@@ -29,7 +29,7 @@ Closing the main window SHALL destroy the window and release its rendering resou
 
 #### Scenario: Reopen from the Dock
 - **WHEN** the window was closed on macOS and the user clicks the Dock icon
-- **THEN** the main window opens with its previous size and position and shows the pane it showed before
+- **THEN** the main window opens with its previous size and position and shows the chat it showed before
 
 #### Scenario: Reopen after close
 - **WHEN** the window was closed and the user launches the application again
@@ -48,7 +48,7 @@ Closing the main window SHALL destroy the window and release its rendering resou
 - **THEN** the window closes as if its close button was clicked
 
 ### Requirement: Explicit quit
-The application SHALL quit on Cmd-Q, Quit in the app menu or Dock menu, and logout on macOS, on Ctrl-Q on Windows and Linux, on Quit in the tray menu, and when closing the main window does not keep it running. Quit SHALL work whether or not a window is open. Quitting SHALL stop in-flight work and background processes the application started, complete pending settings writes, and exit with code 0, waiting at most 5 seconds for this.
+The application SHALL quit on Cmd-Q, Quit in the app menu or Dock menu, and logout on macOS, on Ctrl-Q on Windows and Linux, on Quit in the tray menu, when closing the main window does not keep it running, and when the last window is closed while "Keep running when the window is closed" is off. Quit SHALL work whether or not a window is open. Quitting SHALL stop in-flight work and background processes the application started, complete pending settings writes, and exit with code 0, waiting at most 5 seconds for this.
 
 #### Scenario: Quit
 - **WHEN** the user chooses Quit
@@ -148,8 +148,8 @@ About SHALL open a small window titled "About Parley" with the app name, version
 - **THEN** the About window opens, or comes to the front if already open
 
 #### Scenario: Close About
-- **WHEN** the user presses Close in the About window
-- **THEN** the About window closes and the app keeps running
+- **WHEN** the user presses Close in the About window while another window is open
+- **THEN** only the About window closes
 
 ### Requirement: Window geometry persists
 The application SHALL restore the main window's last size and, where the platform lets clients position windows, its last position. On macOS and Windows a saved position that is not on any connected monitor SHALL be ignored and the window centered; on Linux X11 the window manager places such a window. The size SHALL never be below 720×480 logical pixels.

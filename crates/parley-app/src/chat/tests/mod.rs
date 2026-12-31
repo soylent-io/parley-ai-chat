@@ -391,6 +391,22 @@ impl Fixture {
         assert_eq!(shown.cloned().collect::<Vec<_>>(), stored);
     }
 
+    /// The effects are those of opening it.
+    fn reopen_window(&mut self) {
+        self.send(Message::WindowClosed(self.window));
+        self.take_effects();
+        self.send(Message::WindowOpened(WindowKind::Main, self.window));
+    }
+
+    /// The fixture then shows and clicks the Settings window instead of the
+    /// main one, whose id is returned.
+    fn open_settings(&mut self) -> window::Id {
+        self.send(Message::ShowWindow(WindowKind::Settings));
+        let settings = window::Id::unique();
+        self.send(Message::WindowOpened(WindowKind::Settings, settings));
+        std::mem::replace(&mut self.window, settings)
+    }
+
     fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
     }
@@ -874,30 +890,18 @@ async fn list_follows_the_reply_unless_scrolled_up() {
 }
 
 #[tokio::test]
-async fn place_is_kept_while_the_pane_is_hidden() {
+async fn place_is_kept_while_the_window_is_closed() {
     let mut f = Fixture::chat().await;
     f.ask("Hello").await;
     f.send(at(200.0, 300.0));
     f.send(at(50.0, 300.0));
-    for (hide, show) in [
-        (Message::OpenSettings, Message::CloseSettings),
-        (
-            Message::WindowClosed(f.window),
-            Message::WindowOpened(WindowKind::Main, f.window),
-        ),
-    ] {
-        f.send(hide);
-        f.take_effects();
-        f.send(show);
-        assert_eq!(
-            f.take_effects(),
-            [Effect::ScrollTo(50.0), Effect::FocusComposer]
-        );
-    }
+    f.reopen_window();
+    assert_eq!(
+        f.take_effects(),
+        [Effect::ScrollTo(50.0), Effect::FocusComposer]
+    );
     f.act(Action::JumpToLatest);
-    f.send(Message::OpenSettings);
-    f.take_effects();
-    f.send(Message::CloseSettings);
+    f.reopen_window();
     assert_eq!(
         f.take_effects(),
         [Effect::ScrollToEnd, Effect::FocusComposer]

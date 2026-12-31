@@ -28,7 +28,7 @@ Installers for macOS (`.dmg`), Windows (`.msi`) and Linux (`.deb`, `.rpm`): see 
 | Close shortcut | Cmd-W | Alt-F4 (Windows); that of the desktop (Linux) |
 | Quit | Cmd-Q, app menu, Dock menu, tray menu, logout | Tray menu, Ctrl-Q |
 
-While the app runs without a window, replies continue. Turn off Settings → Window → "Keep running when the window is closed" to quit on close. Quitting stops replies in progress and everything the app started; it takes at most 5 seconds. On GNOME the tray icon needs an extension: see [docs/tray.md](docs/tray.md).
+While the app runs without a window, replies continue. Turn off Settings → Window → "Keep running when the window is closed" to quit when the main window, or the last one, is closed. Quitting stops replies in progress and everything the app started; it takes at most 5 seconds. On GNOME the tray icon needs an extension: see [docs/tray.md](docs/tray.md).
 
 ## Supported providers
 

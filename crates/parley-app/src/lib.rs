@@ -115,11 +115,11 @@ pub fn run() -> ExitCode {
                 ..defaults
             });
             let events = os_events.lock().ok().and_then(|mut rx| rx.take());
-            let task = Task::batch(
-                [app.perform(effects)]
-                    .into_iter()
-                    .chain(events.map(Task::stream)),
-            );
+            let task = Task::batch([
+                separate_windows(),
+                app.perform(effects),
+                events.map_or_else(Task::none, Task::stream),
+            ]);
             (app, task)
         },
         |app: &mut App, message| {
@@ -147,6 +147,11 @@ pub fn run() -> ExitCode {
     code
 }
 
+/// macOS: a full-screen window would otherwise take in new ones as tabs.
+fn separate_windows() -> Task<Message> {
+    iced::window::allow_automatic_tabbing(false)
+}
+
 #[cfg(target_os = "macos")]
 fn install_macos_hooks(tx: futures::channel::mpsc::UnboundedSender<Message>) {
     use parley_platform::macos::{AppEvent, install_app_hooks};
@@ -155,7 +160,7 @@ fn install_macos_hooks(tx: futures::channel::mpsc::UnboundedSender<Message>) {
             AppEvent::Reopen => Message::Reopen,
             AppEvent::TerminateRequested => Message::TerminateRequested,
             AppEvent::About => Message::ShowWindow(app::WindowKind::About),
-            AppEvent::Settings => Message::OpenSettings,
+            AppEvent::Settings => Message::ShowWindow(app::WindowKind::Settings),
         };
         let _ = tx.unbounded_send(message);
     });

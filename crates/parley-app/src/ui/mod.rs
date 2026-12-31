@@ -17,11 +17,11 @@ pub mod settings;
 pub mod sidebar;
 pub mod style;
 
-use std::path::Path;
-
 use iced::Widget;
-use iced::widget::{Stack, container, row, stack};
-use iced::{Element, Length, Theme};
+use iced::advanced::widget::operate;
+use iced::advanced::widget::operation::{focusable, scope};
+use iced::widget::{Id, Stack, container, row};
+use iced::{Element, Length, Task, Theme};
 use parley_core::os::Os;
 use parley_core::settings::Settings;
 
@@ -29,7 +29,6 @@ use crate::app::Message;
 use crate::chat::Chat;
 use crate::downloads::Downloads;
 use crate::models::Models;
-use crate::providers::Providers;
 use crate::sidebar::Sidebar;
 use confirm::Confirm;
 #[cfg(test)]
@@ -62,23 +61,13 @@ pub struct MainView<'a> {
     pub theme: Theme,
     /// Covers everything else.
     pub dialog: Option<&'a Confirm>,
-    pub settings_open: bool,
     pub settings: &'a Settings,
-    pub providers: &'a Providers,
     pub models: &'a Models,
-    pub log_dir: &'a Path,
-    pub save_error: Option<&'a str>,
-    pub window_section: settings::WindowSection,
 }
 
 pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let notices = downloads::notices(view.downloads);
-    let pane = if view.settings_open {
-        // Always a stack, so what is typed stays.
-        stack![settings::view(view), notices.map(at_bottom)].boxed()
-    } else {
-        chat::view(view.chat, view.settings, view.models, &view.theme, notices)
-    };
+    let pane = chat::view(view.chat, view.settings, view.models, &view.theme, notices);
     let width = view.sidebar_width;
     let window = row![
         sidebar::view(view.sidebar, width, &view.theme),
@@ -88,26 +77,17 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     .width(Length::Fill)
     .height(Length::Fill);
     // Always a stack, so opening an overlay keeps the state of the widgets.
-    Stack::with_children([window.boxed()])
+    let window = Stack::with_children([window.boxed()])
         .extend(sidebar::menu(view.sidebar, width))
         .extend(view.sidebar_resizing.then(sidebar::resize_cursor))
-        .extend(view.dialog.map(confirm::view))
-        .boxed()
+        .extend(view.dialog.map(confirm::view));
+    container(window).id(MAIN_ID).boxed()
 }
 
-/// Over the start of what is behind it.
-fn at_top<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
-    container(content)
-        .center_x(Length::Fill)
-        .padding(style::STYLE.spacing)
-        .boxed()
-}
+const MAIN_ID: Id = Id::new("main");
 
-/// Over the end of what is behind it.
-fn at_bottom<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
-    container(content)
-        .center_x(Length::Fill)
-        .align_bottom(Length::Fill)
-        .padding(style::STYLE.spacing)
-        .boxed()
+/// Focuses the widget of the main window and no other there. iced's `focus` also
+/// takes the focus from the other windows.
+pub fn focus<T: Send + 'static>(id: impl Into<Id>) -> Task<T> {
+    operate(scope(MAIN_ID, focusable::focus(id.into())))
 }

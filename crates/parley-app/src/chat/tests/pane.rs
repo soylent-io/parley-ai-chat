@@ -86,6 +86,32 @@ async fn messages_show_their_text() {
 }
 
 #[tokio::test]
+async fn focus_stays_in_its_window() {
+    use iced_test::runtime::{Action as RuntimeAction, task};
+    let mut f = Fixture::chat().await;
+    let main = f.open_settings();
+    for (window, focused) in [(main, true), (f.window, false)] {
+        let mut screen = crate::testing::Screen::new().await;
+        let outside = mouse::Cursor::Unavailable;
+        screen.show(&f.app, window, None, outside, []);
+        let mut actions = task::into_stream(crate::ui::focus::<Message>(COMPOSER_ID)).unwrap();
+        let Some(RuntimeAction::Widget(mut focus)) = actions.next().await else {
+            panic!("no operation");
+        };
+        screen.show(&f.app, window, Some(focus.as_mut()), outside, []);
+        let key =
+            iced_test::simulator::press_key(keyboard::Key::Character("a".into()), Some("a".into()));
+        let messages = screen.show(&f.app, window, None, outside, [key]);
+        assert_eq!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::Chat(Action::Edit(_)))),
+            focused
+        );
+    }
+}
+
+#[tokio::test]
 async fn copy_buttons() {
     let text = format!("Look:\n\n```rust\n{CODE}\n```");
     let mut f = with_messages(vec![reply(&text)]).await;
@@ -253,7 +279,10 @@ async fn missing_endpoint_offers_settings() {
     f.type_text("Hello");
     assert!(f.finds("No provider set up"));
     let messages = f.click("Open Settings");
-    assert!(matches!(messages[..], [Message::OpenSettings]));
+    assert!(matches!(
+        messages[..],
+        [Message::ShowWindow(WindowKind::Settings)]
+    ));
     assert!(f.click(icons::SEND).is_empty());
     let mut ui = f.ui();
     ui.click(iced_test::selector::id(COMPOSER_ID)).unwrap();

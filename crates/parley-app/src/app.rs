@@ -59,8 +59,8 @@ pub enum Message {
     WindowOpened(WindowKind, window::Id),
     /// The window's close button; may quit ([`on_close_requested`]).
     CloseRequested(window::Id),
-    /// Close this kind of window if it is open, never quitting (About's
-    /// Close button, single-instance `close-window` request).
+    /// Close this kind of window if it is open (About's Close button,
+    /// single-instance `close-window` request, which never quits).
     CloseWindow(WindowKind),
     WindowClosed(window::Id),
     WindowFocused,
@@ -83,10 +83,8 @@ pub enum Message {
     /// Answer to [`Effect::RunShutdownHooks`].
     ShutdownHooksDone,
     QuitTimedOut,
-    /// Open or focus a window (About button, tests).
+    /// Open or focus a window.
     ShowWindow(WindowKind),
-    OpenSettings,
-    CloseSettings,
     /// A shortcut pressed in this window.
     Shortcut(window::Id, Shortcut),
     Sidebar(sidebar::Action),
@@ -106,7 +104,7 @@ pub enum Message {
     ChatEvent(chat::Event),
     /// A button of the dialog.
     DialogChoice(Choice),
-    DialogKey(window::Id, DialogKey),
+    DialogKey(DialogKey),
     /// Create the tray icon; sent once, right after boot (the event loop runs).
     CreateTray,
     Tray(TrayEvent),
@@ -182,6 +180,7 @@ pub enum Effect {
 }
 
 impl Effect {
+    /// In the main window.
     fn takes_focus(&self) -> bool {
         match self {
             Self::Unfocus => true,
@@ -196,16 +195,18 @@ impl Effect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowKind {
     Main,
+    Settings,
     About,
 }
 
 impl WindowKind {
     /// Every kind, in declaration order (`kind as usize` indexes [`Windows`]).
-    const ALL: [Self; 2] = [Self::Main, Self::About];
+    const ALL: [Self; 3] = [Self::Main, Self::Settings, Self::About];
 
     fn title(self) -> &'static str {
         match self {
             Self::Main => ui::APP_NAME,
+            Self::Settings => ui::settings::TITLE,
             Self::About => ui::about::TITLE,
         }
     }
@@ -214,13 +215,17 @@ impl WindowKind {
     fn settings(self, saved: Option<WindowGeometry>) -> window::Settings {
         let ((size, position), min_size) = match self {
             Self::Main => (restore_geometry(saved), Some(geometry::MIN_SIZE)),
+            Self::Settings => (
+                (Size::new(680.0, 640.0), window::Position::default()),
+                Some(Size::new(480.0, 320.0)),
+            ),
             Self::About => ((Size::new(360.0, 440.0), window::Position::default()), None),
         };
         window::Settings {
             size,
             position,
             min_size,
-            resizable: self == Self::Main,
+            resizable: self != Self::About,
             exit_on_close_request: false,
             // Wayland app_id / X11 WM_CLASS: links the window to `<APP_ID>.desktop`
             // (icon and name in the dock and window switcher).
@@ -337,7 +342,7 @@ pub struct Deps {
     pub open_chats: OpenChats,
     /// Shown when the chats cannot be opened.
     pub database: PathBuf,
-    /// Shown in the Settings view.
+    /// Shown in Settings.
     pub log_dir: PathBuf,
     /// Where files are saved until the user chooses another folder.
     pub downloads_dir: PathBuf,
@@ -398,8 +403,6 @@ pub struct App {
     /// Settings changed before the core worker was ready, or saving failed.
     unsaved: Option<SaveScope>,
     save_error: Option<String>,
-    /// The Settings view covers the chat pane.
-    settings_open: bool,
     /// Geometry of the open main window, once known.
     geometry: Option<geometry::Tracker>,
     /// Number of move, resize and scale events, to spot outdated readings.
@@ -425,8 +428,7 @@ pub struct App {
     /// The saved width when it was grabbed.
     sidebar_was: Option<f32>,
     chat: Chat,
-    /// While it is open, only it, the tray, Quit and closing the window react.
-    /// The tray's Settings… cancels it.
+    /// In the main window, which does not react otherwise while it is open.
     dialog: Option<Confirm>,
     providers: Providers,
     models: Models,
@@ -454,7 +456,6 @@ impl App {
             database: deps.database,
             unsaved: None,
             save_error: None,
-            settings_open: false,
             log_dir: deps.log_dir,
             os_theme: None,
             background: deps.background,
@@ -533,25 +534,39 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         tracing::debug!(message = %message.name(), "update");
-        let was_shown = self.is_chat_shown();
-        let place = self.place();
+        let main = self.open_window(WindowKind::Main);
+        let places = Place::ALL.map(|place| (place, self.shown_in(place)));
         let mut effects = self.handle(message);
-        if !was_shown && self.is_chat_shown() {
+        if main.is_none() && self.open_window(WindowKind::Main).is_some() {
             effects.extend(self.show_chat(Chat::shown));
         }
         // iced does not tell when a model field goes away or an operation takes its focus.
-        if self.place() != place || effects.iter().any(Effect::takes_focus) {
-            self.models.close_all();
+        let is_unfocused = effects.iter().any(Effect::takes_focus);
+        for (place, shown_in) in places {
+            if (is_unfocused && place == Place::Chat) || self.shown_in(place) != shown_in {
+                self.models.close(place);
+            }
         }
         self.show_models();
         effects
     }
 
-    /// What the main window shows.
-    fn place(&self) -> (bool, bool, Option<SessionId>) {
-        let is_open = matches!(self.windows.get(WindowKind::Main), WindowState::Open(_));
-        let session = self.chat.open_chat().map(|open| open.id);
-        (is_open, self.settings_open, session)
+    /// The window and the chat with this model field.
+    fn shown_in(&self, place: Place) -> (Option<window::Id>, Option<SessionId>) {
+        match place {
+            Place::Chat => {
+                let session = self.chat.open_chat().map(|open| open.id);
+                (self.open_window(WindowKind::Main), session)
+            }
+            Place::NewChats => (self.open_window(WindowKind::Settings), None),
+        }
+    }
+
+    fn open_window(&self, kind: WindowKind) -> Option<window::Id> {
+        match self.windows.get(kind) {
+            WindowState::Open(id) => Some(id),
+            _ => None,
+        }
     }
 
     /// The pickers offer the models of the endpoints that are chosen now.
@@ -563,11 +578,6 @@ impl App {
         }
         let default = self.settings.default_endpoint();
         self.models.show(Place::NewChats, default.map(|e| &e.id));
-    }
-
-    fn is_chat_shown(&self) -> bool {
-        let is_open = matches!(self.windows.get(WindowKind::Main), WindowState::Open(_));
-        is_open && !self.settings_open
     }
 
     fn handle(&mut self, message: Message) -> Vec<Effect> {
@@ -588,9 +598,10 @@ impl App {
             }
             Message::WindowOpened(kind, id) => self.window_opened(kind, id),
             Message::CloseRequested(id) => self.close_requested(id),
-            Message::CloseWindow(kind) => match self.windows.get(kind) {
-                WindowState::Open(id) => self.close_window(id),
-                _ => vec![],
+            Message::CloseWindow(kind) => match self.open_window(kind) {
+                Some(id) if kind == WindowKind::Main => self.close_window(id),
+                Some(id) => self.close_requested(id),
+                None => vec![],
             },
             Message::WindowClosed(id) => self.forget_window(id),
             Message::WindowFocused => self.detect_theme(),
@@ -638,12 +649,8 @@ impl App {
             Message::Quit => self.quit(),
             Message::QuitTimedOut => self.quit_timed_out(),
             Message::ShutdownHooksDone => self.quit_step_done(|pending| pending.hooks = false),
+            Message::ShowWindow(WindowKind::Settings) => self.open_settings(),
             Message::ShowWindow(kind) => self.show(kind),
-            Message::OpenSettings => self.open_settings(),
-            Message::CloseSettings => {
-                self.settings_open = false;
-                vec![]
-            }
             Message::Shortcut(id, shortcut) => self.on_shortcut(id, shortcut),
             Message::Sidebar(action) => self.on_sidebar_action(&action),
             Message::SidebarEvent(event) => self.on_sidebar_event(event),
@@ -661,7 +668,7 @@ impl App {
             }
             Message::SessionChanged(id) => vec![Effect::Sidebar(sidebar::Effect::Reread(id))],
             Message::DialogChoice(choice) => self.close_dialog(choice),
-            Message::DialogKey(id, key) => self.on_dialog_key(id, key),
+            Message::DialogKey(key) => self.on_dialog_key(key),
             Message::CreateTray => {
                 self.create_tray();
                 vec![]
@@ -719,6 +726,13 @@ impl App {
 
     fn window_opened(&mut self, kind: WindowKind, id: window::Id) -> Vec<Effect> {
         self.windows.set(kind, WindowState::Open(id));
+        if kind == WindowKind::Settings && matches!(self.chats, Chats::Failed(_)) {
+            let mut effects = self.replace_settings(id);
+            if self.background {
+                effects.push(Effect::ReturnFocus);
+            }
+            return effects;
+        }
         let mut effects = vec![Effect::SetWindowIcon(id)];
         effects.extend(self.detect_theme());
         if kind == WindowKind::Main {
@@ -776,12 +790,19 @@ impl App {
     }
 
     fn open_settings(&mut self) -> Vec<Effect> {
-        // It would cover the Settings view.
-        self.close_dialog(Choice::Cancel);
-        self.settings_open = true;
-        // It may be closed: the shortcut also comes from About, the pick from a menu.
-        let mut effects = self.show(WindowKind::Main);
+        if matches!(self.chats, Chats::Failed(_)) {
+            // It says so; nothing else is reachable.
+            return self.show(WindowKind::Main);
+        }
+        let mut effects = self.show(WindowKind::Settings);
         effects.extend(provider_effects(self.providers.refresh(&self.settings)));
+        effects
+    }
+
+    /// With the error in the main window.
+    fn replace_settings(&mut self, id: window::Id) -> Vec<Effect> {
+        let mut effects = self.close_window(id);
+        effects.extend(self.show(WindowKind::Main));
         effects
     }
 
@@ -789,23 +810,18 @@ impl App {
         match shortcut {
             Shortcut::Quit => self.quit(),
             Shortcut::CloseWindow => self.close_requested(id),
-            Shortcut::Escape if self.dialog.is_some() && self.is_main(id) => {
-                self.close_dialog(Choice::Cancel)
-            }
-            _ if self.dialog.is_some() => vec![],
             Shortcut::Settings => self.open_settings(),
+            Shortcut::Escape if self.windows.kind_of(id) == Some(WindowKind::Settings) => {
+                self.close_requested(id)
+            }
             _ if !self.is_main(id) => vec![],
+            Shortcut::Escape if self.dialog.is_some() => self.close_dialog(Choice::Cancel),
+            _ if self.dialog.is_some() => vec![],
             Shortcut::Escape => {
-                if self.is_chat_shown()
-                    && let Some(effects) = self.chat.dismiss()
-                {
+                if let Some(effects) = self.chat.dismiss() {
                     return self.chat_effects(effects);
                 }
                 if self.sidebar.dismiss() {
-                    return vec![];
-                }
-                if self.settings_open {
-                    self.settings_open = false;
                     return vec![];
                 }
                 self.on_sidebar_action(&sidebar::Action::ClearSearch)
@@ -818,16 +834,8 @@ impl App {
     }
 
     fn on_sidebar_action(&mut self, action: &sidebar::Action) -> Vec<Effect> {
-        use sidebar::Action;
         if self.dialog.is_some() {
             return vec![];
-        }
-        if matches!(
-            action,
-            Action::Select(_) | Action::Step(_) | Action::NewChat
-        ) {
-            // It covers the chat pane.
-            self.settings_open = false;
         }
         let effects = self.sidebar.act(action);
         self.sidebar_effects(effects)
@@ -845,7 +853,7 @@ impl App {
     }
 
     fn on_drag(&mut self, id: window::Id, action: chat::Action) -> Vec<Effect> {
-        let is_over_chat = self.is_main(id) && self.is_chat_shown() && self.dialog.is_none();
+        let is_over_chat = self.is_main(id) && self.dialog.is_none();
         let action = if is_over_chat {
             action
         } else {
@@ -956,20 +964,13 @@ impl App {
                 });
                 vec![Effect::Unfocus]
             }
-            effect => {
-                if matches!(effect, sidebar::Effect::OpenMatch(..)) {
-                    // It covers the chat pane.
-                    self.settings_open = false;
-                }
-                vec![Effect::Sidebar(effect)]
-            }
+            effect => vec![Effect::Sidebar(effect)],
         });
         effects.collect()
     }
 
-    fn on_dialog_key(&mut self, id: window::Id, key: DialogKey) -> Vec<Effect> {
-        let is_main = self.is_main(id);
-        let Some(dialog) = self.dialog.as_mut().filter(|_| is_main) else {
+    fn on_dialog_key(&mut self, key: DialogKey) -> Vec<Effect> {
+        let Some(dialog) = self.dialog.as_mut() else {
             return vec![];
         };
         match key {
@@ -1019,7 +1020,10 @@ impl App {
                     "opening the chats failed"
                 );
                 self.chats = Chats::Failed(error);
-                vec![]
+                match self.open_window(WindowKind::Settings) {
+                    Some(id) => self.replace_settings(id),
+                    None => vec![],
+                }
             }
         }
     }
@@ -1207,21 +1211,36 @@ impl App {
         }
     }
 
-    /// Only the main window can quit the app.
+    /// Only the main or the last window can quit the app.
     fn close_requested(&mut self, id: window::Id) -> Vec<Effect> {
         let kind = self.windows.kind_of(id);
         // An unknown window is the main one if its `WindowOpened` is on the way.
         let is_main = kind == Some(WindowKind::Main)
-            || (kind.is_none() && self.window(WindowKind::Main) == WindowState::Opening);
+            || (kind.is_none() && self.is_only_opening(WindowKind::Main));
         // Without chats the app is of no use, and only a new start opens them again.
         let keep_running = self.settings.keep_running && !matches!(self.chats, Chats::Failed(_));
-        if is_main
-            && on_close_requested(self.os, keep_running, self.has_tray()) == CloseAction::Quit
-        {
+        let quits = if is_main {
+            on_close_requested(self.os, keep_running, self.has_tray()) == CloseAction::Quit
+        } else {
+            // The setting may have changed since the main window was closed.
+            !keep_running && kind.is_some_and(|kind| self.is_last(kind))
+        };
+        if quits {
             self.quit()
         } else {
             self.close_window(id)
         }
+    }
+
+    fn is_last(&self, kind: WindowKind) -> bool {
+        let mut others = WindowKind::ALL.into_iter().filter(|&other| other != kind);
+        others.all(|other| self.window(other) == WindowState::Closed)
+    }
+
+    fn is_only_opening(&self, kind: WindowKind) -> bool {
+        WindowKind::ALL
+            .into_iter()
+            .all(|other| (self.window(other) == WindowState::Opening) == (other == kind))
     }
 
     fn close_window(&mut self, id: window::Id) -> Vec<Effect> {
@@ -1289,7 +1308,7 @@ impl App {
         // Before the hook that waits for the store.
         let mut effects = self.chat_effects(unsaved);
         for kind in WindowKind::ALL {
-            if let WindowState::Open(id) = self.windows.get(kind) {
+            if let Some(id) = self.open_window(kind) {
                 effects.extend(self.close_window(id));
             }
         }
@@ -1431,7 +1450,7 @@ impl App {
             }
             Effect::ReadGeometry(id) => self.read_geometry(id),
             // Focusing a widget that does not exist leaves none focused.
-            Effect::Unfocus => iced::widget::operation::focus(iced::widget::Id::unique()),
+            Effect::Unfocus => ui::focus(iced::widget::Id::unique()),
             Effect::Sidebar(effect) => match &self.chats {
                 Chats::Open(store) => sidebar::perform(effect, store, &self.settings),
                 _ => Task::none(),
@@ -1462,10 +1481,12 @@ impl App {
         let Chats::Open(store) = &self.chats else {
             return Task::none();
         };
-        let window = match self.windows.get(WindowKind::Main) {
-            WindowState::Open(id) => Some(id),
-            _ => None,
+        // Where it was asked for.
+        let kind = match effect {
+            downloads::Effect::PickFolder => WindowKind::Settings,
+            _ => WindowKind::Main,
         };
+        let window = self.open_window(kind);
         self.downloads
             .perform(effect, store, &self.services, &self.settings, window)
             .map(Message::Downloads)
@@ -1492,9 +1513,9 @@ impl App {
                 }
                 Task::none()
             }
-            chat::Effect::PickFiles(session) => match self.windows.get(WindowKind::Main) {
-                WindowState::Open(id) => chat::pick_files(session, id, &self.services),
-                _ => Task::none(),
+            chat::Effect::PickFiles(session) => match self.open_window(WindowKind::Main) {
+                Some(id) => chat::pick_files(session, id, &self.services),
+                None => Task::none(),
             },
             effect => chat::perform(effect, store, &self.services, &self.models),
         }
@@ -1508,18 +1529,27 @@ impl App {
             window::close_events().map(Message::WindowClosed),
             iced::event::listen_with(on_event),
             if self.sidebar_resizing {
-                iced::event::listen_with(on_resize_event)
+                self.main_events(on_resize_event)
             } else {
                 Subscription::none()
             },
             if self.dialog.is_some() {
-                iced::event::listen_with(on_dialog_event)
+                self.main_events(on_dialog_event)
             } else if self.sidebar.renaming().is_some() {
-                iced::event::listen_with(on_rename_event)
+                self.main_events(on_rename_event)
             } else {
                 Subscription::none()
             },
         ])
+    }
+
+    fn main_events(&self, listener: Listener) -> Subscription<Message> {
+        match self.open_window(WindowKind::Main) {
+            Some(main) => iced::event::listen_with(listener)
+                .with(main)
+                .filter_map(only_from),
+            None => Subscription::none(),
+        }
     }
 
     pub fn title(&self, id: window::Id) -> String {
@@ -1535,6 +1565,7 @@ impl App {
     pub fn view(&self, id: window::Id) -> Element<'_, Message> {
         match self.windows.kind_of(id) {
             Some(WindowKind::Main) => self.main_view(),
+            Some(WindowKind::Settings) => self.settings_view(),
             Some(WindowKind::About) => ui::about::view(),
             None => iced::widget::space().boxed(),
         }
@@ -1562,10 +1593,17 @@ impl App {
             downloads: &self.downloads,
             theme: self.theme().unwrap_or(Theme::Light),
             dialog: self.dialog.as_ref(),
-            settings_open: self.settings_open,
+            settings: &self.settings,
+            models: &self.models,
+        })
+    }
+
+    fn settings_view(&self) -> Element<'_, Message> {
+        ui::settings::view(&ui::settings::SettingsView {
             settings: &self.settings,
             providers: &self.providers,
             models: &self.models,
+            downloads: &self.downloads,
             log_dir: &self.log_dir,
             save_error: self.save_error.as_deref(),
             window_section: self.window_section(),
@@ -1604,6 +1642,13 @@ fn restore_geometry(saved: Option<WindowGeometry>) -> (Size, window::Position) {
 /// The window scale, where positions need it to be restored.
 fn position_scale(window_scale: f32) -> Option<f32> {
     display::new_window_scale().map(|_| window_scale)
+}
+
+/// Tells which window the message is from.
+type Listener = fn(iced::Event, iced::event::Status, window::Id) -> Option<(window::Id, Message)>;
+
+fn only_from((window, (id, message)): (window::Id, (window::Id, Message))) -> Option<Message> {
+    (id == window).then_some(message)
 }
 
 /// Window changes, dragged files and shortcuts.
@@ -1652,7 +1697,7 @@ fn on_dialog_event(
     event: iced::Event,
     _status: iced::event::Status,
     id: window::Id,
-) -> Option<Message> {
+) -> Option<(window::Id, Message)> {
     let iced::Event::Keyboard(keyboard::Event::KeyPressed {
         key,
         modifiers,
@@ -1662,7 +1707,7 @@ fn on_dialog_event(
     else {
         return None;
     };
-    DialogKey::for_key(&key, modifiers).map(|key| Message::DialogKey(id, key))
+    DialogKey::for_key(&key, modifiers).map(|key| (id, Message::DialogKey(key)))
 }
 
 /// While the sidebar's edge is dragged. The sidebar starts at the left of the window.
@@ -1670,8 +1715,8 @@ fn on_dialog_event(
 fn on_resize_event(
     event: iced::Event,
     _status: iced::event::Status,
-    _id: window::Id,
-) -> Option<Message> {
+    id: window::Id,
+) -> Option<(window::Id, Message)> {
     use iced::Event;
     use iced::{mouse, touch};
     let resize = match event {
@@ -1683,7 +1728,7 @@ fn on_resize_event(
         }
         _ => return None,
     };
-    Some(Message::ResizeSidebar(resize))
+    Some((id, Message::ResizeSidebar(resize)))
 }
 
 /// While a title is edited: clicks may leave the field, and the field keeps Esc
@@ -1692,8 +1737,8 @@ fn on_resize_event(
 fn on_rename_event(
     event: iced::Event,
     status: iced::event::Status,
-    _id: window::Id,
-) -> Option<Message> {
+    id: window::Id,
+) -> Option<(window::Id, Message)> {
     use iced::{Event, event, mouse, touch};
     use keyboard::key::Named;
     let action = match event {
@@ -1705,7 +1750,7 @@ fn on_rename_event(
         }) if status == event::Status::Captured => sidebar::Action::Dismiss,
         _ => return None,
     };
-    Some(Message::Sidebar(action))
+    Some((id, Message::Sidebar(action)))
 }
 
 #[cfg(test)]
@@ -2371,69 +2416,199 @@ mod tests {
         assert_ne!(WindowKind::About.settings(Some(saved)).size, RESIZED);
     }
 
+    /// Opens the Settings window and returns its id.
+    fn open_settings(app: &mut App) -> window::Id {
+        let effects = app.update(Message::ShowWindow(WindowKind::Settings));
+        assert!(effects.contains(&Effect::OpenWindow(WindowKind::Settings)));
+        let id = window::Id::unique();
+        app.update(Message::WindowOpened(WindowKind::Settings, id));
+        id
+    }
+
     #[test]
     fn settings_open_and_close_paths() {
         let (mut app, _dir) = app();
-        let id = open(&mut app);
-        for open in [
-            Message::OpenSettings,
-            Message::Shortcut(id, Shortcut::Settings),
-        ] {
-            for close in [
-                Message::CloseSettings,
-                Message::Shortcut(id, Shortcut::Escape),
-            ] {
-                app.update(open.clone());
-                assert!(app.settings_open, "{open:?}");
-                app.update(close.clone());
-                assert!(!app.settings_open, "{close:?}");
+        let main = open(&mut app);
+        let closes: [fn(window::Id) -> Message; 3] = [
+            |id| Message::Shortcut(id, Shortcut::Escape),
+            |id| Message::Shortcut(id, Shortcut::CloseWindow),
+            Message::CloseRequested,
+        ];
+        for close in closes {
+            let id = open_settings(&mut app);
+            assert_eq!(app.title(id), "Settings");
+            for from in [main, id] {
+                let shortcut = Message::Shortcut(from, Shortcut::Settings);
+                assert_eq!(app.update(shortcut), [Effect::FocusWindow(id)]);
             }
+            assert_eq!(app.update(close(id)), [Effect::CloseWindow(id)]);
+            assert_eq!(app.window(WindowKind::Settings), WindowState::Closed);
         }
+        assert_eq!(app.window(WindowKind::Main), WindowState::Open(main));
+        assert_eq!(app.lifecycle, Lifecycle::Running);
     }
 
     #[test]
-    fn typed_model_is_given_up_with_the_field() {
+    fn escape_in_the_main_window_leaves_settings_open() {
         let (mut app, _dir) = app();
-        let id = open(&mut app);
-        let typed_after = |app: &mut App, message| {
-            app.update(Message::Models(models::Message::Typed(
-                models::Place::Chat,
-                "ge".into(),
-            )));
-            app.update(message);
-            app.models.typed(models::Place::Chat).map(str::to_owned)
-        };
-        for message in [
-            Message::Tray(TrayEvent::Menu("settings".into())),
-            Message::CloseSettings,
-            Message::OpenSettings,
-            Message::Shortcut(id, Shortcut::Escape),
-        ] {
-            let typed = typed_after(&mut app, message.clone());
-            assert_eq!(typed, None, "{message:?}");
+        let main = open(&mut app);
+        let id = open_settings(&mut app);
+        app.update(Message::Shortcut(main, Shortcut::Escape));
+        assert_eq!(app.window(WindowKind::Settings), WindowState::Open(id));
+    }
+
+    #[test]
+    fn other_shortcuts_belong_to_the_main_window() {
+        let (mut app, _dir) = app();
+        open(&mut app);
+        let id = open_settings(&mut app);
+        for shortcut in [Shortcut::NewChat, Shortcut::DeleteChat] {
+            assert_eq!(app.update(Message::Shortcut(id, shortcut)), []);
         }
     }
 
     #[test]
-    fn settings_view_survives_reopening_the_window() {
-        let (mut app, _dir) = app_on(Os::MacOs);
-        let id = open(&mut app);
-        app.update(Message::OpenSettings);
-        app.update(Message::CloseRequested(id));
+    fn closing_the_last_window_quits_if_not_kept_running() {
+        for (keep, quits) in [(true, false), (false, true)] {
+            let (mut app, _dir) = app_on(Os::MacOs);
+            let main = open(&mut app);
+            let id = open_settings(&mut app);
+            open_about(&mut app);
+            app.update(Message::CloseRequested(main));
+            app.update(Message::KeepRunningChanged(keep));
+            app.update(Message::Shortcut(id, Shortcut::Escape));
+            assert_eq!(app.lifecycle, Lifecycle::Running, "About is open");
+            app.update(Message::CloseWindow(WindowKind::About));
+            assert_eq!(app.lifecycle != Lifecycle::Running, quits);
+        }
+    }
+
+    #[test]
+    fn closing_the_last_window_without_a_tray_keeps_running() {
+        let (mut app, _dir) = app_on(Os::Linux);
+        let id = open_settings(&mut app);
+        assert_eq!(
+            app.update(Message::CloseRequested(id)),
+            [Effect::CloseWindow(id)]
+        );
+        assert_eq!(app.lifecycle, Lifecycle::Running);
+    }
+
+    #[test]
+    fn unknown_window_is_the_main_one_only_if_no_other_opens() {
+        for (settings_open_too, quits) in [(false, true), (true, false)] {
+            let (mut app, _dir) = app();
+            app.update(Message::KeepRunningChanged(false));
+            app.update(Message::Activate);
+            if settings_open_too {
+                app.update(Message::ShowWindow(WindowKind::Settings));
+            }
+            app.update(Message::CloseRequested(window::Id::unique()));
+            assert_eq!(app.lifecycle != Lifecycle::Running, quits);
+        }
+    }
+
+    #[test]
+    fn unusable_chats_replace_settings() {
+        for fails_first in [false, true] {
+            let (mut app, _dir) = app();
+            let main = open(&mut app);
+            app.update(Message::ShowWindow(WindowKind::Settings));
+            let id = window::Id::unique();
+            let opened = Message::WindowOpened(WindowKind::Settings, id);
+            let failed = Message::ChatsOpened(Err("broken".into()));
+            let (first, second) = if fails_first {
+                (failed, opened)
+            } else {
+                (opened, failed)
+            };
+            app.update(first);
+            assert_eq!(
+                app.update(second),
+                [Effect::CloseWindow(id), Effect::FocusWindow(main)]
+            );
+            assert_eq!(app.window(WindowKind::Settings), WindowState::Closed);
+        }
+    }
+
+    #[test]
+    fn focus_moves_in_the_main_window_only() {
+        let (mut app, _dir) = app();
         open(&mut app);
-        assert!(app.settings_open);
+        open_settings(&mut app);
+        let typed = models::Message::Typed(Place::NewChats, "ge".into());
+        app.update(Message::Models(typed));
+        app.update(Message::Shortcut(
+            app.open_window(WindowKind::Main).unwrap(),
+            Shortcut::Search,
+        ));
+        assert!(app.models.typed(Place::NewChats).is_some());
+    }
+
+    #[test]
+    fn dialog_of_the_main_window_leaves_settings_usable() {
+        let (mut app, _dir) = app();
+        let main = open(&mut app);
+        app.dialog = Some(Confirm {
+            question: "Delete?".into(),
+            details: "",
+            confirm: "Delete",
+            focused: Choice::Cancel,
+            on_confirm: Message::Quit,
+        });
+        let id = open_settings(&mut app);
+        assert!(finds(&app, main, "Delete?") && !finds(&app, id, "Delete?"));
+        app.update(Message::Shortcut(id, Shortcut::Escape));
+        assert_eq!(app.window(WindowKind::Settings), WindowState::Closed);
+        assert!(app.dialog.is_some());
+    }
+
+    #[test]
+    fn typed_model_is_given_up_with_its_window() {
+        for place in Place::ALL {
+            let (mut app, _dir) = app_on(Os::MacOs);
+            let main = open(&mut app);
+            let settings = open_settings(&mut app);
+            let (window, other) = match place {
+                Place::Chat => (main, settings),
+                Place::NewChats => (settings, main),
+            };
+            app.update(Message::Models(models::Message::Typed(place, "ge".into())));
+            app.update(Message::WindowClosed(other));
+            assert!(app.models.typed(place).is_some(), "{place:?}");
+            app.update(Message::WindowClosed(window));
+            assert_eq!(app.models.typed(place), None, "{place:?}");
+        }
+    }
+
+    #[test]
+    fn settings_stay_when_the_main_window_closes() {
+        let (mut app, _dir) = app_on(Os::MacOs);
+        let main = open(&mut app);
+        let id = open_settings(&mut app);
+        assert_eq!(
+            app.update(Message::CloseRequested(main)),
+            [Effect::CloseWindow(main)]
+        );
+        assert_eq!(app.window(WindowKind::Settings), WindowState::Open(id));
     }
 
     #[test]
     fn shortcuts_in_the_about_window() {
         let (mut app, _dir) = app();
         let about = open_about(&mut app);
+        assert_eq!(app.update(Message::Shortcut(about, Shortcut::Escape)), []);
         assert_eq!(
             app.update(Message::Shortcut(about, Shortcut::Settings)),
-            [Effect::OpenWindow(WindowKind::Main)]
+            [Effect::OpenWindow(WindowKind::Settings)]
         );
-        app.update(Message::Shortcut(about, Shortcut::Escape));
-        assert!(app.settings_open, "Esc belongs to the About window");
+    }
+
+    #[test]
+    fn main_events_come_from_the_main_window_only() {
+        let (main, other) = (window::Id::unique(), window::Id::unique());
+        assert!(only_from((main, (main, Message::Quit))).is_some());
+        assert!(only_from((main, (other, Message::Quit))).is_none());
     }
 
     #[test]
@@ -2513,19 +2688,19 @@ mod tests {
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left));
         assert!(matches!(
             on_rename_event(click, Status::Captured, id),
-            Some(Message::Sidebar(Action::RenameClick))
+            Some((i, Message::Sidebar(Action::RenameClick))) if i == id
         ));
         let escape = press_key(Named::Escape, None);
         assert!(matches!(
             on_rename_event(escape.clone(), Status::Captured, id),
-            Some(Message::Sidebar(Action::Dismiss))
+            Some((i, Message::Sidebar(Action::Dismiss))) if i == id
         ));
         // Arrives as a shortcut.
         assert!(on_rename_event(escape.clone(), Status::Ignored, id).is_none());
 
         assert!(matches!(
             on_dialog_event(press_key(Named::Enter, None), Status::Ignored, id),
-            Some(Message::DialogKey(i, DialogKey::Press)) if i == id
+            Some((i, Message::DialogKey(DialogKey::Press))) if i == id
         ));
         assert!(on_dialog_event(escape, Status::Ignored, id).is_none());
     }
@@ -2567,35 +2742,30 @@ mod tests {
         if !ui::HAS_APP_MENU {
             assert!(matches!(
                 click(&app, id, "⚙ Settings")[..],
-                [Message::OpenSettings]
+                [Message::ShowWindow(WindowKind::Settings)]
             ));
         }
     }
 
     #[test]
-    fn settings_view_shows_sections_and_buttons() {
+    fn settings_window_shows_its_sections() {
         let (mut app, _dir) = app();
-        let id = open(&mut app);
-        app.update(Message::OpenSettings);
+        let id = open_settings(&mut app);
         let log_dir = app.log_dir.display().to_string();
         let version = ui::about::VERSION_LABEL;
         for text in ["Appearance", "Diagnostics", &log_dir] {
             assert!(finds(&app, id, text), "{text}");
         }
-        for text in ["About", version, "⚙ Settings"] {
+        for text in ["About", version] {
             assert_eq!(finds(&app, id, text), !ui::HAS_APP_MENU, "{text}");
         }
-        assert!(!finds(&app, id, "No chat selected"));
+        assert_eq!(app.window(WindowKind::Main), WindowState::Closed);
         if !ui::HAS_APP_MENU {
             assert!(matches!(
                 click(&app, id, ui::about::TITLE)[..],
                 [Message::ShowWindow(WindowKind::About)]
             ));
         }
-        assert!(matches!(
-            click(&app, id, "Close")[..],
-            [Message::CloseSettings]
-        ));
     }
 
     /// Picks the last theme with the mouse and saves it through the core.
@@ -2603,8 +2773,7 @@ mod tests {
     fn theme_picker_saves_through_the_core() {
         let (mut app, _dir) = app();
         let mut rx = with_core(&mut app);
-        let id = open(&mut app);
-        app.update(Message::OpenSettings);
+        let id = open_settings(&mut app);
         let mut ui = iced_test::simulator(app.view(id));
         // The picker's own texts are not selectable: go by its label's position.
         let label = ui.find("Theme").unwrap().bounds();
@@ -2686,7 +2855,7 @@ mod tests {
         ] {
             let status = iced::event::Status::Ignored;
             let message = on_resize_event(iced::Event::Touch(event), status, window::Id::unique());
-            assert!(matches!(message, Some(Message::ResizeSidebar(r)) if r == expected));
+            assert!(matches!(message, Some((_, Message::ResizeSidebar(r))) if r == expected));
         }
     }
 
@@ -2731,7 +2900,7 @@ mod tests {
         let endpoint =
             parley_providers::preset::info(parley_core::endpoint::PresetId::Groq).endpoint();
         app.settings.save_endpoint(endpoint.clone());
-        let effects = app.update(Message::OpenSettings);
+        let effects = app.update(Message::ShowWindow(WindowKind::Settings));
         let read = providers::Effect::ReadKey(1, endpoint.id);
         assert!(effects.contains(&Effect::Providers(read)));
     }
@@ -2740,8 +2909,7 @@ mod tests {
     fn keep_running_setting_toggles_and_saves() {
         let (mut app, _dir) = app_on(Os::MacOs);
         let mut rx = with_core(&mut app);
-        let id = open(&mut app);
-        app.update(Message::OpenSettings);
+        let id = open_settings(&mut app);
         for expected in [false, true] {
             for message in click(&app, id, ui::settings::KEEP_RUNNING_LABEL) {
                 app.update(message);
@@ -2757,8 +2925,7 @@ mod tests {
     #[test]
     fn save_failure_is_shown_in_settings() {
         let (mut app, _dir) = app();
-        let id = open(&mut app);
-        app.update(Message::OpenSettings);
+        let id = open_settings(&mut app);
         app.update(Message::Core(worker::Event::SaveFailed(
             SaveScope::Settings,
             "disk full".into(),
@@ -2819,8 +2986,10 @@ mod tests {
         assert!(finds(&app, id, &error));
         assert!(finds(&app, id, &app.database.to_string_lossy()));
         // Nothing else is reachable.
-        app.update(Message::OpenSettings);
-        assert!(!finds(&app, id, "Settings"));
+        assert_eq!(
+            app.update(Message::ShowWindow(WindowKind::Settings)),
+            [Effect::FocusWindow(id)]
+        );
         for message in click(&app, id, "Quit") {
             assert!(app.update(message).contains(&Effect::StartQuitTimer));
         }

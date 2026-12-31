@@ -11,7 +11,7 @@ use iced::{Alignment, Border, Color, Element, Length, Theme, border};
 use parley_core::os::Os;
 use parley_core::settings::Settings;
 
-use crate::app::Message;
+use crate::app::{Message, WindowKind};
 use crate::chat::{Action, COMPOSER_ID, Chat, OpenChat, Readiness};
 use crate::models::Models;
 use crate::shortcut::Shortcut;
@@ -76,7 +76,8 @@ pub fn view<'a>(
         row![
             text(problem).size(STYLE.text_size),
             (readiness == Readiness::NoEndpoint).then(|| {
-                button(text("Open Settings").size(STYLE.text_size)).on_press(Message::OpenSettings)
+                button(text("Open Settings").size(STYLE.text_size))
+                    .on_press(Message::ShowWindow(WindowKind::Settings))
             }),
         ]
         .spacing(STYLE.spacing)

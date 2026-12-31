@@ -121,9 +121,7 @@ async fn dragged_files() {
     let other = window::Id::unique();
     send(&mut f, other, WindowEvent::FileHovered(path.clone()));
     assert!(!f.app.chat().is_drop_target);
-    f.send(Message::OpenSettings);
-    send(&mut f, window, WindowEvent::FileDropped(path.clone()));
-    f.send(Message::CloseSettings);
+    send(&mut f, other, WindowEvent::FileDropped(path.clone()));
     assert_eq!(f.chips(), ["a.txt"]);
     let delete = sidebar::Action::Delete(f.open().id);
     f.send(Message::Sidebar(delete));

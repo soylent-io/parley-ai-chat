@@ -986,9 +986,9 @@ pub fn perform(effect: Effect, store: &Store, settings: &Settings) -> Task<Messa
         Effect::Open(id) => Task::done(Message::SessionOpened(id)),
         Effect::OpenMatch(session, message) => Task::done(Message::MatchOpened(session, message)),
         Effect::ScrollTo(y) => scroll_to(LIST_ID, AbsoluteOffset { x: 0.0, y }, Animation::Instant),
-        Effect::FocusRename => operation::focus(RENAME_ID).chain(select_all(RENAME_ID)),
-        Effect::FocusSearch => operation::focus(SEARCH_ID),
-        Effect::SelectSearch => operation::focus(SEARCH_ID).chain(select_all(SEARCH_ID)),
+        Effect::FocusRename => crate::ui::focus(RENAME_ID).chain(select_all(RENAME_ID)),
+        Effect::FocusSearch => crate::ui::focus(SEARCH_ID),
+        Effect::SelectSearch => crate::ui::focus(SEARCH_ID).chain(select_all(SEARCH_ID)),
         Effect::SearchLater(generation) => {
             Task::perform(tokio::time::sleep(SEARCH_DELAY), move |()| {
                 Message::SidebarEvent(Event::SearchDue(generation))

@@ -159,7 +159,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1545,7 +1545,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2549,7 +2549,7 @@ dependencies = [
 [[package]]
 name = "iced"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "iced_core",
  "iced_debug",
@@ -2565,7 +2565,7 @@ dependencies = [
 [[package]]
 name = "iced_core"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "bitflags",
  "bytes",
@@ -2584,7 +2584,7 @@ dependencies = [
 [[package]]
 name = "iced_debug"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "iced_core",
  "iced_futures",
@@ -2594,7 +2594,7 @@ dependencies = [
 [[package]]
 name = "iced_futures"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "futures",
  "iced_core",
@@ -2608,7 +2608,7 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -2629,7 +2629,7 @@ dependencies = [
 [[package]]
 name = "iced_highlighter"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "iced_core",
  "two-face 0.5.3+bat-0.27.0",
@@ -2638,7 +2638,7 @@ dependencies = [
 [[package]]
 name = "iced_program"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "iced_graphics",
  "iced_runtime",
@@ -2647,7 +2647,7 @@ dependencies = [
 [[package]]
 name = "iced_renderer"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "iced_graphics",
  "iced_vello_cpu",
@@ -2659,7 +2659,7 @@ dependencies = [
 [[package]]
 name = "iced_runtime"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "bytes",
  "iced_core",
@@ -2670,7 +2670,7 @@ dependencies = [
 [[package]]
 name = "iced_selector"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "iced_core",
 ]
@@ -2678,7 +2678,7 @@ dependencies = [
 [[package]]
 name = "iced_test"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "iced_futures",
  "iced_program",
@@ -2694,7 +2694,7 @@ dependencies = [
 [[package]]
 name = "iced_vello_cpu"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "bytemuck",
  "iced_debug",
@@ -2708,7 +2708,7 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -2726,7 +2726,7 @@ dependencies = [
 [[package]]
 name = "iced_widget"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "iced_renderer",
  "iced_runtime",
@@ -2741,7 +2741,7 @@ dependencies = [
 [[package]]
 name = "iced_winit"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c#4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c"
+source = "git+https://github.com/soylent-io/iced?rev=5a92187e8e9549375e637e726cec316b5b451063#5a92187e8e9549375e637e726cec316b5b451063"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -4414,7 +4414,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.48.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5055,7 +5055,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5558,7 +5558,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5615,7 +5615,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6250,7 +6250,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa 0.44.0",
+ "skrifa 0.42.1",
  "yazi",
  "zeno",
 ]
@@ -6404,7 +6404,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8142,7 +8142,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

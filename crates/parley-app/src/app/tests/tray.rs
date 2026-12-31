@@ -63,8 +63,11 @@ fn picks_and_clicks_with_a_closed_window() {
         assert_eq!(pick(&mut app().0, "open"), main);
 
         let (mut settings, ..) = app();
-        assert_eq!(pick(&mut settings, "settings"), main);
-        assert!(settings.settings_open);
+        assert_eq!(
+            pick(&mut settings, "settings"),
+            [Effect::OpenWindow(WindowKind::Settings)]
+        );
+        assert_eq!(settings.window(WindowKind::Main), WindowState::Closed);
 
         let (mut about, ..) = app();
         assert_eq!(
@@ -85,9 +88,10 @@ fn picks_and_clicks_with_an_open_window() {
     let focus = [Effect::FocusWindow(id)];
     assert_eq!(app.update(Message::Tray(TrayEvent::Activate)), focus);
     assert_eq!(pick(&mut app, "open"), focus);
-    assert!(!app.settings_open);
-    assert_eq!(pick(&mut app, "settings"), focus);
-    assert!(app.settings_open);
+    assert_eq!(
+        pick(&mut app, "settings"),
+        [Effect::OpenWindow(WindowKind::Settings)]
+    );
     assert_eq!(
         pick(&mut app, "about"),
         [Effect::OpenWindow(WindowKind::About)]
@@ -110,7 +114,6 @@ fn settings_with_unusable_chats_shows_the_error() {
     let id = window::Id::unique();
     app.update(Message::WindowOpened(WindowKind::Main, id));
     assert!(finds(&app, id, "broken"));
-    assert!(!finds(&app, id, "Settings"));
 }
 
 #[test]
@@ -124,23 +127,6 @@ fn closing_with_unusable_chats_quits() {
             [Effect::CloseWindow(id), Effect::StartQuitTimer],
             "{os:?}"
         );
-    }
-}
-
-#[test]
-fn settings_cancels_an_open_dialog() {
-    let (mut app, _icon, _dir) = tray_app(Os::Windows, true);
-    let id = open(&mut app);
-    app.dialog = Some(Confirm {
-        question: "Delete?".into(),
-        details: "",
-        confirm: "Delete",
-        focused: Choice::Confirm,
-        on_confirm: Message::Quit,
-    });
-    for (item, dialog) in [("open", true), ("settings", false)] {
-        assert_eq!(pick(&mut app, item), [Effect::FocusWindow(id)]);
-        assert_eq!(app.dialog.is_some(), dialog, "{item}");
     }
 }
 
@@ -195,10 +181,9 @@ fn closing_quits_after_the_tray_host_went_away() {
 fn settings_offer_keep_running_or_explain_the_missing_tray() {
     use ui::settings::{KEEP_RUNNING_LABEL, NO_TRAY_HINT};
     let shows = |app: &mut App| {
-        let id = open(app);
-        app.update(Message::OpenSettings);
+        let id = open_settings(app);
         let shown = [KEEP_RUNNING_LABEL, NO_TRAY_HINT].map(|text| finds(app, id, text));
-        app.update(Message::CloseWindow(WindowKind::Main));
+        app.update(Message::CloseWindow(WindowKind::Settings));
         shown
     };
     for (os, without_tray) in [

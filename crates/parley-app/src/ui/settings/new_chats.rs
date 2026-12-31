@@ -3,12 +3,12 @@
 use iced::{Element, Length, Widget};
 use parley_core::chat::Target;
 
-use super::{STYLE, section};
+use super::{STYLE, SettingsView, section};
 use crate::app::Message;
-use crate::ui::{MainView, models, params};
+use crate::ui::{models, params};
 
 /// Nothing without an endpoint: the section below asks for one.
-pub fn view<'a>(view: &MainView<'a>) -> Option<Element<'a, Message>> {
+pub fn view<'a>(view: &SettingsView<'a>) -> Option<Element<'a, Message>> {
     let settings = view.settings;
     let endpoint = settings.default_endpoint()?;
     let model = endpoint.default_model.as_deref();

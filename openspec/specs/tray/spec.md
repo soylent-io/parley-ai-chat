@@ -30,7 +30,7 @@ The tray menu SHALL offer, in this order, "Open Parley", "Settings…", "About P
 
 #### Scenario: Settings
 - **WHEN** the user chooses "Settings…"
-- **THEN** the main window opens or comes to the front and shows the Settings view
+- **THEN** the Settings window opens or comes to the front; the main window stays as it is
 
 #### Scenario: About Parley
 - **WHEN** the main window is closed and the user chooses "About Parley"

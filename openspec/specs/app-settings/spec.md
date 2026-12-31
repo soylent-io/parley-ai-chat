@@ -60,23 +60,23 @@ The application SHALL offer a theme setting with the values `system` (default, f
 - **WHEN** `settings.toml` contains `theme = "sepia"`
 - **THEN** the theme setting is `system` and the remaining settings load normally
 
-### Requirement: Settings view
-The application SHALL provide a Settings view in the main window's chat pane, opened on macOS from "Settings…" in the app menu (Cmd-,) and on Windows and Linux from a button in the sidebar and with Ctrl-, and closed with its Close button or Esc. It SHALL show the theme setting and the log folder location, and on Windows and Linux the app version with a button for the About window. Changes SHALL apply immediately and be saved.
+### Requirement: Settings window
+The application SHALL show its settings in a window of their own, at most one, opened on macOS from "Settings…" in the app menu (Cmd-,), on Windows and Linux from a button in the sidebar and with Ctrl-, and on all of them from the tray menu. It SHALL close with its close button or Esc, and on macOS with Cmd-W, without quitting the application unless "Keep running when the window is closed" is off and no other window is open. Opening it SHALL neither open nor change the main window, which stays usable. While the chats cannot be opened, the main window with the error SHALL be shown instead. The window SHALL show the theme setting and the log folder location, and on Windows and Linux the app version with a button for the About window. Changes SHALL apply immediately and be saved.
 
 #### Scenario: Open with shortcut
 - **WHEN** the user presses Cmd-, on macOS or Ctrl-, on Windows or Linux
-- **THEN** the chat pane shows the Settings view
+- **THEN** the Settings window opens, or comes to the front if already open
 
 #### Scenario: Close
-- **WHEN** the Settings view is shown and the user presses Esc
-- **THEN** the chat pane shows what it showed before
+- **WHEN** the Settings window has the focus and the user presses Esc
+- **THEN** it closes and the main window stays as it is
 
 #### Scenario: Change applies
-- **WHEN** the user picks `dark` in the Settings view
-- **THEN** the window switches to the dark theme and the value is saved
+- **WHEN** the user picks `dark` in the Settings window
+- **THEN** all open windows switch to the dark theme and the value is saved
 
 ### Requirement: Keep running setting
-The application SHALL offer a "Keep running when the window is closed" setting, on by default and persisted in `settings.toml`. Changing it SHALL take effect at the next close. On Windows and Linux it SHALL be shown only while there is a tray icon; on Linux without a tray host the Settings view SHALL say how to enable one.
+The application SHALL offer a "Keep running when the window is closed" setting, on by default and persisted in `settings.toml`. Changing it SHALL take effect at the next close. On Windows and Linux it SHALL be shown only while there is a tray icon; on Linux without a tray host the Settings window SHALL say how to enable one.
 
 #### Scenario: Default
 - **WHEN** the settings file has no value for the setting
@@ -86,6 +86,10 @@ The application SHALL offer a "Keep running when the window is closed" setting, 
 - **WHEN** the user turns the setting off and closes the main window
 - **THEN** the application quits
 
+#### Scenario: Setting off without the main window
+- **WHEN** the main window is closed and the user turns the setting off and closes the last window
+- **THEN** the application quits
+
 #### Scenario: Other platforms
-- **WHEN** the user opens the Settings view on Windows or Linux and there is no tray icon
+- **WHEN** the user opens the Settings window on Windows or Linux and there is no tray icon
 - **THEN** the setting is not shown

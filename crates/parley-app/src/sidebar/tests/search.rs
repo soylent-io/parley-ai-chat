@@ -395,30 +395,6 @@ async fn keys_of_the_field() {
 }
 
 #[tokio::test]
-async fn escape_ends_the_search_last() {
-    let mut f = chats().await;
-    f.act(input("bread")).await;
-    f.send(Message::OpenSettings).await;
-    f.shortcut(Shortcut::Escape).await;
-    assert!(!f.finds("Appearance"));
-    assert!(f.sidebar().search().is_active());
-    f.shortcut(Shortcut::Escape).await;
-    assert!(!f.sidebar().search().is_active());
-}
-
-#[tokio::test]
-async fn opening_a_result_leaves_settings() {
-    let mut f = chats().await;
-    f.send(Message::OpenSettings).await;
-    f.act(input("xyzzy")).await;
-    f.act(Action::OpenHighlighted).await;
-    assert!(f.finds("Appearance"), "nothing to open");
-    f.act(input("bread")).await;
-    f.act(Action::OpenHighlighted).await;
-    assert!(!f.finds("Appearance"));
-}
-
-#[tokio::test]
 async fn cleared_field_can_be_typed_in() {
     use iced::advanced::widget::operation::{focusable, text_input};
     use iced::keyboard::Modifiers;

@@ -1,4 +1,4 @@
-//! Settings view: one function or module per section.
+//! Settings window: one function or module per section.
 
 mod new_chats;
 mod providers;
@@ -6,15 +6,21 @@ mod providers;
 use std::path::Path;
 
 use iced::Widget;
-use iced::widget::{Column, button, checkbox, column, pick_list, row, space, text};
+use iced::widget::{Column, button, checkbox, column, pick_list, row, text};
 use iced::{Alignment, Element, Length};
 use parley_core::settings::{FontSettings, Settings, ThemePreference};
 
 use super::map_events::without_wheel;
 use super::style::{STYLE, scrolled, slot};
-use super::{MainView, about, fonts};
+use super::{about, fonts};
 use crate::app::{Message, WindowKind};
+use crate::downloads::Downloads;
+use crate::models::Models;
+use crate::providers::Providers;
 use crate::ui::HAS_APP_MENU;
+
+/// Window title.
+pub const TITLE: &str = "Settings";
 
 pub const KEEP_RUNNING_LABEL: &str = "Keep running when the window is closed";
 pub const NO_TRAY_HINT: &str = "No system tray found, so Parley quits when its window is closed. \
@@ -29,20 +35,24 @@ pub enum WindowSection {
     Hidden,
 }
 
-pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
-    let header = row![
-        text("Settings").size(STYLE.title_size),
-        space::horizontal(),
-        button(text("Close").size(STYLE.text_size)).on_press(Message::CloseSettings),
-    ]
-    .align_y(Alignment::Center);
+/// What the window shows.
+pub struct SettingsView<'a> {
+    pub settings: &'a Settings,
+    pub providers: &'a Providers,
+    pub models: &'a Models,
+    pub downloads: &'a Downloads,
+    pub log_dir: &'a Path,
+    pub save_error: Option<&'a str>,
+    pub window_section: WindowSection,
+}
+
+pub fn view<'a>(view: &SettingsView<'a>) -> Element<'a, Message> {
     let save_error = view
         .save_error
         .map(|e| text(format!("Could not save settings: {e}")).size(STYLE.small_text_size));
 
     scrolled(
         column![
-            slot(Some(header), STYLE.padding),
             slot(save_error, STYLE.padding),
             slot(Some(appearance(view.settings)), STYLE.padding),
             slot(Some(window(view)), STYLE.padding),
@@ -68,6 +78,8 @@ fn section(title: &str) -> Column<Element<'_, Message>> {
 
 /// Of the labels in front of the lists.
 const LABEL_WIDTH: f32 = 100.0;
+/// Fixed, or iced measures every font on each redraw.
+const FONT_LIST_WIDTH: f32 = 260.0;
 const FONT_LIST_HEIGHT: f32 = 300.0;
 
 fn appearance(settings: &Settings) -> Column<Element<'_, Message>> {
@@ -99,6 +111,7 @@ fn appearance(settings: &Settings) -> Column<Element<'_, Message>> {
             })
         }
     })
+    .width(FONT_LIST_WIDTH)
     .menu_height(Length::Fit.max(FONT_LIST_HEIGHT))
     .text_size(STYLE.text_size);
     let code = pick_list(
@@ -112,6 +125,7 @@ fn appearance(settings: &Settings) -> Column<Element<'_, Message>> {
             ..current.clone()
         })
     })
+    .width(FONT_LIST_WIDTH)
     .menu_height(Length::Fit.max(FONT_LIST_HEIGHT))
     .text_size(STYLE.text_size);
     section("Appearance")
@@ -120,7 +134,7 @@ fn appearance(settings: &Settings) -> Column<Element<'_, Message>> {
         .push(line("Code font", without_wheel(code)).boxed())
 }
 
-fn window<'a>(view: &MainView<'a>) -> Option<Column<Element<'a, Message>>> {
+fn window<'a>(view: &SettingsView<'a>) -> Option<Column<Element<'a, Message>>> {
     let content: Element<'a, Message> = match view.window_section {
         WindowSection::KeepRunning => checkbox(view.settings.keep_running)
             .label(KEEP_RUNNING_LABEL)
@@ -133,7 +147,7 @@ fn window<'a>(view: &MainView<'a>) -> Option<Column<Element<'a, Message>>> {
     Some(section("Window").push(content))
 }
 
-fn downloads<'a>(view: &MainView<'a>) -> Column<Element<'a, Message>> {
+fn downloads<'a>(view: &SettingsView<'a>) -> Column<Element<'a, Message>> {
     let folder = view.downloads.folder(view.settings);
     section("Downloads").push(super::downloads::settings(
         view.settings.downloads.mode,

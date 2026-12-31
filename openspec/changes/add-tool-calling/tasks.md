@@ -23,7 +23,7 @@
 
 - [ ] 4.1 Add pure `chat::tool_loop` (states, sequential calls, approval outcomes, deny text, invalid and unknown calls, error results, per-turn limit with Continue, Stop outcomes); verify table-driven transition tests for every scenario in `specs/tool-calling/spec.md`
 - [ ] 4.2 Wire the loop into `ActiveReply` in `parley-app`: steps as separate assistant messages, `Tool` message inserted with the first result and updated per result, next step with the snapshot, abort handles for stream and running call, Send→Stop for the whole turn; verify `update()` tests with a fake `ChatProtocol` and `FakeToolRegistry` for a two-step turn, deny, failure, limit + Continue, Stop at approval, Stop while running, Retry of a failed step and a session switch mid-turn
-- [ ] 4.3 Add setting `tools.max_calls_per_turn` (default 25, 1–200) to the Settings view; verify a settings round-trip test and clamping tests
+- [ ] 4.3 Add setting `tools.max_calls_per_turn` (default 25, 1–200) to the Settings window; verify a settings round-trip test and clamping tests
 
 ## 5. Chat view
 

@@ -31,8 +31,7 @@ fn without_command_text(event: &Event, _: Modifiers) -> Option<Cow<'_, Event>> {
     (!types_with_command(event)).then_some(Cow::Borrowed(event))
 }
 
-/// Also without undo: after it, iced's text input may crash with what was selected,
-/// and it reports a change even if there was nothing to undo.
+/// Also without undo, not yet checked here since iced fixed its crash after it.
 fn for_one_line(event: &Event, held: Modifiers) -> Option<Cow<'_, Event>> {
     if let Event::Keyboard(keyboard::Event::KeyPressed {
         key,

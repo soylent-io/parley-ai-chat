@@ -101,8 +101,8 @@ async fn earlier_question_asks_first() {
     f.assert_stored().await;
 
     f.act(Action::SaveEdit);
-    f.send(Message::DialogKey(f.window, DialogKey::Switch));
-    f.send(Message::DialogKey(f.window, DialogKey::Press));
+    f.send(Message::DialogKey(DialogKey::Switch));
+    f.send(Message::DialogKey(DialogKey::Press));
     f.requested().await;
     assert_eq!(f.asked(), ["User: new"]);
     assert_eq!(f.texts(), ["new", ""]);
@@ -179,9 +179,7 @@ async fn edit_stays_with_its_chat() {
     assert_eq!(f.edited_text().as_deref(), Some("changed"));
     // The editor is not drawn yet.
     assert!(f.take_effects().contains(&Effect::FocusComposer));
-    f.send(Message::OpenSettings);
-    f.take_effects();
-    f.send(Message::CloseSettings);
+    f.reopen_window();
     assert!(f.take_effects().contains(&Effect::FocusEditor));
     f.send(Message::Sidebar(sidebar::Action::ConfirmDelete(first)));
     f.until(|f| f.app.chat().open_chat().is_none_or(|o| o.id != first))
@@ -413,7 +411,7 @@ async fn picking_a_model_keeps_the_focus_in_the_editor() {
 #[test]
 fn undo_with_a_backward_selection() {
     use text_editor::{Action, Edit, Motion};
-    let mut content = text_editor::Content::new();
+    let mut content: text_editor::Content = text_editor::Content::new();
     for action in [
         Action::Edit(Edit::Insert('a')),
         Action::Edit(Edit::Insert('b')),
@@ -421,7 +419,7 @@ fn undo_with_a_backward_selection() {
         Action::Edit(Edit::Undo),
         Action::Edit(Edit::Insert('c')),
     ] {
-        perform_edit(&mut content, action);
+        content.perform(action);
     }
     assert_eq!(content.text().trim_end(), "ac");
 }
