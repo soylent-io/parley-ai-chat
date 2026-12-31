@@ -170,7 +170,7 @@ fn the_list_comes_back_as_it_was() {
     found(&mut sidebar, vec![hit.clone()]);
     assert_eq!(
         sidebar.act(&Action::ClearSearch),
-        [Effect::ScrollTo(600.0), Effect::DeselectSearch],
+        [Effect::ScrollTo(600.0)],
         "although the selected chat is out of view"
     );
     assert!(sidebar.is_selected(first));
@@ -180,10 +180,7 @@ fn the_list_comes_back_as_it_was() {
     found(&mut sidebar, vec![hit]);
     sidebar.act(&Action::OpenHighlighted);
     let end = items_height(&sidebar.items()) - 300.0;
-    assert_eq!(
-        sidebar.act(&Action::ClearSearch),
-        [Effect::ScrollTo(end), Effect::DeselectSearch]
-    );
+    assert_eq!(sidebar.act(&Action::ClearSearch), [Effect::ScrollTo(end)]);
     assert!(sidebar.is_selected(last.id));
 }
 
@@ -447,15 +444,8 @@ async fn cleared_field_can_be_typed_in() {
         [home],
     );
     f.app.update(Message::Sidebar(Action::ClearSearch));
-    let mut deselect = text_input::move_cursor_to::<()>(SEARCH_ID.into(), START);
     let typed = typewrite("x");
-    let messages = screen.show(
-        &f.app,
-        f.window,
-        Some(&mut deselect),
-        Cursor::Unavailable,
-        typed,
-    );
+    let messages = screen.show(&f.app, f.window, None, Cursor::Unavailable, typed);
     assert!(
         matches!(messages.last(), Some(Message::Sidebar(Action::SearchInput(text))) if text == "x"),
         "{messages:?}"

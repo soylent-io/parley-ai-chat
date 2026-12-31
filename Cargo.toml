@@ -30,9 +30,9 @@ genai = "=0.7.6"
 getrandom = "0.4"
 httpdate = "1"
 # Our fork, which follows iced's master.
-iced = { git = "https://github.com/soylent-io/iced", rev = "fb26494c2371aa2e545b30aef7943d4e7938afbf", default-features = false, features = ["advanced", "tokio", "markdown", "vello-cpu", "crisp", "x11", "wayland", "image-without-codecs"] }
-iced_highlighter = { git = "https://github.com/soylent-io/iced", rev = "fb26494c2371aa2e545b30aef7943d4e7938afbf" }
-iced_test = { git = "https://github.com/soylent-io/iced", rev = "fb26494c2371aa2e545b30aef7943d4e7938afbf" }
+iced = { git = "https://github.com/soylent-io/iced", rev = "4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c", default-features = false, features = ["advanced", "tokio", "markdown", "vello-cpu", "crisp", "x11", "wayland", "image-without-codecs"] }
+iced_highlighter = { git = "https://github.com/soylent-io/iced", rev = "4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c" }
+iced_test = { git = "https://github.com/soylent-io/iced", rev = "4173f38fee5dfc6f950ccb7d39c402d7bb0bc26c" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 interprocess = "2"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo"] }

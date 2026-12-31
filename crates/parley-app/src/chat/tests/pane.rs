@@ -1,7 +1,7 @@
 //! What the pane shows, and what clicks and keys do.
 
 use iced::keyboard::{self, Modifiers, key::Named};
-use iced::{Point, Size, Theme};
+use iced::{Point, Size, Theme, mouse};
 use iced_test::simulator::Simulator;
 use parley_core::settings::ThemePreference;
 
@@ -327,6 +327,51 @@ async fn wheel_reports_the_position() {
     };
     assert!((position.offset - 50.0).abs() < 0.1);
     assert!(position.content_height > position.height);
+}
+
+/// A notch of the wheel scrolls up from the end, also while a reply grows.
+#[tokio::test]
+async fn wheel_leaves_the_end_of_a_growing_reply() {
+    use iced::advanced::widget::operation::scrollable::{RelativeOffset, snap_to};
+    use iced::widget::operation::Animation;
+
+    let mut f = Fixture::chat().await;
+    f.ask("Hello").await;
+    let mut text = "line\n\n".repeat(200);
+    f.answer_text(&text);
+    f.until(|f| f.texts()[1] == text).await;
+    let mut screen = crate::testing::Screen::new().await;
+    let pointer = mouse::Cursor::Available(Point::new(600.0, 300.0));
+    let is_scroll = |m: &Message| matches!(m, Message::ChatEvent(_));
+    let notch = iced::Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 },
+    });
+    let mut frame = |f: &mut Fixture, events: Vec<iced::Event>| {
+        let snaps = f.take_effects().contains(&Effect::ScrollToEnd);
+        let mut snap = snap_to::<()>(
+            MESSAGES_ID.into(),
+            RelativeOffset::END.into(),
+            Animation::Instant,
+        );
+        let operation = snaps.then_some(&mut snap as &mut dyn iced::advanced::widget::Operation);
+        let messages = screen.show(&f.app, f.window, operation, pointer, events);
+        for message in messages.into_iter().filter(is_scroll) {
+            f.send(message);
+        }
+    };
+    for _ in 0..3 {
+        frame(&mut f, vec![]);
+    }
+    assert!(f.open().scroll.is_following());
+    frame(&mut f, vec![notch]);
+    for _ in 0..20 {
+        text.push_str("more\n\n");
+        f.answer_text("more\n\n");
+        f.until(|f| f.texts()[1] == text).await;
+        frame(&mut f, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(f.open().scroll.is_away());
 }
 
 /// Everything Markdown has is drawn in both themes; code changes its colours.

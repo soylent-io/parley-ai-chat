@@ -740,7 +740,7 @@ impl Chat {
         let id = open.id;
         match action {
             Action::Edit(action) => {
-                open.composer.perform(action);
+                perform_edit(&mut open.composer, action);
                 vec![]
             }
             Action::Send => self.send(settings),
@@ -748,7 +748,7 @@ impl Chat {
             Action::EditMessage(message) => self.edit_message(message),
             Action::EditorInput(action) => {
                 if let Some(editor) = self.editors.get_mut(&id) {
-                    editor.text.perform(action);
+                    perform_edit(&mut editor.text, action);
                 }
                 vec![]
             }
@@ -1304,6 +1304,16 @@ impl Chat {
 
 fn has_text(content: &text_editor::Content) -> bool {
     content.lines().any(|line| !line.text.trim().is_empty())
+}
+
+/// iced keeps the selection when it undoes and may crash with it later.
+fn perform_edit(content: &mut text_editor::Content, action: text_editor::Action) {
+    use text_editor::{Action, Edit, Motion};
+    let is_undo = matches!(action, Action::Edit(Edit::Undo | Edit::Redo));
+    if is_undo && content.selection().is_some() {
+        content.perform(Action::Move(Motion::Left));
+    }
+    content.perform(action);
 }
 
 /// The cursor is at the end.

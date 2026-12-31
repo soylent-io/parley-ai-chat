@@ -3,7 +3,6 @@
 //! iced's Markdown parser could do it (feature `highlighter`), but it colours every
 //! block when the chat opens, and makes a span of every token.
 
-use std::ops::Range;
 use std::sync::Arc;
 
 use iced::advanced::text::Span as IcedSpan;
@@ -145,9 +144,7 @@ impl Block {
 /// Highlights the line after the last committed one.
 fn spans(highlighter: &mut Stream, theme: CodeTheme, line: &str) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
-    let mut parts: Vec<_> = highlighter.parse_line(line).collect();
-    join_delimiters(&mut parts, line);
-    for (range, code) in parts {
+    for (range, code) in highlighter.parse_line(line) {
         let color = theme.color(code);
         let font = (code == Code::Comment).then_some(COMMENT_FONT);
         match spans.last_mut() {
@@ -163,33 +160,6 @@ fn spans(highlighter: &mut Stream, theme: CodeTheme, line: &str) -> Vec<Span> {
         }
     }
     spans
-}
-
-/// `iced_highlighter` takes the quotes of a string and the slashes of a comment for
-/// punctuation.
-fn join_delimiters(parts: &mut [(Range<usize>, Code)], line: &str) {
-    let mut previous = None;
-    for index in 0..parts.len() {
-        let after = parts.get(index + 1).map(|(_, code)| *code);
-        let (range, code) = &mut parts[index];
-        let before = previous.replace(*code);
-        if *code != Code::Punctuation {
-            continue;
-        }
-        let text = line[range.clone()].trim();
-        let is_comment = [before, after].contains(&Some(Code::Comment))
-            // An empty one.
-            || ["//", "/*", "*/", "<!--"].iter().any(|mark| text.starts_with(mark))
-            || text == line.trim() && ["#", "--", ";", "%"].contains(&text);
-        // Not that of a Rust lifetime.
-        let is_quote =
-            text.ends_with(['"', '\'', '`']) && !(text == "'" && after == Some(Code::Keyword));
-        if is_comment {
-            *code = Code::Comment;
-        } else if is_quote {
-            *code = Code::String;
-        }
-    }
 }
 
 #[cfg(test)]

@@ -10,12 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::Task;
-use iced::advanced::text::Position;
 use iced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
-use iced::widget::operation::{
-    self, Animation,
-    text_input::{move_cursor_to, select_all},
-};
+use iced::widget::operation::{self, Animation, text_input::select_all};
 use jiff::tz::TimeZone;
 use parley_core::chat::new_session_settings;
 use parley_core::clock::Clock;
@@ -148,8 +144,6 @@ pub enum Effect {
     FocusSearch,
     /// Also selects the text.
     SelectSearch,
-    /// The app emptied the field: iced would crash with what was selected in it.
-    DeselectSearch,
     /// Sends [`Event::SearchDue`].
     SearchLater(u64),
     Search(u64, Query),
@@ -167,9 +161,6 @@ impl Effect {
         )
     }
 }
-
-/// Of a text field.
-const START: Position = Position { line: 0, index: 0 };
 
 /// What of a list is still to load; the cursor continues it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,13 +405,8 @@ impl Sidebar {
         self.error = None;
         // Everything else leaves the title field.
         let mut effects = self.finish_rename();
-        let had_text = !self.search.text().is_empty();
         effects.extend(self.apply(action));
         effects.extend(self.settle());
-        let is_typed = matches!(action, Action::SearchInput(_));
-        if had_text && self.search.text().is_empty() && !is_typed {
-            effects.push(Effect::DeselectSearch);
-        }
         effects
     }
 
@@ -636,14 +622,11 @@ impl Sidebar {
         let id = session.id;
         self.place(session);
         self.shown = SessionFilter::Active;
-        let had_text = !self.search.text().is_empty();
         self.search.end();
         self.active.scroll = 0.0;
         self.selected = Some(id);
         // Even if it is open: a reused chat has new settings.
-        let mut effects = vec![Effect::Open(Some(id)), Effect::ScrollTo(0.0)];
-        effects.extend(had_text.then_some(Effect::DeselectSearch));
-        effects
+        vec![Effect::Open(Some(id)), Effect::ScrollTo(0.0)]
     }
 
     fn fail(&mut self, what: &'static str, error: &str) {
@@ -1003,13 +986,9 @@ pub fn perform(effect: Effect, store: &Store, settings: &Settings) -> Task<Messa
         Effect::Open(id) => Task::done(Message::SessionOpened(id)),
         Effect::OpenMatch(session, message) => Task::done(Message::MatchOpened(session, message)),
         Effect::ScrollTo(y) => scroll_to(LIST_ID, AbsoluteOffset { x: 0.0, y }, Animation::Instant),
-        Effect::FocusRename => operation::focus(RENAME_ID)
-            // As for `DeselectSearch`: the field may be in use, with another text.
-            .chain(move_cursor_to(RENAME_ID, START))
-            .chain(select_all(RENAME_ID)),
+        Effect::FocusRename => operation::focus(RENAME_ID).chain(select_all(RENAME_ID)),
         Effect::FocusSearch => operation::focus(SEARCH_ID),
         Effect::SelectSearch => operation::focus(SEARCH_ID).chain(select_all(SEARCH_ID)),
-        Effect::DeselectSearch => move_cursor_to(SEARCH_ID, START),
         Effect::SearchLater(generation) => {
             Task::perform(tokio::time::sleep(SEARCH_DELAY), move |()| {
                 Message::SidebarEvent(Event::SearchDue(generation))

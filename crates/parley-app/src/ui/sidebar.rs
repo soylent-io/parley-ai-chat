@@ -216,6 +216,8 @@ fn scrolled<'a>(
 ) -> scrollable::Scrollable<'a, Message, Element<'a, Message>> {
     style::scrolled(content)
         .id(id)
+        // iced adds the rest of an animation to where the app scrolls.
+        .smooth_scroll(false)
         .width(Length::Fill)
         .height(Length::Fill)
 }

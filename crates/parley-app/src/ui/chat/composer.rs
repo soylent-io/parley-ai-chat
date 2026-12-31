@@ -165,10 +165,6 @@ fn binding(press: KeyPress, keys: &Keys) -> Option<Binding<Message>> {
             Binding::Custom(Message::Chat(keys.enter.clone()))
         });
     }
-    // iced takes it for undo.
-    if modifiers.command() && modifiers.shift() && key.to_latin(*physical_key) == Some('z') {
-        return Some(Binding::Redo);
-    }
     match Shortcut::for_key(Os::current(), key, *physical_key, *modifiers) {
         Some(Shortcut::Escape) if let Some(escape) = &keys.escape => {
             Some(Binding::Custom(Message::Chat(escape.clone())))

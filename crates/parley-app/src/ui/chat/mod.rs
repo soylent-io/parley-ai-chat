@@ -86,7 +86,7 @@ fn message_list<'a>(
         sensor(content).on_resize(|size| Message::ChatEvent(Event::ContentResized(size.height)));
     let list = scrolled(content)
         .id(MESSAGES_ID)
-        // An animation would be lost while a reply scrolls the list to its end.
+        // iced adds the rest of an animation to where the app scrolls.
         .smooth_scroll(false)
         .on_scroll(|scrollable::Scroll { viewport, .. }| {
             Message::ChatEvent(Event::Scrolled(Position {

@@ -409,3 +409,19 @@ async fn picking_a_model_keeps_the_focus_in_the_editor() {
     assert!(effects.contains(&Effect::FocusEditor), "{effects:?}");
     assert!(!effects.contains(&Effect::FocusComposer), "{effects:?}");
 }
+
+#[test]
+fn undo_with_a_backward_selection() {
+    use text_editor::{Action, Edit, Motion};
+    let mut content = text_editor::Content::new();
+    for action in [
+        Action::Edit(Edit::Insert('a')),
+        Action::Edit(Edit::Insert('b')),
+        Action::Select(Motion::Home),
+        Action::Edit(Edit::Undo),
+        Action::Edit(Edit::Insert('c')),
+    ] {
+        perform_edit(&mut content, action);
+    }
+    assert_eq!(content.text().trim_end(), "ac");
+}

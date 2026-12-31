@@ -340,7 +340,7 @@ fn model_view(form: &Form, idle: bool) -> Element<'_, Message> {
                 .size(STYLE.text_size)
                 .menu_height(Length::Fit.max(240.0)),
         );
-        // A used one remembers which entry was highlighted.
+        // A used one remembers how far its list was scrolled.
         keyed(model, picker)
     });
     let free_only = form.has_free_models().then(|| {

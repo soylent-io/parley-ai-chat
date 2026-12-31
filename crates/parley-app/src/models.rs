@@ -242,8 +242,8 @@ impl Models {
         self.pickers[place as usize].typed.as_deref()
     }
 
-    /// Identifies the field's widget: a used one remembers which entry was
-    /// highlighted, and Enter would choose that.
+    /// Identifies the field's widget: a used one remembers how far its
+    /// list was scrolled, and the entry that Enter chooses may be out of view.
     pub fn field_key(&self, place: Place) -> u64 {
         self.pickers[place as usize].closed
     }

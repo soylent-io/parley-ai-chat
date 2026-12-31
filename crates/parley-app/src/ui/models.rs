@@ -84,6 +84,7 @@ pub fn compact_picker<'a>(
         return space::horizontal().boxed();
     };
     let endpoints = endpoint_list(settings, target.endpoint, on_pick)
+        .width(Length::Fit.max(ENDPOINT_WIDTH))
         .handle(pick_list::Handle::Static(pick_list::Icon {
             font: icons::FONT,
             code_point: icons::EXPAND,
@@ -122,10 +123,7 @@ pub fn compact_picker<'a>(
         .center_y(Length::Fill)
         .padding(iced::Padding::ZERO.right(FIELD_PADDING.right));
     let model = stack![fresh(models, Place::Chat, model), icon];
-    // As wide as its text only without a width of its own.
-    let endpoints = container(without_wheel(endpoints))
-        .id(ENDPOINT_ID)
-        .width(Length::Fit.max(ENDPOINT_WIDTH));
+    let endpoints = container(without_wheel(endpoints)).id(ENDPOINT_ID);
     row![endpoints, model]
         .spacing(STYLE.spacing / 2.0)
         .align_y(Alignment::Center)
@@ -182,7 +180,7 @@ fn model_field<'a>(
         Some(listed.map_or_else(|| ModelChoice::text(model), ModelChoice::from))
     };
     let choices = models.choices(place);
-    // iced replaces the field's text by the selection when the choices change.
+    // Else the field would keep the text when an operation takes its focus.
     let shown = models.typed(place).map(ModelChoice::text).or_else(model);
     combo_box(choices, "Choose a model…", shown.as_ref(), move |choice| {
         on_pick(Pick::Model(choice.id))

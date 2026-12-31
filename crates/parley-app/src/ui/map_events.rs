@@ -31,13 +31,9 @@ fn without_command_text(event: &Event, _: Modifiers) -> Option<Cow<'_, Event>> {
     (!types_with_command(event)).then_some(Cow::Borrowed(event))
 }
 
-/// Also without undo: iced's text input crashes when it undoes what was typed
-/// before the app changed the text. And without the wheel, which it would keep from
-/// the list around it.
+/// Also without undo: after it, iced's text input may crash with what was selected,
+/// and it reports a change even if there was nothing to undo.
 fn for_one_line(event: &Event, held: Modifiers) -> Option<Cow<'_, Event>> {
-    if matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) {
-        return None;
-    }
     if let Event::Keyboard(keyboard::Event::KeyPressed {
         key,
         physical_key,
@@ -96,8 +92,7 @@ pub fn without_wheel<'a, Message: 'a>(
     .boxed()
 }
 
-/// Under another key the content starts with new state. (iced's keyed column keeps
-/// that of an only child.)
+/// Under another key the content starts with new state.
 pub fn keyed<'a, Message: 'a>(
     key: impl Hash,
     content: impl Widget<Message, Theme, Renderer> + 'a,
@@ -385,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn undo_and_wheel_reach_only_text_editors() {
+    fn undo_reaches_only_text_editors() {
         let undo = Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Character("z".into()),
             modified_key: keyboard::Key::Character("z".into()),
@@ -399,10 +394,6 @@ mod tests {
         let none = Modifiers::empty();
         assert!(for_one_line(&undo, none).is_none());
         assert!(without_command_text(&undo, none).is_some());
-
-        let delta = mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 };
-        let wheel = Event::Mouse(mouse::Event::WheelScrolled { delta });
-        assert!(for_one_line(&wheel, none).is_none());
     }
 
     #[test]
