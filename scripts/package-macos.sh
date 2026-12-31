@@ -7,7 +7,9 @@
 # Signs with Developer ID and notarizes when all APPLE_* variables from dot.env are set
 # (environment first, then the main clone's .env); otherwise signs ad hoc and adds -unsigned.
 # Secret values are never printed.
-set -euo pipefail
+set -Eeuo pipefail
+# Many of the tools fail silently.
+trap 'echo "${BASH_SOURCE[0]}:$LINENO failed ($?)" >&2' ERR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET=""
@@ -124,9 +126,11 @@ fi
 # .dmg with an Applications link
 ln -s /Applications "$work/dmg/Applications"
 DMG="$work/$(artifact_name macos "$ARCH" "$SUFFIX" dmg)"
+# hdiutil's own estimate can be too small. The free space is compressed away.
+size=$(($(du -sm "$work/dmg" | cut -f1) + 50))m
 for attempt in 1 2 3; do # hdiutil sometimes fails with "Resource busy" on CI
-  hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$work/dmg" -format UDZO -ov "$DMG" && break
-  [[ $attempt -lt 3 ]] || exit 1
+  hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$work/dmg" -size "$size" -format UDZO -ov "$DMG" && break
+  [[ $attempt -lt 3 ]] || { echo "hdiutil could not create the .dmg" >&2; exit 1; }
   sleep 5
 done
 
