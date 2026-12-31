@@ -123,6 +123,8 @@ pub fn run() -> ExitCode {
             (app, task)
         },
         |app: &mut App, message| {
+            #[cfg(target_os = "macos")]
+            parley_platform::macos::add_settings_menu_item();
             let effects = app.update(message);
             app.perform(effects)
         },
@@ -153,6 +155,7 @@ fn install_macos_hooks(tx: futures::channel::mpsc::UnboundedSender<Message>) {
             AppEvent::Reopen => Message::Reopen,
             AppEvent::TerminateRequested => Message::TerminateRequested,
             AppEvent::About => Message::ShowWindow(app::WindowKind::About),
+            AppEvent::Settings => Message::OpenSettings,
         };
         let _ = tx.unbounded_send(message);
     });

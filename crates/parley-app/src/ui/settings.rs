@@ -14,6 +14,7 @@ use super::map_events::without_wheel;
 use super::style::{STYLE, scrolled, slot};
 use super::{MainView, about, fonts};
 use crate::app::{Message, WindowKind};
+use crate::ui::HAS_APP_MENU;
 
 pub const KEEP_RUNNING_LABEL: &str = "Keep running when the window is closed";
 pub const NO_TRAY_HINT: &str = "No system tray found, so Parley quits when its window is closed. \
@@ -50,7 +51,7 @@ pub fn view<'a>(view: &MainView<'a>) -> Element<'a, Message> {
                 providers::view(view.providers, view.settings),
                 downloads(view),
                 diagnostics(view.log_dir),
-                about_section(),
+                (!HAS_APP_MENU).then(about_section),
             ]
             .spacing(STYLE.padding),
         ]

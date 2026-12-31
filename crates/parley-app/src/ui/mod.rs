@@ -22,6 +22,7 @@ use std::path::Path;
 use iced::Widget;
 use iced::widget::{Stack, container, row, stack};
 use iced::{Element, Length, Theme};
+use parley_core::os::Os;
 use parley_core::settings::Settings;
 
 use crate::app::Message;
@@ -36,6 +37,9 @@ pub use models::{ENDPOINT_ID, ENDPOINT_WIDTH};
 
 /// Full app name: main window title, About window.
 pub const APP_NAME: &str = "Parley - AI Chat";
+
+/// Settings and About are in it, not in the window.
+pub const HAS_APP_MENU: bool = matches!(Os::current(), Os::MacOs);
 
 /// In the macOS app menu.
 #[cfg(target_os = "macos")]

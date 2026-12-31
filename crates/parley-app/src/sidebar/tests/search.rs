@@ -339,7 +339,7 @@ async fn results_replace_the_list() {
     for theme in [Theme::Light, Theme::Dark] {
         f.ui().snapshot(&theme).unwrap();
     }
-    for text in ["b", "c", "Archived", "Today", "⚙ Settings"] {
+    for text in ["b", "c", "Archived", "Today"] {
         assert!(f.finds(text), "{text}");
     }
     for text in ["a", "+ New chat", "Archived (1)"] {

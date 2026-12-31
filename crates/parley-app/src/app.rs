@@ -768,11 +768,7 @@ impl App {
         };
         match action {
             Some(MenuAction::OpenWindow) => self.show(WindowKind::Main),
-            Some(MenuAction::Settings) => {
-                // It would cover the Settings view.
-                self.close_dialog(Choice::Cancel);
-                self.open_settings()
-            }
+            Some(MenuAction::Settings) => self.open_settings(),
             Some(MenuAction::About) => self.show(WindowKind::About),
             Some(MenuAction::Quit) => self.quit(),
             None => vec![],
@@ -780,8 +776,10 @@ impl App {
     }
 
     fn open_settings(&mut self) -> Vec<Effect> {
+        // It would cover the Settings view.
+        self.close_dialog(Choice::Cancel);
         self.settings_open = true;
-        // It may be closed: the shortcut also comes from About, the pick from the tray.
+        // It may be closed: the shortcut also comes from About, the pick from a menu.
         let mut effects = self.show(WindowKind::Main);
         effects.extend(provider_effects(self.providers.refresh(&self.settings)));
         effects
@@ -2561,13 +2559,17 @@ mod tests {
     fn main_window_shows_sidebar_and_empty_pane() {
         let (mut app, _dir) = app();
         let id = open(&mut app);
-        for text in ["+ New chat", "No chat selected", "⚙ Settings"] {
+        for text in ["+ New chat", "No chat selected"] {
             assert!(finds(&app, id, text), "{text}");
         }
-        assert!(matches!(
-            click(&app, id, "⚙ Settings")[..],
-            [Message::OpenSettings]
-        ));
+        // Else in the app menu.
+        assert_eq!(finds(&app, id, "⚙ Settings"), !ui::HAS_APP_MENU);
+        if !ui::HAS_APP_MENU {
+            assert!(matches!(
+                click(&app, id, "⚙ Settings")[..],
+                [Message::OpenSettings]
+            ));
+        }
     }
 
     #[test]
@@ -2577,21 +2579,19 @@ mod tests {
         app.update(Message::OpenSettings);
         let log_dir = app.log_dir.display().to_string();
         let version = ui::about::VERSION_LABEL;
-        for text in [
-            "Appearance",
-            "Diagnostics",
-            "About",
-            &log_dir,
-            version,
-            "⚙ Settings",
-        ] {
+        for text in ["Appearance", "Diagnostics", &log_dir] {
             assert!(finds(&app, id, text), "{text}");
         }
+        for text in ["About", version, "⚙ Settings"] {
+            assert_eq!(finds(&app, id, text), !ui::HAS_APP_MENU, "{text}");
+        }
         assert!(!finds(&app, id, "No chat selected"));
-        assert!(matches!(
-            click(&app, id, ui::about::TITLE)[..],
-            [Message::ShowWindow(WindowKind::About)]
-        ));
+        if !ui::HAS_APP_MENU {
+            assert!(matches!(
+                click(&app, id, ui::about::TITLE)[..],
+                [Message::ShowWindow(WindowKind::About)]
+            ));
+        }
         assert!(matches!(
             click(&app, id, "Close")[..],
             [Message::CloseSettings]

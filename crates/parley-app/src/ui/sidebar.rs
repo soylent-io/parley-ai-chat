@@ -1,5 +1,5 @@
 //! Left sidebar: the search field, the session list or what was found, the menu of
-//! a row and the Settings button.
+//! a row and, without an app menu, the Settings button.
 
 use std::ops::RangeInclusive;
 
@@ -27,6 +27,7 @@ use crate::sidebar::{
     Action, Direction, Event, HEADER_HEIGHT, LIST_ID, RENAME_ID, RESULT_ID, RESULTS_ID, ROW_HEIGHT,
     Rename, Results, SEARCH_ID, Sidebar, items_height, title,
 };
+use crate::ui::HAS_APP_MENU;
 
 /// Logical pixels.
 const WIDTH: f32 = 260.0;
@@ -89,7 +90,8 @@ pub fn view<'a>(sidebar: &'a Sidebar, width: f32, theme: &Theme) -> Element<'a, 
     let error = sidebar
         .error()
         .map(|error| container(small(error).style(text::danger)).padding(RIGHT));
-    let settings = footer("⚙ Settings".into(), Some(Message::OpenSettings));
+    let settings =
+        (!HAS_APP_MENU).then(|| footer("⚙ Settings".into(), Some(Message::OpenSettings)));
     let content = if sidebar.search().is_active() {
         let results = match sidebar.search().results() {
             Some(results) => results_view(sidebar, results, theme),

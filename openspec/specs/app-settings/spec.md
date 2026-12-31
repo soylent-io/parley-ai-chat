@@ -61,7 +61,7 @@ The application SHALL offer a theme setting with the values `system` (default, f
 - **THEN** the theme setting is `system` and the remaining settings load normally
 
 ### Requirement: Settings view
-The application SHALL provide a Settings view in the main window's chat pane, opened from a button in the sidebar and with Cmd-, on macOS or Ctrl-, on Windows and Linux, and closed with its Close button or Esc. It SHALL show the theme setting, the log folder location and the app version with license information. Changes SHALL apply immediately and be saved.
+The application SHALL provide a Settings view in the main window's chat pane, opened on macOS from "Settings…" in the app menu (Cmd-,) and on Windows and Linux from a button in the sidebar and with Ctrl-, and closed with its Close button or Esc. It SHALL show the theme setting and the log folder location, and on Windows and Linux the app version with a button for the About window. Changes SHALL apply immediately and be saved.
 
 #### Scenario: Open with shortcut
 - **WHEN** the user presses Cmd-, on macOS or Ctrl-, on Windows or Linux

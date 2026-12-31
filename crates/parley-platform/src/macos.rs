@@ -1,4 +1,4 @@
-//! macOS application hooks (Dock reopen, app-menu Quit and About), focus hand-back and
+//! macOS application hooks (Dock reopen, app-menu entries), focus hand-back and
 //! screen lookup.
 //!
 //! winit owns the `NSApplicationDelegate` and does not expose the reopen and
@@ -8,7 +8,7 @@
 use crate::display::Area;
 use std::ffi::CString;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use objc2::ClassType;
 use objc2::encode::{Encode, EncodeReturn};
@@ -17,7 +17,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::sel;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSScreen, NSWorkspace,
+    NSApplication, NSApplicationActivationOptions, NSMenuItem, NSRunningApplication, NSScreen,
+    NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSProcessInfo, NSRect, NSString};
 
@@ -31,6 +32,8 @@ pub enum AppEvent {
     TerminateRequested,
     /// "About" in the app menu.
     About,
+    /// "Settings…" in the app menu, see [`add_settings_menu_item`].
+    Settings,
 }
 
 /// `NSTerminateLater`
@@ -60,6 +63,10 @@ extern "C" fn show_about(_: &AnyObject, _: Sel, _: *const AnyObject) {
     emit(AppEvent::About);
 }
 
+extern "C" fn show_settings(_: &AnyObject, _: Sel, _: *const AnyObject) {
+    emit(AppEvent::Settings);
+}
+
 /// Adds `imp` for `sel` to `class`. `types` is the Objective-C type encoding.
 ///
 /// # Safety
@@ -77,10 +84,7 @@ unsafe fn add_method(class: &AnyClass, sel: Sel, imp: ffi::IMP, types: &str) {
         )
     };
     if added == ffi::NO {
-        tracing::warn!(
-            ?sel,
-            "application delegate already implements method; hook skipped"
-        );
+        tracing::warn!(?sel, "class already implements method; hook skipped");
     }
 }
 
@@ -129,16 +133,64 @@ pub fn install_app_hooks(name: &str, handler: impl Fn(AppEvent) + Send + Sync + 
     }
 }
 
-/// The menu entry of winit opens the system's panel, which lacks the licences.
-fn replace_about_panel() {
-    let types = format!(
+/// Of an action: `extern "C" fn(&AnyObject, Sel, *const AnyObject)`.
+fn action_types() -> String {
+    format!(
         "{}{}{}{}",
         <()>::ENCODING_RETURN,
         <&AnyObject>::ENCODING,
         Sel::ENCODING,
         <*const AnyObject>::ENCODING
-    );
-    let types = CString::new(types).expect("encoding has no NUL");
+    )
+}
+
+/// Adds "Settings…" with Cmd-, to the app menu where macOS apps have it. winit makes
+/// the menu when the event loop starts: does nothing before that, off the main thread
+/// and when called again.
+pub fn add_settings_menu_item() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if DONE.load(Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: documented AppKit methods, called on the main thread; the indices are in
+    // range. The IMP is an `extern "C"` fn of the type that `action_types` names.
+    unsafe {
+        let menu = NSApplication::sharedApplication(mtm)
+            .mainMenu()
+            .and_then(|bar| bar.itemAtIndex(0))
+            .and_then(|item| item.submenu());
+        // "About" and a separator come first.
+        let Some(menu) = menu.filter(|menu| menu.numberOfItems() >= 2) else {
+            return;
+        };
+        DONE.store(true, Ordering::Relaxed);
+        let action = sel!(parleyShowSettings:);
+        add_method(
+            NSApplication::class(),
+            action,
+            Some(std::mem::transmute::<
+                extern "C" fn(&AnyObject, Sel, *const AnyObject),
+                unsafe extern "C" fn(),
+            >(show_settings)),
+            &action_types(),
+        );
+        let settings = NSMenuItem::initWithTitle_action_keyEquivalent(
+            mtm.alloc(),
+            &NSString::from_str("Settings…"),
+            Some(action),
+            &NSString::from_str(","),
+        );
+        menu.insertItem_atIndex(&settings, 2);
+        menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), 3);
+    }
+}
+
+/// The menu entry of winit opens the system's panel, which lacks the licences.
+fn replace_about_panel() {
+    let types = CString::new(action_types()).expect("encoding has no NUL");
     // SAFETY: valid class, selector and NUL-terminated encoding; the IMP is an
     // `extern "C"` fn with exactly the argument and return types named in it.
     unsafe {
