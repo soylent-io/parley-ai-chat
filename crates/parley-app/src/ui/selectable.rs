@@ -145,6 +145,12 @@ struct TextState {
     selected: Option<(Cursor, Cursor)>,
 }
 
+/// Whether this is the state of a text with a selection.
+pub fn is_selected(state: &dyn Any) -> bool {
+    let state = state.downcast_ref::<TextState>();
+    state.is_some_and(|state| state.selected.is_some())
+}
+
 fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)

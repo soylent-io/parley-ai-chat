@@ -669,7 +669,7 @@ impl Chat {
         vec![scroll, self.focus()]
     }
 
-    /// Another window was closed.
+    /// Nothing else is in use.
     pub fn refocus(&mut self) -> Vec<Effect> {
         Vec::from_iter(self.open.is_some().then(|| self.focus()))
     }

@@ -18,8 +18,11 @@ pub mod sidebar;
 pub mod style;
 
 use iced::Widget;
-use iced::advanced::widget::operate;
-use iced::advanced::widget::operation::{focusable, scope};
+use std::any::Any;
+
+use iced::Rectangle;
+use iced::advanced::widget::operation::{Focusable, Outcome, focusable, scope};
+use iced::advanced::widget::{Operation, operate};
 use iced::widget::{Id, Stack, container, row};
 use iced::{Element, Length, Task, Theme};
 use parley_core::os::Os;
@@ -90,4 +93,29 @@ const MAIN_ID: Id = Id::new("main");
 /// takes the focus from the other windows.
 pub fn focus<T: Send + 'static>(id: impl Into<Id>) -> Task<T> {
     operate(scope(MAIN_ID, focusable::focus(id.into())))
+}
+
+/// Whether a field of the main window has the focus or text there is selected.
+pub fn in_use() -> Task<bool> {
+    operate(scope(MAIN_ID, InUse(false)))
+}
+
+struct InUse(bool);
+
+impl Operation<bool> for InUse {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Focusable) {
+        self.0 |= state.is_focused();
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        self.0 |= selectable::is_selected(state);
+    }
+
+    fn finish(&self) -> Outcome<bool> {
+        Outcome::Some(self.0)
+    }
 }

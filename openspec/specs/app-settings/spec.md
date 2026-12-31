@@ -69,7 +69,7 @@ The application SHALL show its settings in a window of their own, at most one, o
 
 #### Scenario: Close
 - **WHEN** the Settings window has the focus and the user presses Esc
-- **THEN** it closes, and the message field of the main window has the focus, unless something else there is in use
+- **THEN** it closes, and the message field of the main window, or the search field during a search, has the focus unless another field there has it or text is selected
 
 #### Scenario: Change applies
 - **WHEN** the user picks `dark` in the Settings window

@@ -63,6 +63,8 @@ pub enum Message {
     /// single-instance `close-window` request, which never quits).
     CloseWindow(WindowKind),
     WindowClosed(window::Id),
+    /// Answer to [`Effect::CheckUse`]: no field has the focus, no text is selected.
+    MainUnused,
     WindowFocused,
     /// Answer to [`Effect::ReadGeometry`].
     WindowPlaced(window::Id, Placement),
@@ -147,6 +149,8 @@ pub enum Effect {
     OpenChats,
     OpenWindow(WindowKind),
     FocusWindow(window::Id),
+    /// Only if it is minimized.
+    RestoreWindow(window::Id),
     CloseWindow(window::Id),
     /// Windows: give the window the exe's icon at its current DPI (once open, and
     /// when its DPI changes).
@@ -168,6 +172,8 @@ pub enum Effect {
     /// (Re)start the [`GEOMETRY_SAVE_DELAY`] timer.
     ScheduleGeometrySave,
     Sidebar(sidebar::Effect),
+    /// Send [`Message::MainUnused`] if nothing in the main window is in use.
+    CheckUse,
     /// Take the focus from every text field: keys must not reach them under a
     /// dialog.
     Unfocus,
@@ -584,14 +590,14 @@ impl App {
         match message {
             Message::Core(event) => self.on_core_event(event),
             Message::ChatsOpened(result) => self.chats_opened(result),
-            // AppKit brings the windows forward in their order.
-            Message::Reopen
-                if self.open_window(WindowKind::Main).is_some()
-                    && !self.is_last(WindowKind::Main) =>
-            {
-                vec![]
-            }
-            Message::Activate | Message::Reopen => self.show(WindowKind::Main),
+            Message::Activate => self.show(WindowKind::Main),
+            Message::Reopen => match self.open_window(WindowKind::Main) {
+                // AppKit brings the windows forward in their order.
+                Some(id) if !self.background && !self.is_last(WindowKind::Main) => {
+                    vec![Effect::RestoreWindow(id)]
+                }
+                _ => self.show(WindowKind::Main),
+            },
             Message::TerminateRequested => {
                 self.terminate_pending = true;
                 if self.lifecycle == Lifecycle::Done {
@@ -611,6 +617,7 @@ impl App {
                 None => vec![],
             },
             Message::WindowClosed(id) => self.forget_window(id),
+            Message::MainUnused => self.focus_main_field(),
             Message::WindowFocused => self.detect_theme(),
             Message::WindowPlaced(id, placement) => self.on_window_placed(id, &placement),
             Message::WindowRescaled(id, scale) => {
@@ -912,6 +919,19 @@ impl App {
             self.models.close(place);
         }
         matches!(pick, Pick::Endpoint(_))
+    }
+
+    /// Where the user types next.
+    fn focus_main_field(&mut self) -> Vec<Effect> {
+        let is_elsewhere =
+            self.dialog.is_some() || self.sidebar.renaming().is_some() || self.chat.is_covered();
+        if self.open_window(WindowKind::Main).is_none() || is_elsewhere {
+            vec![]
+        } else if self.sidebar.search().is_active() {
+            vec![Effect::Sidebar(sidebar::Effect::FocusSearch)]
+        } else {
+            self.show_chat(Chat::refocus)
+        }
     }
 
     /// While searching the focus stays in the search field.
@@ -1226,7 +1246,7 @@ impl App {
         // An unknown window is the main one if its `WindowOpened` is on the way.
         let is_main = kind == Some(WindowKind::Main)
             || (kind.is_none() && self.is_only_opening(WindowKind::Main));
-        // Without chats the app is of no use, and only a new start opens them again.
+        // Without chats the main window is of no use, and only a new start opens them again.
         let keep_running = self.settings.keep_running && !matches!(self.chats, Chats::Failed(_));
         let quits = if is_main {
             on_close_requested(self.os, keep_running, self.has_tray()) == CloseAction::Quit
@@ -1265,9 +1285,9 @@ impl App {
         self.windows.set(kind, WindowState::Closed);
         match kind {
             WindowKind::Main => {}
-            // The button that opened it took the focus.
+            // The button that opened it may have taken the focus.
             WindowKind::Settings if self.open_window(WindowKind::Main).is_some() => {
-                return self.show_chat(Chat::refocus);
+                return vec![Effect::CheckUse];
             }
             WindowKind::Settings | WindowKind::About => return vec![],
         }
@@ -1463,6 +1483,20 @@ impl App {
                 Task::none()
             }
             Effect::ReadGeometry(id) => self.read_geometry(id),
+            Effect::RestoreWindow(id) => window::is_minimized(id).then(move |minimized| {
+                if minimized == Some(true) {
+                    window::minimize(id, false).chain(window::gain_focus(id))
+                } else {
+                    Task::none()
+                }
+            }),
+            Effect::CheckUse => ui::in_use().then(|is_used| {
+                if is_used {
+                    Task::none()
+                } else {
+                    Task::done(Message::MainUnused)
+                }
+            }),
             // Focusing a widget that does not exist leaves none focused.
             Effect::Unfocus => ui::focus(iced::widget::Id::unique()),
             Effect::Sidebar(effect) => match &self.chats {
@@ -2455,7 +2489,10 @@ mod tests {
                 let shortcut = Message::Shortcut(from, Shortcut::Settings);
                 assert_eq!(app.update(shortcut), [Effect::FocusWindow(id)]);
             }
-            assert_eq!(app.update(close(id)), [Effect::CloseWindow(id)]);
+            assert_eq!(
+                app.update(close(id)),
+                [Effect::CheckUse, Effect::CloseWindow(id)]
+            );
             assert_eq!(app.window(WindowKind::Settings), WindowState::Closed);
         }
         assert_eq!(app.window(WindowKind::Main), WindowState::Open(main));
@@ -2467,9 +2504,29 @@ mod tests {
         let (mut app, _dir) = app_on(Os::MacOs);
         let main = open(&mut app);
         let id = open_settings(&mut app);
-        assert_eq!(app.update(Message::Reopen), []);
+        assert_eq!(app.update(Message::Reopen), [Effect::RestoreWindow(main)]);
         app.update(Message::CloseRequested(id));
         assert_eq!(app.update(Message::Reopen), [Effect::FocusWindow(main)]);
+    }
+
+    #[test]
+    fn unused_main_window_focuses_the_search_field_during_a_search() {
+        let (mut app, _dir) = app();
+        let focus = Effect::Sidebar(sidebar::Effect::FocusSearch);
+        app.sidebar.start();
+        let search = sidebar::Action::SearchInput("bread".into());
+        app.update(Message::Sidebar(search));
+        assert_eq!(app.update(Message::MainUnused), [], "no main window");
+        open(&mut app);
+        assert_eq!(app.update(Message::MainUnused), [focus]);
+        app.dialog = Some(Confirm {
+            question: "Delete?".into(),
+            details: "",
+            confirm: "Delete",
+            focused: Choice::Cancel,
+            on_confirm: Message::Quit,
+        });
+        assert_eq!(app.update(Message::MainUnused), [], "under a dialog");
     }
 
     #[test]
@@ -2558,10 +2615,31 @@ mod tests {
             app.update(first);
             assert_eq!(
                 app.update(second),
-                [Effect::CloseWindow(id), Effect::FocusWindow(main)]
+                [
+                    Effect::CheckUse,
+                    Effect::CloseWindow(id),
+                    Effect::FocusWindow(main)
+                ]
             );
             assert_eq!(app.window(WindowKind::Settings), WindowState::Closed);
         }
+    }
+
+    #[test]
+    fn unusable_chats_give_the_focus_back_first() {
+        let (mut app, _dir) = app();
+        app.background = true;
+        app.update(Message::ShowWindow(WindowKind::Settings));
+        app.update(Message::ChatsOpened(Err("broken".into())));
+        let id = window::Id::unique();
+        assert_eq!(
+            app.update(Message::WindowOpened(WindowKind::Settings, id)),
+            [
+                Effect::ReturnFocus,
+                Effect::CloseWindow(id),
+                Effect::OpenWindow(WindowKind::Main)
+            ]
+        );
     }
 
     #[test]

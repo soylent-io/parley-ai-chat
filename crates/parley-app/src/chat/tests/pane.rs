@@ -112,6 +112,38 @@ async fn focus_stays_in_its_window() {
 }
 
 #[tokio::test]
+async fn in_use_with_a_focused_field_or_selected_text() {
+    use iced_test::runtime::{Action as RuntimeAction, task};
+    let f = with_messages(vec![user("bread")]).await;
+    let bread = f.ui().find("bread").unwrap().bounds().center();
+    let field = iced_test::selector::id(COMPOSER_ID);
+    let field = f.ui().find(field).unwrap().bounds().center();
+    let click = || iced_test::simulator::click();
+    let double: Vec<_> = click().chain(click()).collect();
+    for (at, events, expected) in [
+        (bread, vec![], false),
+        (field, click().collect(), true),
+        (bread, click().collect(), false),
+        (bread, double, true),
+    ] {
+        let cursor = mouse::Cursor::Available(at);
+        let mut screen = crate::testing::Screen::new().await;
+        screen.show(&f.app, f.window, None, cursor, events);
+        let mut actions = task::into_stream(crate::ui::in_use()).unwrap();
+        let Some(RuntimeAction::Widget(mut operation)) = actions.next().await else {
+            panic!("no operation");
+        };
+        screen.show(&f.app, f.window, Some(operation.as_mut()), cursor, []);
+        operation.finish();
+        drop(operation);
+        let Some(RuntimeAction::Output(is_used)) = actions.next().await else {
+            panic!("no answer");
+        };
+        assert_eq!(is_used, expected, "{at:?}");
+    }
+}
+
+#[tokio::test]
 async fn copy_buttons() {
     let text = format!("Look:\n\n```rust\n{CODE}\n```");
     let mut f = with_messages(vec![reply(&text)]).await;

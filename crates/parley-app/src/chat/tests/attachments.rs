@@ -592,6 +592,9 @@ async fn search_result_closes_the_preview() {
     let (message, image) = (message.id, message.attachments[0]);
     f.act(Action::OpenPreview(image));
     assert!(f.open().preview.is_some());
+    let search = sidebar::Action::SearchInput("bread".into());
+    f.send(Message::Sidebar(search));
+    assert_eq!(f.app.update(Message::MainUnused), [], "covered");
     f.send(Message::MatchOpened(session, Some(message)));
     assert!(f.open().preview.is_none() && f.open().is_highlighted(message));
 }

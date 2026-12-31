@@ -33,7 +33,7 @@ Closing the main window SHALL destroy the window and release its rendering resou
 
 #### Scenario: Dock icon with several windows
 - **WHEN** the main window and the Settings or About window are open and the user clicks the Dock icon
-- **THEN** the windows come forward in the order they had
+- **THEN** the windows come forward in the order they had, the main window also if it was minimized
 
 #### Scenario: Reopen after close
 - **WHEN** the window was closed and the user launches the application again
