@@ -181,7 +181,8 @@ fn actions<'a>(
     };
     let sign_in = (wants_sign_in && !servers.is_signing_in(&server.id))
         .then(|| action("Sign in", Message::SignIn(id(), Place::Settings)).boxed());
-    let sign_out = is_signed_in.then(|| action("Sign out", Message::SignOut(id())).boxed());
+    let can_sign_out = servers.mcp().can_sign_out(&server.id);
+    let sign_out = can_sign_out.then(|| action("Sign out", Message::SignOut(id())).boxed());
     let buttons = [
         action("Edit", Message::Edit(id())).boxed(),
         action(

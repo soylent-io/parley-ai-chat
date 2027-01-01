@@ -28,7 +28,7 @@ use rmcp::service::{
     NotificationContext, Peer, PeerRequestOptions, RunningService, RunningServiceCancellationToken,
     ServiceError,
 };
-use rmcp::transport::auth::{AuthClient, AuthorizationManager};
+use rmcp::transport::auth::{AuthClient, AuthError, AuthorizationManager};
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransportConfig, StreamableHttpError,
 };
@@ -59,6 +59,8 @@ const MAX_PAGES: usize = 10;
 /// Until Parley can ask the user for it.
 const NEEDS_INPUT: &str = "This server needs input Parley cannot provide yet";
 /// For errors after which nobody knows.
+type HttpError = StreamableHttpError<reqwest::Error>;
+
 const MAY_HAVE_RUN: &str = "The tool may have run.";
 /// Of a server whose headers are not accepted.
 const AUTH_REQUIRED: &str = "Authentication required";
@@ -358,7 +360,7 @@ impl Connection {
                 tokio::spawn(async move { output.read(&id, stderr, &secrets).await });
                 let transport = (pipes.stdout, pipes.stdin);
                 match serve(client.clone(), transport, mode).await {
-                    Ok(service) => Ok((Some(process), service)),
+                    Ok(service) => Ok((Some(process), service, None)),
                     Err(error) => {
                         process.stop().await;
                         Err(Refused::Serving(Box::new(error)))
@@ -371,16 +373,17 @@ impl Connection {
                     Some(slot) => signed_in(server, slot).await?,
                     None => None,
                 };
-                let service = if let Some(manager) = manager {
+                let (service, auth) = if let Some(manager) = manager {
                     let http = AuthClient::new(http, manager);
+                    let auth = http.auth_manager.clone();
                     let transport = StreamableHttpClientTransport::with_client(http, config);
-                    serve(client.clone(), transport, mode).await
+                    (serve(client.clone(), transport, mode).await, Some(auth))
                 } else {
                     let transport = StreamableHttpClientTransport::with_client(http, config);
-                    serve(client.clone(), transport, mode).await
+                    (serve(client.clone(), transport, mode).await, None)
                 };
                 let service = service.map_err(|error| Refused::Serving(Box::new(error)))?;
-                Ok((None, service))
+                Ok((None, service, auth))
             }
         };
         let is_local = matches!(server.transport, Transport::Stdio { .. });
@@ -399,7 +402,7 @@ impl Connection {
             }
         };
         let hidden = Hidden { secrets, sign_in };
-        let (process, service) = opened.map_err(|refused| match refused {
+        let (process, service, auth) = opened.map_err(|refused| match refused {
             Refused::Starting(failure) => failure,
             Refused::Serving(error) => {
                 let refused = transport_error(&error).and_then(|error| hidden.refused(error));
@@ -409,6 +412,7 @@ impl Connection {
         let caller = Caller {
             peer: service.peer().clone(),
             hidden,
+            auth,
             server: server.id.clone(),
             lists: client.lists.clone(),
             was_closed: AtomicBool::new(false),
@@ -790,6 +794,8 @@ fn collect_branches<'a>(
 struct Caller {
     peer: Peer<RoleClient>,
     hidden: Hidden,
+    /// If the user is signed in.
+    auth: Option<Arc<tokio::sync::Mutex<AuthorizationManager>>>,
     server: ServerId,
     lists: Arc<Lists>,
     /// A call found out. The peer may say so only a moment later.
@@ -817,6 +823,14 @@ impl Call for Caller {
             .reset_timeout_on_progress()
             .with_max_total_timeout(McpServer::MAX_CALL_TIME);
         let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+        match timeout(limit, self.renewed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(self.not_sent(server, &error)),
+            Err(_) => {
+                let text = format!("{server}: No answer from the authorization server.");
+                return Err(CallError::Failed(text));
+            }
+        }
         let request = self.peer.send_request_with_option(request, options).await;
         let request = request.map_err(|error| self.failed(server, &error))?;
         let mut cancel = CancelOnDrop {
@@ -1020,9 +1034,17 @@ impl Caller {
         request: impl Future<Output = Result<T, ServiceError>>,
         limit: Duration,
     ) -> Result<T, CallError> {
-        let Ok(answer) = timeout(limit, request).await else {
+        let answer = async {
+            self.renewed().await?;
+            Ok::<_, HttpError>(request.await)
+        };
+        let Ok(answer) = timeout(limit, answer).await else {
             return Err(format!("No answer in {} s", limit.as_secs()).into());
         };
+        let answer = answer.map_err(|error| match self.hidden.refusal(&error) {
+            Some(Refusal::SignIn(challenge)) => CallError::SignIn(challenge),
+            _ => self.shown(&root(&error)).into(),
+        })?;
         answer.map_err(|error| {
             self.note(&error);
             match &error {
@@ -1037,6 +1059,28 @@ impl Caller {
                 error => self.shown(&root(error)).into(),
             }
         })
+    }
+
+    /// Renews the tokens if it is time. Before the request, which may be cancelled:
+    /// then the new ones would be lost, and the old ones are void.
+    async fn renewed(&self) -> Result<(), HttpError> {
+        let Some(auth) = self.auth.clone() else {
+            return Ok(());
+        };
+        let renewed = async move { auth.lock().await.get_access_token().await };
+        match tokio::spawn(renewed).await {
+            // The server says then what it wants.
+            Ok(Ok(_) | Err(AuthError::AuthorizationRequired)) | Err(_) => Ok(()),
+            Ok(Err(error)) => Err(HttpError::Auth(error)),
+        }
+    }
+
+    /// The server did not get the call, or only without a valid token.
+    fn not_sent(&self, server: &str, error: &(dyn Error + 'static)) -> CallError {
+        match self.hidden.refusal(error) {
+            Some(Refusal::SignIn(challenge)) => CallError::SignIn(challenge),
+            _ => CallError::Failed(format!("{server}: {}.", self.shown(&root(error)))),
+        }
     }
 
     /// For [`Call::is_gone`].
@@ -1059,10 +1103,17 @@ impl Caller {
             ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
                 unknown(&format!("{server} stopped before it answered."))
             }
+            error if is_auth(error) => return self.not_sent(server, error),
             error => unknown(&format!("{server}: {}.", self.shown(&root(error)))),
         };
         CallError::Failed(text)
     }
+}
+
+/// The tokens could not be renewed.
+fn is_auth(error: &(dyn Error + 'static)) -> bool {
+    let mut chain = std::iter::successors(Some(error), |&error| error.source());
+    chain.any(|error| matches!(error.downcast_ref(), Some(HttpError::Auth(_))))
 }
 
 fn unknown(what: &str) -> String {

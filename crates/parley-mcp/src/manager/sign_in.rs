@@ -51,11 +51,11 @@ impl SignIn {
 impl Mcp {
     /// The user wants to sign in to the server. The error is for the user.
     pub async fn sign_in(&self, id: &ServerId) -> Result<SignIn, String> {
-        let (server, challenge) = {
+        let (server, challenge, pointer) = {
             let mut state = self.0.state();
             let entry = state.entry(id).ok_or(REMOVED)?;
             let challenge = entry.challenge.clone().unwrap_or_default();
-            (entry.server.clone(), challenge)
+            (entry.server.clone(), challenge, entry.pointer.clone())
         };
         let secret = if server.secret_names().contains(&OAuthClient::SECRET) {
             let secrets = self.0.sign_ins.source().load(id).await?;
@@ -66,7 +66,12 @@ impl Mcp {
         };
         // Also tells now if the keychain cannot be used.
         let (item, handle) = self.0.sign_ins.slot(id).open(&server).await?;
-        let flow = Flow::start(&server, secret, &challenge, item.as_ref()).await?;
+        let (known, granted) = match item {
+            Some(item) => (item.challenge, item.credentials.granted_scopes),
+            None => (None, vec![]),
+        };
+        let known = known.or(pointer);
+        let flow = Flow::start(&server, secret, &challenge, known, granted).await?;
         Ok(SignIn {
             mcp: self.clone(),
             server,
@@ -117,23 +122,38 @@ impl Mcp {
     pub async fn sign_out(&self, id: &ServerId) -> Result<(), String> {
         if let Some(entry) = self.0.state().entry(id) {
             entry.stop();
-            entry.challenge = None;
+            let challenge = entry.challenge.take();
+            let pointer = challenge.and_then(|challenge| challenge.pointer());
+            entry.pointer = pointer.or(entry.pointer.take());
             entry.is_signed_out = true;
         }
         self.0.changed();
-        self.forget_sign_in(id).await
+        let (pointer, deleted) = self.forget(id).await?;
+        if let Some(entry) = self.0.state().entry(id)
+            && entry.pointer.is_none()
+        {
+            entry.pointer = pointer;
+        }
+        deleted
     }
 
     /// Deletes and revokes the tokens of a server that is removed or gets another URL
     /// or client. The error is for the user.
     pub async fn forget_sign_in(&self, id: &ServerId) -> Result<(), String> {
+        let (_, deleted) = self.forget(id).await?;
+        deleted
+    }
+
+    /// Returns [`Item::challenge`], and whether the tokens were deleted.
+    async fn forget(&self, id: &ServerId) -> Result<(Option<String>, Result<(), String>), String> {
         let cleared = self.0.sign_ins.slot(id).clear().await;
         self.0.changed();
         let (item, deleted) = cleared?;
+        let pointer = item.as_ref().and_then(|item| item.challenge.clone());
         if let Some(item) = item {
             tokio::spawn(revoke(item));
         }
-        deleted
+        Ok((pointer, deleted))
     }
 
     /// Finds out for [`Self::is_signed_in`].
@@ -163,5 +183,10 @@ impl Mcp {
     /// Whether there are tokens for the server; the server may not accept them. Cheap.
     pub fn is_signed_in(&self, id: &ServerId) -> bool {
         self.0.sign_ins.is_signed_in(id)
+    }
+
+    /// There are tokens, or some that could not be deleted. Cheap.
+    pub fn can_sign_out(&self, id: &ServerId) -> bool {
+        self.0.sign_ins.can_sign_out(id)
     }
 }

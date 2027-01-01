@@ -103,6 +103,12 @@ impl SignIns {
             .is_some_and(|slot| slot.is_signed_in())
     }
 
+    pub fn can_sign_out(&self, id: &ServerId) -> bool {
+        lock(&self.slots)
+            .get(id)
+            .is_some_and(|slot| slot.can_sign_out())
+    }
+
     pub fn slot(&self, id: &ServerId) -> Arc<Slot> {
         let mut slots = lock(&self.slots);
         let slot = slots.entry(id.clone()).or_insert_with(|| {
@@ -155,6 +161,8 @@ impl Stored {
 #[derive(Default)]
 struct Known {
     is_signed_in: bool,
+    /// Nobody uses it, but the keychain may still have it.
+    is_left: bool,
     /// Of this run: a server may repeat an older token.
     hidden: VecDeque<String>,
 }
@@ -162,6 +170,11 @@ struct Known {
 impl Slot {
     pub fn is_signed_in(&self) -> bool {
         lock(&self.known).is_signed_in
+    }
+
+    pub fn can_sign_out(&self) -> bool {
+        let known = lock(&self.known);
+        known.is_signed_in || known.is_left
     }
 
     /// `text` without the tokens.
@@ -230,13 +243,9 @@ impl Slot {
             // To be revoked; it is deleted in any case.
             let _ = slot.load(&mut stored).await;
             let item = stored.item.take();
-            let was_signed_in = slot.is_signed_in();
             stored.change(None);
             slot.note(None);
             let deleted = slot.save(None).await;
-            if deleted.is_err() {
-                lock(&slot.known).is_signed_in = was_signed_in;
-            }
             Ok((item, deleted))
         })
         .await
@@ -256,7 +265,12 @@ impl Slot {
         let text = item.map(serde_json::to_string).transpose();
         let text = text.map_err(|error| error.to_string())?;
         let text = text.map(Redacted::new);
-        self.source.save_sign_in(&self.id, text).await
+        let is_deletion = text.is_none();
+        let saved = self.source.save_sign_in(&self.id, text).await;
+        if is_deletion || saved.is_ok() {
+            lock(&self.known).is_left = is_deletion && saved.is_err();
+        }
+        saved
     }
 }
 

@@ -102,11 +102,13 @@ async fn a_late_refresh_does_not_undo_a_sign_out() {
     let (item, deleted) = slot.clear().await.unwrap();
     assert!(item.is_some() && deleted.is_err());
     // To be tried again, but not to be used.
-    assert!(slot.is_signed_in() && handle.load().await.unwrap().is_none());
+    assert!(slot.can_sign_out() && !slot.is_signed_in());
+    assert!(handle.load().await.unwrap().is_none());
     assert!(slot.open(&server(URL, None)).await.unwrap().0.is_none());
     *keychain.is_locked.lock().unwrap() = false;
     let (again, deleted) = slot.clear().await.unwrap();
     assert!(again.is_none() && deleted.is_ok());
+    assert!(!slot.can_sign_out());
     assert!(item.is_some());
     assert!(!slot.is_signed_in());
     handle.save(credentials("2")).await.unwrap();

@@ -115,82 +115,96 @@ impl Items for Keyring {
 /// sign-in are often longer.
 const MAX_ITEM: usize = if cfg!(windows) { 1280 } else { usize::MAX };
 
-/// Begins an item whose text is in this many others.
+/// Begins an item whose text is in others: followed by their [`SETS`] and number.
 const SPLIT: &str = "\u{1}parts:";
 
-fn part_account(account: &str, part: usize) -> String {
-    format!("{account}#{part}")
+/// A new text goes to the other set, so that the old one stays until all is written.
+const SETS: [char; 2] = ['a', 'b'];
+
+fn part_account(account: &str, set: char, part: usize) -> String {
+    format!("{account}#{set}{part}")
 }
 
-/// In how many parts an item with this text is.
-fn part_count(text: Option<&str>) -> usize {
-    let count = text.and_then(|text| text.strip_prefix(SPLIT)?.parse().ok());
-    count.unwrap_or(0)
-}
-
-fn stored_parts(items: &impl Items, account: &str, max: usize) -> Result<usize, SecretError> {
-    if max == usize::MAX {
-        // No need to read it.
-        return Ok(0);
-    }
-    Ok(part_count(items.read(account)?.as_deref()))
+/// The set and number of its parts, if an item with this text has some.
+fn parts_of(text: &str) -> Option<(char, usize)> {
+    let text = text.strip_prefix(SPLIT)?;
+    let set = SETS.into_iter().find(|set| text.starts_with(*set))?;
+    Some((set, text[1..].parse().ok()?))
 }
 
 fn read_whole(items: &impl Items, account: &str) -> Result<Option<String>, SecretError> {
-    let text = items.read(account)?;
-    let count = part_count(text.as_deref());
-    if count == 0 {
-        return Ok(text);
-    }
+    let Some(text) = items.read(account)? else {
+        return Ok(None);
+    };
+    let Some((set, count)) = parts_of(&text) else {
+        return Ok(Some(text));
+    };
     (1..=count)
-        .map(|part| items.read(&part_account(account, part)))
+        .map(|part| items.read(&part_account(account, set, part)))
         .collect()
 }
 
+/// On errors, the old text stays.
 fn write_whole(
     items: &impl Items,
     account: &str,
     text: &str,
     max: usize,
 ) -> Result<(), SecretError> {
-    let old = stored_parts(items, account, max)?;
+    if max == usize::MAX {
+        return items.write(account, text);
+    }
+    let old = items.read(account)?.and_then(|old| parts_of(&old));
+    let set = if old.is_some_and(|(set, _)| set == SETS[0]) {
+        SETS[1]
+    } else {
+        SETS[0]
+    };
     let parts = split(text, max);
-    let new = if let [_] = parts[..] {
+    let count = if let [_] = parts[..] {
         items.write(account, text)?;
         0
     } else {
         for (index, part) in parts.iter().enumerate() {
-            items.write(&part_account(account, index + 1), part)?;
+            items.write(&part_account(account, set, index + 1), part)?;
         }
-        items.write(account, &format!("{SPLIT}{}", parts.len()))?;
+        items.write(account, &format!("{SPLIT}{set}{}", parts.len()))?;
         parts.len()
     };
-    remove_parts(items, account, new, old, max)
+    for other in SETS {
+        let kept = if other == set { count } else { 0 };
+        if let Err(error) = remove_parts(items, account, other, kept) {
+            // The next write or removal tries again.
+            tracing::warn!(%error, "cannot remove old parts of a secret");
+        }
+    }
+    Ok(())
 }
 
-/// Those after `kept`, also if they are more than the `known` ones: a write may have
-/// failed half way.
+/// Those after `kept`.
 fn remove_parts(
     items: &impl Items,
     account: &str,
+    set: char,
     kept: usize,
-    known: usize,
-    max: usize,
 ) -> Result<(), SecretError> {
-    let mut last = kept.max(known);
-    while max != usize::MAX && items.read(&part_account(account, last + 1))?.is_some() {
+    let mut last = kept;
+    while items.read(&part_account(account, set, last + 1))?.is_some() {
         last += 1;
     }
     // From the end, so that none is left behind a gap.
     for part in (kept + 1..=last).rev() {
-        items.remove(&part_account(account, part))?;
+        items.remove(&part_account(account, set, part))?;
     }
     Ok(())
 }
 
 fn remove_whole(items: &impl Items, account: &str, max: usize) -> Result<(), SecretError> {
-    let known = stored_parts(items, account, max)?;
-    remove_parts(items, account, 0, known, max)?;
+    if max != usize::MAX {
+        for set in SETS {
+            remove_parts(items, account, set, 0)?;
+        }
+    }
     items.remove(account)
 }
 
@@ -293,21 +307,35 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeItems(Mutex<HashMap<String, String>>);
+    struct FakeItems {
+        items: Mutex<HashMap<String, String>>,
+        /// Changes that still work.
+        left: Mutex<Option<usize>>,
+    }
+
+    impl FakeItems {
+        fn change(&self) -> Result<MutexGuard<'_, HashMap<String, String>>, SecretError> {
+            if let Some(left) = &mut *self.left.lock().unwrap() {
+                let less = left.checked_sub(1);
+                *left = less.ok_or(SecretError::Unavailable("locked".into()))?;
+            }
+            Ok(self.items.lock().unwrap())
+        }
+    }
 
     impl Items for FakeItems {
         fn read(&self, account: &str) -> Result<Option<String>, SecretError> {
-            Ok(self.0.lock().unwrap().get(account).cloned())
+            Ok(self.items.lock().unwrap().get(account).cloned())
         }
 
         fn write(&self, account: &str, text: &str) -> Result<(), SecretError> {
             assert!(text.encode_utf16().count() <= 10, "{text}");
-            self.0.lock().unwrap().insert(account.into(), text.into());
+            self.change()?.insert(account.into(), text.into());
             Ok(())
         }
 
         fn remove(&self, account: &str) -> Result<(), SecretError> {
-            self.0.lock().unwrap().remove(account);
+            self.change()?.remove(account);
             Ok(())
         }
     }
@@ -325,18 +353,31 @@ mod tests {
         ] {
             write_whole(&items, "a", text, 10).unwrap();
             assert_eq!(read_whole(&items, "a"), Ok(Some(text.to_owned())));
-            assert_eq!(items.0.lock().unwrap().len(), count, "{text}");
+            assert_eq!(items.items.lock().unwrap().len(), count, "{text}");
         }
         write_whole(&items, "a", "0123456789abc", 10).unwrap();
         // A part is missing: as if nothing was stored.
-        items.remove("a#2").unwrap();
+        items.remove("a#a2").unwrap();
         assert_eq!(read_whole(&items, "a"), Ok(None));
-        // Of a write that failed half way.
-        for part in ["a#1", "a#2", "a#3"] {
-            items.write(part, "x").unwrap();
+    }
+
+    #[test]
+    fn a_write_that_fails_half_way_keeps_the_old_text() {
+        let (old, new) = ("0123456789abcdefghijklmno", "9876543210zyxwvutsrqponml");
+        // Three parts and the item itself; then the three old parts.
+        for works in 0..=7 {
+            let items = FakeItems::default();
+            write_whole(&items, "a", old, 10).unwrap();
+            *items.left.lock().unwrap() = Some(works);
+            let is_written = write_whole(&items, "a", new, 10).is_ok();
+            assert_eq!(is_written, works >= 4, "{works}");
+            let text = if is_written { new } else { old };
+            assert_eq!(read_whole(&items, "a"), Ok(Some(text.to_owned())));
+            *items.left.lock().unwrap() = None;
+            // Nothing is left behind.
+            remove_whole(&items, "a", 10).unwrap();
+            assert!(items.items.lock().unwrap().is_empty());
         }
-        remove_whole(&items, "a", 10).unwrap();
-        assert!(items.0.lock().unwrap().is_empty());
     }
 
     #[test]

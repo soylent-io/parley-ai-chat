@@ -78,6 +78,8 @@ struct Rules {
     hangs: bool,
     /// The answer to a refresh, if it is refused.
     refusal: Option<&'static str>,
+    /// Until the answer to a refresh.
+    refresh_time: Duration,
     expires_in: u64,
     issued: usize,
     /// Of each access token.
@@ -244,7 +246,10 @@ impl Servers {
             if let Some(error) = rules.refusal.filter(|_| refresh.is_some()) {
                 let text = format!("no {}", refresh.unwrap());
                 let body = json!({"error": error, "error_description": text});
-                return ResponseTemplate::new(400).set_body_json(body);
+                // As GitHub does.
+                let is_odd = error == "bad_refresh_token";
+                let status = if is_odd { 200 } else { 400 };
+                return ResponseTemplate::new(status).set_body_json(body);
             }
             rules.issued += 1;
             let access = format!("access-{}", rules.issued);
@@ -253,7 +258,9 @@ impl Servers {
             let old = rules.scopes.values().next().cloned().unwrap_or_default();
             let scope = form.get("code").cloned().unwrap_or(old);
             rules.scopes.insert(access.clone(), scope.clone());
-            ResponseTemplate::new(200).set_body_json(json!({
+            let time = refresh.map_or_default(|_| rules.refresh_time);
+            let answer = ResponseTemplate::new(200).set_delay(time);
+            answer.set_body_json(json!({
                 "access_token": access,
                 "refresh_token": format!("refresh-{}", rules.issued),
                 "token_type": "Bearer",
@@ -612,11 +619,48 @@ async fn a_restart_finds_the_metadata_again() {
     let mcp = start(&server, &keychain);
     mcp.restart(&server.id).await.unwrap();
     until_running(&mcp, &server).await;
+
+    // So does another sign-in, also if nothing says where it is any more.
+    servers.rules().valid.clear();
+    servers.rules().refusal = Some("invalid_client");
+    assert_eq!(echo(&mcp).await, sign_in_required(&server));
+    let sign_in = mcp.sign_in(&server.id).await.unwrap();
+    assert_eq!(approve(&servers, sign_in).await.0, Ok(()));
+    until_running(&mcp, &server).await;
+    mcp.sign_out(&server.id).await.unwrap();
+    let sign_in = mcp.sign_in(&server.id).await.unwrap();
+    assert_eq!(approve(&servers, sign_in).await.0, Ok(()));
+    until_running(&mcp, &server).await;
+}
+
+/// The old ones are void then.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_call_does_not_lose_new_tokens() {
+    let servers = Servers::start(json!({})).await;
+    let (server, keychain) = (servers.server(), Arc::<Keychain>::default());
+    servers.rules().expires_in = 1;
+    let mcp = signed_in(&servers, &server, &keychain).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let before = servers.requests("/token").await.len();
+    servers.rules().refresh_time = Duration::from_millis(400);
+    let stopped = timeout(Duration::from_millis(200), echo(&mcp)).await;
+    assert!(stopped.is_err());
+    let issued = servers.rules().issued;
+    until("stored", || {
+        let item = keychain.item().unwrap();
+        item.contains(&format!("refresh-{issued}"))
+    })
+    .await;
+    assert_eq!(servers.requests("/token").await.len(), before + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_that_ended_is_asked_for_again() {
-    for (refusal, is_kept) in [("invalid_grant", false), ("invalid_client", true)] {
+    for (refusal, is_kept) in [
+        ("invalid_grant", false),
+        ("invalid_client", true),
+        ("bad_refresh_token", true),
+    ] {
         let servers = Servers::start(json!({})).await;
         let (server, keychain) = (servers.server(), Arc::<Keychain>::default());
         let mcp = signed_in(&servers, &server, &keychain).await;
@@ -642,12 +686,13 @@ async fn a_sign_in_that_ended_is_asked_for_again() {
 async fn passing_trouble_keeps_the_sign_in() {
     let servers = Servers::start(json!({})).await;
     let (server, keychain) = (servers.server(), Arc::<Keychain>::default());
-    signed_in(&servers, &server, &keychain)
-        .await
-        .shutdown()
-        .await;
+    let mcp = signed_in(&servers, &server, &keychain).await;
     let item = keychain.item();
     servers.web.reset().await;
+    servers.rules().valid.clear();
+    let error = format!("{:?}", echo(&mcp).await.unwrap_err());
+    assert!(!error.contains("may have run"), "{error}");
+    mcp.shutdown().await;
     let mcp = start(&server, &keychain);
     let error = timeout(LIMIT, mcp.test(&server.id)).await.unwrap();
     assert!(!error.unwrap_err().contains("Sign-in required"));

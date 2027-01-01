@@ -146,6 +146,8 @@ struct Entry {
     offered: Vec<Offered>,
     /// What the next sign-in has to achieve, if the server said that.
     challenge: Option<Challenge>,
+    /// Of an earlier challenge; for a sign-in after a sign-out.
+    pointer: Option<String>,
     is_signed_out: bool,
 }
 
@@ -340,6 +342,7 @@ impl Mcp {
                     }
                     if !is_same {
                         entry.challenge = None;
+                        entry.pointer = None;
                         entry.is_signed_out = false;
                     }
                     let identity = server.identity();
@@ -853,6 +856,7 @@ impl Inner {
             is_refused: false,
             offered: vec![],
             challenge: None,
+            pointer: None,
             is_signed_out: false,
         }
     }

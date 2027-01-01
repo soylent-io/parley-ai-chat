@@ -46,12 +46,14 @@ enum Callback {
 }
 
 impl Flow {
-    /// `secret`: of the client the user entered. `earlier`: the sign-in so far.
+    /// `secret`: of the client the user entered. `known`: the pointer of an
+    /// earlier [`Challenge`]. `granted`: what the sign-in so far allows.
     pub async fn start(
         server: &McpServer,
         secret: Option<String>,
         challenge: &Challenge,
-        earlier: Option<&Item>,
+        known: Option<String>,
+        granted: Vec<String>,
     ) -> Result<Self, String> {
         let signs_in = server.sign_in_client();
         let (server_url, client) = signs_in.ok_or("This server has no sign-in")?;
@@ -62,9 +64,24 @@ impl Flow {
         let loopback = loopback.map_err(|error| format!("Cannot wait for the browser: {error}"))?;
         let redirect = format!("http://127.0.0.1:{}{CALLBACK_PATH}", loopback.port());
 
-        let mut manager = manager(server_url).await.map_err(discovery)?;
-        let found = manager.resolve_metadata_from_challenge(challenge.header.as_deref());
-        let metadata = found.await.map_err(discovery)?.metadata;
+        let pointer = challenge.pointer();
+        let known = known.filter(|_| pointer.is_none());
+        let tried = async |header: Option<&str>| {
+            let manager = manager(server_url).await?;
+            let found = manager.resolve_metadata_from_challenge(header).await?;
+            Ok((manager, found.metadata))
+        };
+        let found = match &known {
+            Some(known) => tried(Some(&challenge.pointed(known))).await.ok(),
+            None => None,
+        };
+        let (mut manager, metadata, pointer) = if let Some((manager, metadata)) = found {
+            (manager, metadata, known)
+        } else {
+            let found = tried(challenge.header.as_deref()).await;
+            let (manager, metadata) = found.map_err(discovery)?;
+            (manager, metadata, pointer)
+        };
         let supports_document = metadata
             .additional_fields
             .get("client_id_metadata_document_supported")
@@ -77,7 +94,6 @@ impl Flow {
             scopes = manager.select_initial_scopes(&[]).await;
         }
         if challenge.is_step_up {
-            let granted = earlier.map_or_default(|item| item.credentials.granted_scopes.clone());
             for scope in granted.into_iter().chain(challenge.scopes()) {
                 if !scopes.contains(&scope) {
                     scopes.push(scope);
@@ -122,7 +138,7 @@ impl Flow {
             url,
             state,
             secret,
-            challenge: challenge.pointer().or_else(|| earlier?.challenge.clone()),
+            challenge: pointer,
             metadata,
         })
     }

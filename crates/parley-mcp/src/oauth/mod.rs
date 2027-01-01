@@ -59,7 +59,9 @@ impl Challenge {
             }
             // Servers forget registrations.
             StreamableHttpError::Auth(AuthError::TokenRefreshFailed(text)) => {
-                let codes = ["invalid_client", "unauthorized_client"];
+                // GitHub refuses with status 200, which is then not understood.
+                let github = "Failed to parse server response";
+                let codes = ["invalid_client", "unauthorized_client", github];
                 let is_forgotten = codes.iter().any(|code| text.contains(code));
                 is_forgotten.then(Self::default)
             }
@@ -67,10 +69,25 @@ impl Challenge {
         })
     }
 
-    /// The header, if it says where the metadata of the server is.
-    fn pointer(&self) -> Option<String> {
-        let header = self.header.as_ref();
-        header.filter(|h| h.contains("resource_metadata")).cloned()
+    /// The part of the header that says where the metadata of the server is, as a
+    /// header.
+    pub fn pointer(&self) -> Option<String> {
+        let (_, rest) = self.header.as_ref()?.split_once("resource_metadata=")?;
+        let url = match rest.strip_prefix('"') {
+            Some(rest) => rest.split('"').next()?,
+            None => rest.split([',', ' ']).next()?,
+        };
+        Some(format!("Bearer resource_metadata=\"{url}\""))
+    }
+
+    /// The header with a pointer that was known before.
+    fn pointed(&self, pointer: &str) -> String {
+        let scopes = self.scopes().join(" ");
+        if scopes.is_empty() {
+            pointer.to_owned()
+        } else {
+            format!("{pointer}, scope=\"{scopes}\"")
+        }
     }
 
     /// The scopes it asks for.
@@ -194,6 +211,27 @@ pub(crate) async fn revoke(item: Item) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointers() {
+        let challenge = |header: &str| Challenge {
+            header: Some(header.into()),
+            is_step_up: false,
+        };
+        let pointer = "Bearer resource_metadata=\"https://a/b\"";
+        for header in [
+            "Bearer scope=\"x\", resource_metadata=\"https://a/b\", error=\"e\"",
+            "Bearer resource_metadata=https://a/b, scope=x",
+        ] {
+            assert_eq!(challenge(header).pointer().as_deref(), Some(pointer));
+        }
+        let scoped = challenge("Bearer scope=\"x y\"");
+        assert_eq!(scoped.pointer(), None);
+        let both = challenge(&scoped.pointed(pointer));
+        assert_eq!(both.scopes(), ["x", "y"]);
+        assert_eq!(both.pointer().as_deref(), Some(pointer));
+        assert_eq!(Challenge::default().pointed(pointer), pointer);
+    }
 
     #[test]
     fn refusals_without_a_readable_challenge() {
