@@ -17,6 +17,7 @@ serde_json.workspace = true
 typst.workspace = true
 typst-kit = { version = "=0.15.1", default-features = false, features = ["embedded-fonts", "scan-fonts"] }
 typst-layout.workspace = true
+typst-svg.workspace = true
 
 [lints]
 workspace = true

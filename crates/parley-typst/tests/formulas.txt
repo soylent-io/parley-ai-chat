@@ -1,0 +1,158 @@
+# Displayed formulas as models write them, one per block.
+
+E = mc^2
+
+\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+
+\int_0^1 x^2 \, dx = \frac{1}{3}
+
+\int_{-\infty}^{\infty} e^{-x^2} \, dx = \sqrt{\pi}
+
+\sum_{i=1}^{n} i = \frac{n(n+1)}{2}
+
+\sum_{n=1}^{\infty} \frac{1}{n^2} = \frac{\pi^2}{6}
+
+\prod_{p \text{ prime}} \frac{1}{1 - p^{-s}} = \zeta(s)
+
+\lim_{x \to 0} \frac{\sin x}{x} = 1
+
+\lim_{n \to \infty} \left(1 + \frac{1}{n}\right)^n = e
+
+e^{i\pi} + 1 = 0
+
+\frac{d}{dx}\left[ f(x) g(x) \right] = f'(x) g(x) + f(x) g'(x)
+
+\frac{\partial u}{\partial t} = \alpha \nabla^2 u
+
+\nabla \times \mathbf{E} = -\frac{\partial \mathbf{B}}{\partial t}
+
+\nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}
+
+\oint_{\partial S} \vec{F} \cdot d\vec{r} = \iint_S (\nabla \times \vec{F}) \cdot d\vec{S}
+
+i\hbar \frac{\partial}{\partial t} \Psi(\mathbf{r}, t) = \hat{H} \Psi(\mathbf{r}, t)
+
+\begin{aligned}
+(a + b)^2 &= a^2 + 2ab + b^2 \\
+(a - b)^2 &= a^2 - 2ab + b^2
+\end{aligned}
+
+\begin{align*}
+2x + 3 &= 11 \\
+2x &= 8 \\
+x &= 4
+\end{align*}
+
+\begin{align}
+\nabla \cdot \mathbf{D} &= \rho \\
+\nabla \cdot \mathbf{B} &= 0
+\end{align}
+
+f(x) = \begin{cases}
+x^2 & \text{if } x \ge 0 \\
+-x & \text{otherwise}
+\end{cases}
+
+|x| = \begin{cases} x, & x \geq 0 \\ -x, & x < 0 \end{cases}
+
+A = \begin{pmatrix} a & b \\ c & d \end{pmatrix}
+
+\begin{bmatrix} 1 & 0 & 0 \\ 0 & 1 & 0 \\ 0 & 0 & 1 \end{bmatrix}
+
+\det(A) = \begin{vmatrix} a & b \\ c & d \end{vmatrix} = ad - bc
+
+\begin{matrix} 1 & 2 \\ 3 & 4 \end{matrix}
+
+\left[ \begin{array}{cc|c} 1 & 2 & 3 \\ 4 & 5 & 6 \end{array} \right]
+
+\begin{pmatrix} a_{11} & \cdots & a_{1n} \\ \vdots & \ddots & \vdots \\ a_{m1} & \cdots & a_{mn} \end{pmatrix}
+
+P(A \mid B) = \frac{P(B \mid A) \, P(A)}{P(B)}
+
+f(x) = \frac{1}{\sigma\sqrt{2\pi}} \exp\left(-\frac{(x-\mu)^2}{2\sigma^2}\right)
+
+\mathbb{E}[X] = \int_{\mathbb{R}} x \, p(x) \, dx
+
+\operatorname{Var}(X) = \mathbb{E}[X^2] - (\mathbb{E}[X])^2
+
+\binom{n}{k} = \frac{n!}{k!(n-k)!}
+
+(x + y)^n = \sum_{k=0}^n \binom{n}{k} x^{n-k} y^k
+
+\text{Attention}(Q, K, V) = \text{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right)V
+
+\mathcal{L} = -\sum_{i} y_i \log(\hat{y}_i)
+
+\theta_{t+1} = \theta_t - \eta \nabla_\theta J(\theta_t)
+
+\hat{\beta} = (X^\top X)^{-1} X^\top y
+
+\boxed{x = 42}
+
+\underbrace{a + a + \cdots + a}_{n \text{ times}} = na
+
+\overbrace{x + y}^{\text{sum}}
+
+\overline{z} = a - bi
+
+\underline{\text{Result}}
+
+\color{red}{x} + \color{blue}{y}
+
+\textcolor{red}{x^2} + y
+
+\forall \varepsilon > 0 \; \exists \delta > 0 : |x - a| < \delta \implies |f(x) - L| < \varepsilon
+
+A \cup B = \{ x \mid x \in A \lor x \in B \}
+
+\mathbb{N} \subset \mathbb{Z} \subset \mathbb{Q} \subset \mathbb{R} \subset \mathbb{C}
+
+a \equiv b \pmod{n}
+
+\gcd(a, b) = \gcd(b, a \bmod b)
+
+T(n) = 2T\left(\frac{n}{2}\right) + O(n \log n)
+
+\text{H}_2\text{O} + \text{CO}_2 \rightarrow \text{H}_2\text{CO}_3
+
+2\,\text{H}_2 + \text{O}_2 \xrightarrow{\text{heat}} 2\,\text{H}_2\text{O}
+
+\vec{F} = m\vec{a} = m\frac{d^2\vec{x}}{dt^2}
+
+G_{\mu\nu} + \Lambda g_{\mu\nu} = \frac{8\pi G}{c^4} T_{\mu\nu}
+
+\langle \psi | \phi \rangle = \int \psi^*(x) \phi(x) \, dx
+
+\left\| \mathbf{v} \right\| = \sqrt{v_1^2 + v_2^2 + v_3^2}
+
+\sqrt[3]{x^3 + y^3}
+
+x = a_0 + \cfrac{1}{a_1 + \cfrac{1}{a_2 + \cfrac{1}{a_3}}}
+
+\dfrac{1}{2} + \tfrac{1}{2} = 1
+
+\left\lfloor \frac{n}{2} \right\rfloor + \left\lceil \frac{n}{2} \right\rceil = n
+
+\sum_{\substack{1 \le i \le n \\ i \ne j}} a_{ij}
+
+\int\limits_a^b f(x)\,dx = F(b) - F(a)
+
+\mathrm{KL}(p \,\|\, q) = \sum_x p(x) \log \frac{p(x)}{q(x)}
+
+f: X \to Y, \quad x \mapsto f(x)
+
+\neg (p \land q) \iff (\neg p \lor \neg q)
+
+\begin{gathered} a = b \\ c = d \end{gathered}
+
+\begin{equation} a^2 + b^2 = c^2 \end{equation}
+
+\therefore \quad x = \pm 3
+
+\bigl( \tfrac{a}{b} \bigr)^{2} \bigg|_{x=0}
+
+y = \beta_0 + \beta_1 x_1 + \dots + \beta_p x_p + \epsilon
+
+\mathbf{A}\mathbf{x} = \lambda\mathbf{x}
+
+\text{Fläche} = \pi r^2 \approx 3{,}14 \cdot r^2

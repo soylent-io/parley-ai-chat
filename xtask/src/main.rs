@@ -10,7 +10,7 @@ use std::time::Duration;
 use parley_core::attachment::AttachError;
 use parley_core::dirs::{APP_ID, AppDirs};
 use parley_core::launch::{BACKGROUND_ENV, PROFILE_DIR_ENV};
-use parley_core::samples::{add_image_chat, add_long_chat};
+use parley_core::samples::{add_image_chat, add_long_chat, add_math_chat};
 use parley_core::store::Store;
 use parley_platform::single_instance::{self, InstanceKey, Request};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
@@ -18,10 +18,10 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
 use targets::{Measurements, Targets, fmt_mb};
 
 const USAGE: &str =
-    "usage: cargo xtask footprint [--no-build] [--bin PATH] [--long-chat | --image-chat] [--settle-secs N] [--cpu-secs N]
+    "usage: cargo xtask footprint [--no-build] [--bin PATH] [--long-chat | --image-chat | --math-chat] [--settle-secs N] [--cpu-secs N]
 
 Builds the release binary, launches it in the background with a throwaway
-profile (with --long-chat or --image-chat, one with a long chat or one with 10 images open), and reports against the targets in footprint-targets.md:
+profile (with --long-chat, --image-chat or --math-chat, one with a long chat, one with 10 images or one with 150 formulas open), and reports against the targets in footprint-targets.md:
   RSS after the window has been open for --settle-secs (default 10); idle CPU
   over --cpu-secs (default 60) with the window open; RSS --settle-secs after the
   window was closed. Missed targets are warnings; exits 0 unless the measurement
@@ -31,6 +31,7 @@ profile (with --long-chat or --image-chat, one with a long chat or one with 10 i
 enum SampleChat {
     Long,
     Images,
+    Math,
 }
 
 struct Options {
@@ -57,6 +58,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--bin" => opts.bin = Some(PathBuf::from(value()?)),
             "--long-chat" => opts.chat = Some(SampleChat::Long),
             "--image-chat" => opts.chat = Some(SampleChat::Images),
+            "--math-chat" => opts.chat = Some(SampleChat::Math),
             "--settle-secs" => opts.settle = secs(value()?)?,
             "--cpu-secs" => opts.cpu = secs(value()?)?,
             _ => return Err(format!("unknown argument {arg}")),
@@ -157,6 +159,7 @@ async fn add_chat(chat: SampleChat, profile: &Path) -> Result<(), AttachError> {
     match chat {
         SampleChat::Long => add_long_chat(&store).await?,
         SampleChat::Images => add_image_chat(&store).await?,
+        SampleChat::Math => add_math_chat(&store).await?,
     };
     Ok(store.close().await?)
 }

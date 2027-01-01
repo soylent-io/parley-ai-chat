@@ -96,6 +96,9 @@ pub fn quiet(theme: &Theme, status: button::Status) -> button::Style {
 /// Width; the bar itself is a bit narrower.
 const SCROLLBAR: f32 = 8.0;
 
+/// Height of a horizontal one.
+pub const SIDE_SCROLLBAR: f32 = 6.0;
+
 /// Scrolls vertically, with a thin bar.
 pub fn scrolled<'a, M, W>(content: W) -> Scrollable<'a, M, W> {
     let bar = scrollable::Scrollbar::new()
@@ -104,6 +107,24 @@ pub fn scrolled<'a, M, W>(content: W) -> Scrollable<'a, M, W> {
     scrollable(content)
         .direction(scrollable::Direction::Vertical(bar))
         .style(thin_bar)
+}
+
+/// Scrolls sideways if it is too wide.
+pub fn scrolled_sideways<'a, M, W>(content: W) -> Scrollable<'a, M, W> {
+    let bar = scrollable::Scrollbar::new()
+        .width(SIDE_SCROLLBAR)
+        .scroller_width(SIDE_SCROLLBAR);
+    scrollable(content)
+        .direction(scrollable::Direction::Horizontal(bar))
+        .style(thin_bar)
+}
+
+/// A box that stands out a bit.
+pub fn weak_box(theme: &Theme, radius: u32) -> container::Style {
+    let weak = theme.palette().background.weak;
+    container::background(weak.color)
+        .color(weak.text)
+        .border(border::rounded(radius))
 }
 
 /// Shows no track.

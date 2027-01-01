@@ -52,3 +52,31 @@ pub async fn add_image_chat(store: &Store) -> std::result::Result<SessionId, Att
     }
     Ok(session)
 }
+
+/// Adds a chat with 150 different displayed formulas in 30 replies.
+pub async fn add_math_chat(store: &Store) -> Result<SessionId> {
+    let session = store.create_session(SessionSettings::default()).await?.id;
+    for i in 0..30 {
+        let question = NewMessage::text(Role::User, format!("Question {i}?"));
+        store.append_message(session, question).await?;
+        let reply = format!(
+            r"With $x_{i} \ge 0$ and \(\alpha = {i}\):
+
+$$x_{{{i}}} = \frac{{-b \pm \sqrt{{b^2 - {i}ac}}}}{{2a}}$$
+
+\[\sum_{{k=1}}^{{{i}}} k^2 = \int_0^{{{i}}} f(x)\,dx\]
+
+$$A_{{{i}}} = \begin{{pmatrix}} a & b \\ c & {i} \end{{pmatrix}}$$
+
+$$
+f_{{{i}}}(x) = \begin{{cases}} x^2 & \text{{if }} x \ge {i} \\ -x & \text{{otherwise}} \end{{cases}}
+$$
+
+$$\begin{{aligned}} a_{{{i}}} &= b + c \\ &= {i} \end{{aligned}}$$
+"
+        );
+        let reply = NewMessage::text(Role::Assistant, reply);
+        store.append_message(session, reply).await?;
+    }
+    Ok(session)
+}

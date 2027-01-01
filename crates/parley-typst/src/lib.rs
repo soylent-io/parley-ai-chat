@@ -10,14 +10,19 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::thread;
 
 /// Deeply nested input recurses in the parsers and in the layout.
-const STACK_SIZE: usize = 64 * 1024 * 1024;
+pub const STACK_SIZE: usize = 64 * 1024 * 1024;
+
+/// Frees what Typst remembers of earlier documents.
+fn forget() {
+    typst::comemo::evict(0);
+}
 
 /// Runs a job that converts formulas or compiles, on a thread with enough stack,
 /// and frees what Typst remembers of it. `None` if it panicked.
 pub fn run<T: Send>(job: impl FnOnce() -> T + Send) -> Option<T> {
     let job = || {
         let result = catch_unwind(AssertUnwindSafe(job));
-        typst::comemo::evict(0);
+        forget();
         result.ok()
     };
     thread::scope(|scope| {

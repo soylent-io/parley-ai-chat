@@ -52,7 +52,7 @@ No export has keys or provider addresses.
 
 A light document with page numbers, whatever the app's theme: headings, lists, tables, highlighted code, links, images and formulas. Text can be searched. Other attachments are named with their size. Thinking and token counts are left out. The PDF of a reply also has the message it answers. Paper is US Letter in the United States, Canada, Mexico and the Philippines, A4 elsewhere.
 
-- **Formulas** between `$…$` and `$$…$$` are typeset. One with anything Parley cannot typeset is shown as its LaTeX source: for example definitions (`\newcommand`), chemistry (`\ce`), `multline`, horizontal rules in an `array`, or text below an arrow (`\xrightarrow[…]`). So is one that is too wide for its line or table cell. Formulas between `\(…\)` and `\[…\]` are shown as text.
+- **Formulas** between `$…$`, `\(…\)`, `$$…$$` and `\[…\]` are typeset. One with anything Parley cannot typeset is shown as its LaTeX source: for example definitions (`\newcommand`), chemistry (`\ce`), `multline`, horizontal rules in an `array`, or text below an arrow (`\xrightarrow[…]`). So is one that is too wide for its line or table cell.
 - **Fonts:** characters that Parley's own fonts lack, such as Chinese or emoji, come from the fonts installed on the computer. If none has a character, the PDF is saved anyway and Parley says so; install a font such as Noto Sans CJK or Noto Color Emoji and export again.
 - **Images on the web** are not loaded: their description and address are shown.
 - **Long chats** take a few seconds. Parley shows the progress and a **Cancel** button, which leaves no file.

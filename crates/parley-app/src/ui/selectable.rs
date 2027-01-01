@@ -13,6 +13,7 @@ use iced::Widget as _;
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::graphics::text::cosmic_text::{Affinity, BufferLine, Cursor};
 use iced::advanced::mouse::{self, click};
+use iced::advanced::svg::{self, Renderer as _};
 use iced::advanced::text::{
     self, Difference, LineHeight, Paragraph as _, Renderer as _, Shaping, Span, Wrapping,
 };
@@ -20,6 +21,7 @@ use iced::advanced::widget::{Id, Meta, Operation, Tree, tree};
 use iced::advanced::{Layout, Renderer as _, Shell, Widget, layout, overlay, renderer};
 use iced::widget::markdown::Uri;
 use parley_core::domain::MessageId;
+use parley_core::math::JOINER;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::fonts;
@@ -153,6 +155,16 @@ struct TextState {
     hovered: Option<usize>,
     pressed: Option<usize>,
     selected: Option<(Cursor, Cursor)>,
+    /// It is a [`Picture`] and not a text.
+    picture: Option<PictureState>,
+}
+
+#[derive(Default)]
+struct PictureState {
+    /// What is copied.
+    text: String,
+    size: Size,
+    line_height: f32,
 }
 
 /// Whether this is the state of a text with a selection.
@@ -168,11 +180,24 @@ fn next_id() -> u64 {
 
 impl TextState {
     fn text(&self) -> String {
-        joined(&self.spans)
+        match &self.picture {
+            Some(picture) => picture.text.clone(),
+            None => joined(&self.spans),
+        }
+    }
+
+    fn line_height(&self) -> f32 {
+        let of_text = || self.paragraph.buffer().metrics().line_height;
+        self.picture
+            .as_ref()
+            .map_or_else(of_text, |p| p.line_height)
     }
 
     /// The end of the last line.
     fn end(&self) -> Cursor {
+        if self.picture.is_some() {
+            return PICTURE_END;
+        }
         let lines = &self.paragraph.buffer().lines;
         let index = lines.last().map_or(0, |line| line.text().len());
         Cursor::new(lines.len().saturating_sub(1), index)
@@ -180,6 +205,14 @@ impl TextState {
 
     /// The place nearest to a point relative to the text.
     fn hit(&self, point: Point) -> Cursor {
+        if let Some(picture) = &self.picture {
+            let is_after = point.x > picture.size.width / 2.0;
+            return if is_after {
+                PICTURE_END
+            } else {
+                Cursor::default()
+            };
+        }
         let size = self.paragraph.min_bounds();
         let y = point.y.clamp(0.0, (size.height - 1.0).max(0.0));
         let hit = self.paragraph.buffer().hit(point.x.max(0.0), y);
@@ -188,6 +221,12 @@ impl TextState {
 
     /// The word or line at a place.
     fn around(&self, at: Cursor, unit: Unit) -> (Cursor, Cursor) {
+        if self.picture.is_some() {
+            return match unit {
+                Unit::Character => (at, at),
+                Unit::Word | Unit::Line => (Cursor::default(), PICTURE_END),
+            };
+        }
         let lines = &self.paragraph.buffer().lines;
         let Some(line) = lines.get(at.line).map(BufferLine::text) else {
             return (at, at);
@@ -205,6 +244,9 @@ impl TextState {
 
     fn selected_text(&self) -> Option<String> {
         let (start, end) = self.selected?;
+        if let Some(picture) = &self.picture {
+            return Some(picture.text.clone());
+        }
         let lines = self.paragraph.buffer().lines.iter().enumerate();
         let lines = lines.filter_map(|(index, line)| {
             if !(start.line..=end.line).contains(&index) {
@@ -219,9 +261,14 @@ impl TextState {
             };
             text.get(from..to.min(text.len()))
         });
-        Some(lines.collect::<Vec<_>>().join("\n"))
+        let text = lines.collect::<Vec<_>>().join("\n");
+        // Only there for the Markdown parser.
+        Some(text.replace(JOINER, ""))
     }
 }
+
+/// A picture has two places: before and after it.
+const PICTURE_END: Cursor = Cursor::new(0, 1);
 
 fn joined(spans: &[Span<'_, Uri>]) -> String {
     spans.iter().map(|span| &*span.text).collect()
@@ -467,6 +514,123 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
             mouse::Interaction::Text
         }
     }
+}
+
+/// A picture among texts, selected as a whole and copied as text.
+pub struct Picture<'a> {
+    svg: svg::Handle,
+    size: Size,
+    text: &'a str,
+    line_height: f32,
+}
+
+impl<'a> Picture<'a> {
+    /// `size` is that of the SVG, in logical pixels; `line_height` that of the texts
+    /// around it.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn new(svg: svg::Handle, size: (u32, u32), text: &'a str, line_height: f32) -> Self {
+        Self {
+            svg,
+            size: Size::new(size.0 as f32, size.1 as f32),
+            text,
+            line_height,
+        }
+    }
+}
+
+impl Meta for Picture<'_> {}
+
+impl<Message> Widget<Message, Theme, Renderer> for Picture<'_> {
+    fn tag(&self) -> tree::Tag {
+        // Not that of a text, so neither gets the state of the other.
+        tree::Tag::of::<PictureState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(TextState {
+            id: next_id(),
+            ..TextState::default()
+        })
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(self.size.width.into(), self.size.height.into())
+    }
+
+    fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, _limits: &layout::Limits) {
+        let state = tree.state.downcast_mut::<TextState>();
+        state.role = Role::Block;
+        let picture = state.picture.get_or_insert_default();
+        if picture.text != self.text {
+            self.text.clone_into(&mut picture.text);
+            state.selected = None;
+            state.id = next_id();
+        }
+        picture.size = self.size;
+        picture.line_height = self.line_height;
+        tree.size = self.size;
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        _defaults: &renderer::Style,
+        layout: Layout,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        if !bounds.intersects(viewport) {
+            return;
+        }
+        if tree.state.downcast_ref::<TextState>().selected.is_some() {
+            let quad = renderer::Quad {
+                bounds,
+                ..renderer::Quad::default()
+            };
+            renderer.fill_quad(quad, theme.seed().primary.scale_alpha(ALPHA));
+        }
+        let scale = renderer.scale().map_or(1.0, renderer::Scale::total);
+        let snapped = Point::new(snap(bounds.x, scale), snap(bounds.y, scale));
+        let picture = svg::Svg::new(self.svg.clone());
+        renderer.draw_svg(picture, Rectangle::new(snapped, self.size), *viewport);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let state = tree.state.downcast_mut::<TextState>();
+        operation.text(None, layout.bounds(), &mut state.text());
+        operation.custom(None, layout.bounds(), state);
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Text
+        } else {
+            mouse::Interaction::None
+        }
+    }
+}
+
+/// To the pixels of the screen. iced takes the nearest pixel of the picture for each of
+/// them: a bit more keeps its choice clear when it is scrolled by half of one.
+fn snap(position: f32, scale: f32) -> f32 {
+    ((position * scale).round() + 0.1) / scale
 }
 
 /// Lets the user select the [`Text`]s in `content`; Cmd-C or Ctrl-C sends
@@ -837,7 +1001,7 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
                 pieces.push(Piece {
                     bounds,
                     container,
-                    line_height: state.paragraph.buffer().metrics().line_height,
+                    line_height: state.line_height(),
                     role: state.role,
                     text,
                 });

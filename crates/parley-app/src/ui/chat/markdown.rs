@@ -7,20 +7,21 @@ use iced::Widget;
 use iced::advanced::text::{Highlighter, Span};
 use iced::theme::palette::Seed;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Settings, Text, Uri, Viewer};
-use iced::widget::{button, checkbox, column, container, row, scrollable, space, stack, text};
+use iced::widget::{button, checkbox, column, container, row, space, stack, text};
 use iced::{Alignment, Code, Color, Element, Length, Pixels, Theme, border};
 use parley_core::domain::{MessageId, SessionId};
+use parley_core::math::formula_index;
 
-use super::LINE_HEIGHT;
+use super::{LINE_HEIGHT, formula};
 use crate::app::Message;
-use crate::chat::{Action, CodeTheme, HighlightCache, MessageView};
+use crate::chat::{Action, CodeTheme, Formula, Formulas, HighlightCache, MessageView};
 use crate::downloads::{Subject, save_message};
 use crate::ui::fonts;
 use crate::ui::selectable::{self, Role};
-use crate::ui::style::{STYLE, link_color, thin_bar};
+use crate::ui::style::{STYLE, link_color, scrolled_sideways, weak_box};
 
 /// Relative to the text around it.
-const CODE_SIZE: f32 = 0.92;
+pub const CODE_SIZE: f32 = 0.92;
 
 /// How replies look in a theme.
 pub struct ReplyStyle {
@@ -45,19 +46,30 @@ impl ReplyStyle {
     }
 }
 
-pub fn view<'a>(message: &'a MessageView, style: &ReplyStyle) -> Element<'a, Message> {
+pub fn view<'a>(
+    message: &'a MessageView,
+    style: &ReplyStyle,
+    formulas: &'a Formulas,
+) -> Element<'a, Message> {
     let viewer = ReplyViewer {
         message: message.message.id,
         session: message.message.session_id,
         text_theme: style.text_theme,
         code_theme: style.code_theme,
         highlights: &message.highlights,
+        formulas: &message.formulas,
+        pictures: formulas,
         code_blocks: Cell::new(0),
         tables: Cell::new(0),
         role: Role::Block,
     };
     let items = message.content.items();
-    markdown::view_with(items, style.settings, &viewer).boxed()
+    let content = markdown::view_with(items, style.settings, &viewer);
+    let open = message.open_formula.as_deref();
+    let open = open.filter(|source| !source.is_empty());
+    column![content, open.map(formula::source)]
+        .spacing(style.settings.spacing)
+        .boxed()
 }
 
 fn settings() -> Settings {
@@ -97,6 +109,9 @@ struct ReplyViewer<'a> {
     text_theme: &'static Theme,
     code_theme: CodeTheme,
     highlights: &'a RefCell<HighlightCache>,
+    /// The displayed ones of this message.
+    formulas: &'a [Formula],
+    pictures: &'a Formulas,
     /// Blocks drawn so far: their place in the message identifies them.
     code_blocks: Cell<usize>,
     tables: Cell<usize>,
@@ -243,14 +258,19 @@ impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
         markdown::table(&cells, settings, columns, rows).boxed()
     }
 
-    /// Images are not loaded.
+    /// A formula. Images are not loaded.
     fn image(
         &self,
         settings: Settings,
-        _url: &'a Uri,
+        url: &'a Uri,
         _title: &'a str,
         alt: &Text,
     ) -> impl Widget<Message> + 'a {
+        if let Some(index) = formula_index(url)
+            && let Some(formula) = self.formulas.get(index)
+        {
+            return formula::view(self.message, index, formula, self.pictures);
+        }
         let alt = selectable::Text::new(self.spans(alt, settings), settings.text_size)
             .line_height(LINE_HEIGHT);
         if matches!(self.role, Role::Cell { .. }) {
@@ -259,12 +279,7 @@ impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
         }
         container(alt)
             .padding(settings.spacing.0)
-            .style(|theme: &Theme| {
-                let weak = theme.palette().background.weak;
-                container::background(weak.color)
-                    .color(weak.text)
-                    .border(border::rounded(4))
-            })
+            .style(|theme| weak_box(theme, 4))
             .boxed()
     }
 
@@ -285,11 +300,8 @@ impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
                 .font(settings.code_block_font)
                 .boxed()
         });
-        let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);
-        let code_lines = scrollable(container(column(lines)).padding(settings.code_block_size))
-            .direction(scrollable::Direction::Horizontal(bar))
-            .style(thin_bar)
-            .width(Length::Fill);
+        let lines = container(column(lines)).padding(settings.code_block_size);
+        let code_lines = scrolled_sideways(lines).width(Length::Fill);
         let (background, color) = (self.code_theme.background(), self.code_theme.text());
         let action = |label| {
             button(text(label).size(STYLE.small_text_size))

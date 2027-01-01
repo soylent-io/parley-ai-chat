@@ -14,6 +14,7 @@ use serde_json::json;
 use typst::foundations::Bytes;
 use typst::syntax::{SyntaxKind, SyntaxNode, parse_math};
 use typst_layout::PagedDocument;
+use typst_svg::SvgOptions;
 
 use crate::fonts::Fonts;
 use crate::latex;
@@ -23,6 +24,10 @@ use crate::world::FixedWorld;
 const MAX_LEN: usize = 4096;
 /// Of what it is converted to.
 const MAX_CONVERTED_LEN: usize = 4 * MAX_LEN;
+/// Of a picture's sides, in pixels: at four times the size they still fit in 16 bits.
+const MAX_SIDE: u32 = 16_000;
+/// Of its area: on a screen with a scale factor of 2 that needs 32 MB.
+const MAX_AREA: u32 = 2_000_000;
 
 /// Why a formula is not typeset. Without its text, so it can be logged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,18 +114,163 @@ pub fn compile(
     display: bool,
     fonts: &Arc<Fonts>,
 ) -> Result<(), MathError> {
-    let world = world(formula, display, fonts);
+    let style = FormulaStyle {
+        size: 11,
+        color: [0, 0, 0],
+        display,
+    };
+    typeset(formula, style, fonts).map(drop)
+}
+
+fn typeset(
+    formula: &CheckedFormula,
+    style: FormulaStyle,
+    fonts: &Arc<Fonts>,
+) -> Result<PagedDocument, MathError> {
+    let world = world(formula, style, fonts);
     let compiled = catch_unwind(AssertUnwindSafe(|| {
         typst::compile::<PagedDocument>(&world).output
     }));
     match compiled {
-        Ok(Ok(_)) => Ok(()),
+        Ok(Ok(document)) => Ok(document),
         _ => Err(MathError::Typesetting),
     }
 }
 
-fn world(formula: &CheckedFormula, display: bool, fonts: &Arc<Fonts>) -> FixedWorld {
-    let data = json!({ "src": formula.as_str(), "display": display });
+/// How a formula is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FormulaStyle {
+    /// Of the text, in pixels.
+    pub size: u16,
+    /// Red, green and blue of what the formula does not colour itself.
+    pub color: [u8; 3],
+    /// On a line of its own: larger signs, limits above and below them.
+    pub display: bool,
+}
+
+/// A formula as a picture that needs no fonts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedFormula {
+    pub svg: String,
+    /// In pixels. Multiples of 4, so they are whole at 125 % and the like, too.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Draws a formula. Takes milliseconds, the first time longer. Run it in
+/// [`crate::run`] or on a thread with [`crate::STACK_SIZE`].
+fn render_svg(
+    formula: &CheckedFormula,
+    style: FormulaStyle,
+    fonts: &Arc<Fonts>,
+) -> Result<RenderedFormula, MathError> {
+    let document = typeset(formula, style, fonts)?;
+    let [page] = document.pages() else {
+        return Err(MathError::Typesetting);
+    };
+    let svg = catch_unwind(AssertUnwindSafe(|| {
+        typst_svg::svg(page, &SvgOptions::default())
+    }));
+    let svg = svg.map_err(|_| MathError::Typesetting)?;
+    if has_bitmap(&svg) {
+        return Err(MathError::Typesetting);
+    }
+    let size = page.frame.size();
+    let (width, height) = (whole(size.x.to_pt()), whole(size.y.to_pt()));
+    let (Some(width), Some(height)) = (width, height) else {
+        return Err(MathError::TooLong);
+    };
+    if width * height > MAX_AREA {
+        return Err(MathError::TooLong);
+    }
+    // The header has the exact size; the rest starts with the first element.
+    let content = svg
+        .strip_prefix("<svg")
+        .and_then(|svg| svg.split_once('>'))
+        .map(|(_, content)| content)
+        .ok_or(MathError::Typesetting)?;
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+         xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+         width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{content}"
+    );
+    Ok(RenderedFormula { svg, width, height })
+}
+
+/// A glyph of some emoji fonts, which iced would leave out.
+fn has_bitmap(svg: &str) -> bool {
+    let mut images = svg.split("data:image/").skip(1);
+    images.any(|image| !image.starts_with("svg+xml"))
+}
+
+/// Rounded up to a multiple of 4; `None` if a picture of this size is too large.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn whole(size: f64) -> Option<u32> {
+    (size > 0.0 && size < f64::from(MAX_SIDE)).then(|| (size.ceil() as u32).next_multiple_of(4))
+}
+
+/// Draws formulas; faked in tests.
+pub trait MathRenderer: Send {
+    /// `latex` is without delimiters.
+    fn render(&mut self, latex: &str, style: FormulaStyle) -> Result<RenderedFormula, MathError>;
+
+    /// Frees what only makes the next formulas faster.
+    fn rest(&mut self) {}
+}
+
+/// The real one.
+pub struct Typesetter {
+    embedded: Arc<Fonts>,
+    /// Also those of the system, once a formula needed them.
+    all: Option<Arc<Fonts>>,
+}
+
+impl Typesetter {
+    pub fn new() -> Self {
+        Self {
+            embedded: Arc::new(Fonts::embedded()),
+            all: None,
+        }
+    }
+}
+
+impl Default for Typesetter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MathRenderer for Typesetter {
+    fn render(&mut self, latex: &str, style: FormulaStyle) -> Result<RenderedFormula, MathError> {
+        let formula = check(latex)?;
+        let has_all = formula.as_str().is_ascii() || {
+            let characters = formula.as_str().chars().collect();
+            self.embedded.uncovered(&characters).is_empty()
+        };
+        let fonts = if has_all {
+            &self.embedded
+        } else {
+            self.all
+                .get_or_insert_with(|| Arc::new(Fonts::with_system()))
+        };
+        render_svg(&formula, style, fonts)
+    }
+
+    fn rest(&mut self) {
+        // Their files can be large.
+        self.all = None;
+        crate::forget();
+    }
+}
+
+fn world(formula: &CheckedFormula, style: FormulaStyle, fonts: &Arc<Fonts>) -> FixedWorld {
+    let [red, green, blue] = style.color;
+    let data = json!({
+        "src": formula.as_str(),
+        "display": style.display,
+        "size": style.size,
+        "color": format!("#{red:02x}{green:02x}{blue:02x}"),
+    });
     let main = include_str!("../assets/formula.typ");
     FixedWorld::new(fonts.clone(), "/formula.typ", main)
         .with_file("/formula.json", Bytes::from_string(data.to_string()))
@@ -340,6 +490,12 @@ static NAMES: LazyLock<HashSet<String>> = LazyLock::new(|| {
 mod tests {
     use super::*;
 
+    const STYLE: FormulaStyle = FormulaStyle {
+        size: 16,
+        color: [0x12, 0x34, 0x56],
+        display: true,
+    };
+
     fn typeset(latex: &str) -> Result<(), MathError> {
         let fonts = Arc::new(Fonts::embedded());
         compile(&check(latex)?, true, &fonts)
@@ -376,6 +532,48 @@ mod tests {
         ] {
             assert_eq!(typeset(latex), Ok(()), "{latex}");
         }
+    }
+
+    fn render(latex: &str, style: FormulaStyle) -> Result<RenderedFormula, MathError> {
+        render_svg(&check(latex)?, style, &Arc::new(Fonts::embedded()))
+    }
+
+    #[test]
+    fn formula_as_a_picture() {
+        let fraction = render(r"\frac{a}{b}", STYLE).unwrap();
+        assert!(fraction.svg.contains("<path"), "{}", fraction.svg);
+        assert!(!fraction.svg.contains("<text"), "needs no fonts");
+        assert!(fraction.svg.contains("#123456"));
+        assert!(fraction.width > 0 && fraction.width.is_multiple_of(4));
+        assert!(fraction.height > 20 && fraction.height.is_multiple_of(4));
+        let style = FormulaStyle {
+            display: false,
+            ..STYLE
+        };
+        assert!(render(r"\frac{a}{b}", style).unwrap().height < fraction.height);
+        let style = FormulaStyle { size: 32, ..STYLE };
+        assert!(render(r"\frac{a}{b}", style).unwrap().height > fraction.height);
+        let red = render(r"y \color{red}{x}", STYLE).unwrap().svg;
+        assert!(red.contains("#123456") && red.contains("#ff0000"), "{red}");
+    }
+
+    #[test]
+    fn bitmaps_are_found() {
+        assert!(has_bitmap(r#"<image href="data:image/png;base64,AA"/>"#));
+        assert!(!has_bitmap(
+            r#"<image href="data:image/svg+xml;base64,AA"/>"#
+        ));
+        assert!(!has_bitmap("<path/>"));
+    }
+
+    #[test]
+    fn rejected_formulas_are_not_drawn() {
+        let mut typesetter = Typesetter::new();
+        let mut error = |latex: &str| typesetter.render(latex, STYLE).unwrap_err();
+        assert_eq!(error(r"\footnote{x}"), check(r"\footnote{x}").unwrap_err());
+        assert_eq!(error(r"\frac{a}{"), MathError::Unsupported);
+        assert_eq!(error(&"M".repeat(MAX_LEN)), MathError::TooLong);
+        assert!(typesetter.all.is_none(), "no search for fonts");
     }
 
     #[test]
@@ -455,7 +653,7 @@ mod tests {
             // Shown or refused, but nothing is read.
             let fonts = Arc::new(Fonts::embedded());
             let Ok(formula) = check(latex) else { continue };
-            let world = world(&formula, true, &fonts);
+            let world = world(&formula, STYLE, &fonts);
             let _ = typst::compile::<PagedDocument>(&world);
             assert_eq!(world.refused(), [""; 0], "{latex}: {}", formula.as_str());
         }
@@ -543,7 +741,7 @@ mod tests {
             };
             let formulas: Vec<_> = forms.iter().filter_map(|form| check(form).ok()).collect();
             let is_typeset = formulas.iter().any(|formula| {
-                let compiled = typst::compile::<PagedDocument>(&world(formula, true, &fonts));
+                let compiled = typst::compile::<PagedDocument>(&world(formula, STYLE, &fonts));
                 compiled.output.is_ok() && compiled.warnings.is_empty()
             });
             if !formulas.is_empty() && !is_typeset {

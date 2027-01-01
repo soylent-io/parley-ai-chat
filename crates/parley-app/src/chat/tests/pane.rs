@@ -581,7 +581,7 @@ async fn blank_code_lines_have_a_height() {
 }
 
 /// Presses, moves and releases the mouse, then presses Cmd-C or Ctrl-C.
-fn drag_and_copy(ui: &mut Simulator<'_, Message>, from: Point, to: Point) {
+pub fn drag_and_copy(ui: &mut Simulator<'_, Message>, from: Point, to: Point) {
     use iced::mouse::{Button, Event as Mouse};
     ui.point_at(from);
     ui.simulate([iced::Event::Mouse(Mouse::ButtonPressed(Button::Left))]);
@@ -597,7 +597,7 @@ fn drag_and_copy(ui: &mut Simulator<'_, Message>, from: Point, to: Point) {
     ]);
 }
 
-fn copied(ui: Simulator<'_, Message>) -> Option<String> {
+pub fn copied(ui: Simulator<'_, Message>) -> Option<String> {
     ui.into_messages().find_map(|message| match message {
         Message::Chat(Action::Copy(text)) => Some(text),
         _ => None,

@@ -87,7 +87,7 @@ PDFs SHALL render headings, inline styles, lists, quotes, tables, links and synt
 - **THEN** the PDF has dark text on a white page
 
 ### Requirement: PDF math
-LaTeX math in replies (`$…$` inline, `$$…$$` display) SHALL be typeset as math in the PDF. A formula that cannot be converted, fails checks or is wider than its line or table cell after wrapping SHALL be shown as code-styled LaTeX source, and the export MUST still succeed.
+LaTeX math in replies SHALL be typeset as math in the PDF. Math SHALL be detected with the same rules as on screen (math-rendering capability): `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` display, nothing inside code, and currency such as "$5 and $10" kept as text. A formula that cannot be converted, fails checks or is wider than its line or table cell after wrapping SHALL be shown as code-styled LaTeX source, and the export MUST still succeed.
 
 #### Scenario: Formula
 - **WHEN** a reply contains `$$\frac{a}{b} + \sqrt{x^2}$$`
@@ -96,6 +96,14 @@ LaTeX math in replies (`$…$` inline, `$$…$$` display) SHALL be typeset as ma
 #### Scenario: Unsupported formula
 - **WHEN** a reply contains a formula the converter cannot handle
 - **THEN** the PDF shows that formula's source in code style and the rest of the reply normally
+
+#### Scenario: Bracket delimiters in PDF
+- **WHEN** a reply contains `\[ E = mc^2 \]`
+- **THEN** the PDF shows a typeset display formula, as the chat view does
+
+#### Scenario: Currency in PDF
+- **WHEN** a reply contains "It costs $5 and $10 with tax"
+- **THEN** the PDF shows the text with both dollar signs and no math
 
 ### Requirement: PDF content cannot inject code
 Text from messages, titles, file names and model output MUST be rendered literally in the PDF and MUST NOT be interpreted as Typst code or markup. PDF rendering MUST NOT read any file other than the bundled template and the attachments of the exported messages, and MUST NOT access the network.

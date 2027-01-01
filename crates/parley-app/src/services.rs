@@ -18,7 +18,10 @@ use parley_platform::opener::{Opener, SystemOpener};
 use parley_platform::secrets::{KeyringStore, MemorySecretStore, SecretError, SecretStore};
 use parley_providers::openrouter_auth::SignIn;
 use parley_providers::{Shared, protocol_for};
+use parley_typst::math;
 use tokio::sync::{RwLock, RwLockReadGuard};
+
+use crate::chat::MakeRenderer;
 
 /// Cheap to clone.
 #[derive(Clone)]
@@ -29,6 +32,7 @@ pub struct Services {
     pub dialogs: Arc<dyn FileDialog>,
     pub clipboard: Arc<dyn Clipboard>,
     pub pdf: Arc<dyn PdfRenderer>,
+    pub math: MakeRenderer,
     /// Read-locked by each running change of a key and each file being saved.
     changes: Arc<RwLock<()>>,
 }
@@ -96,6 +100,7 @@ impl Services {
             dialogs: Arc::new(SystemFileDialog),
             clipboard: Arc::new(SystemClipboard),
             pdf: Arc::new(Typesetter),
+            math: Arc::new(|| Box::new(math::Typesetter::new())),
             changes: Arc::default(),
         }
     }

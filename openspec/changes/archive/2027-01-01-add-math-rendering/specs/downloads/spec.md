@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: PDF math
-LaTeX math in replies SHALL be typeset as math in the PDF. Math SHALL be detected with the same rules as on screen (math-rendering capability): `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` display, nothing inside code, and currency such as "$5 and $10" kept as text. A formula that cannot be converted or fails checks SHALL be shown as code-styled LaTeX source, and the export MUST still succeed.
+LaTeX math in replies SHALL be typeset as math in the PDF. Math SHALL be detected with the same rules as on screen (math-rendering capability): `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` display, nothing inside code, and currency such as "$5 and $10" kept as text. A formula that cannot be converted, fails checks or is wider than its line or table cell after wrapping SHALL be shown as code-styled LaTeX source, and the export MUST still succeed.
 
 #### Scenario: Formula
 - **WHEN** a reply contains `$$\frac{a}{b} + \sqrt{x^2}$$`

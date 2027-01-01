@@ -5,15 +5,19 @@ use std::time::Duration;
 
 use iced::widget::markdown;
 use parley_core::domain::{Message, MessageStatus, Role};
+use parley_core::math::{self, Converted};
 
 use super::HighlightCache;
+use super::math::Formula;
 
 pub struct MessageView {
     pub message: Message,
     /// The parsed Markdown of a reply; the user's text is shown as typed.
     pub content: markdown::Content,
-    /// How much of the text `content` has.
-    parsed: usize,
+    /// The displayed ones. In `content` they are images.
+    pub formulas: Vec<Formula>,
+    /// The source so far of one at the end.
+    pub open_formula: Option<String>,
     /// Filled while drawing, so only for what is drawn.
     pub highlights: RefCell<HighlightCache>,
     pub thinking_open: bool,
@@ -26,7 +30,8 @@ impl MessageView {
         let mut view = Self {
             message,
             content: markdown::Content::new(),
-            parsed: 0,
+            formulas: Vec::new(),
+            open_formula: None,
             highlights: RefCell::default(),
             thinking_open: false,
             thought_for: None,
@@ -47,16 +52,26 @@ impl MessageView {
             return;
         }
         let text = self.message.text();
-        if self.is_streaming()
-            && let Some(new) = text.get(self.parsed..)
-        {
+        let is_streaming = self.is_streaming();
+        let Converted {
+            markdown,
+            formulas,
+            pending,
+        } = math::to_markdown(&text, !is_streaming);
+        if is_streaming && let Some(new) = markdown.strip_prefix(self.content.raw()) {
             self.content.push_str(new);
         } else {
             // iced loses some text when it arrives in pieces, for example a link
             // reference at the start.
-            self.content = markdown::Content::parse(&text);
+            self.content = markdown::Content::parse(&markdown);
         }
-        self.parsed = text.len();
+        let mut old = std::mem::take(&mut self.formulas).into_iter();
+        let formulas = formulas.into_iter().map(|formula| {
+            let same = old.next().filter(|old| old.is(&formula));
+            same.unwrap_or_else(|| Formula::new(formula))
+        });
+        self.formulas = formulas.collect();
+        self.open_formula = pending;
     }
 
     pub fn is_streaming(&self) -> bool {

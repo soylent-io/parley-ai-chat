@@ -17,7 +17,8 @@ use super::markdown::{self, ReplyStyle};
 use super::{LINE_HEIGHT, MAX_WIDTH};
 use crate::app::Message;
 use crate::chat::{
-    Action, Chat, EDITOR_ID, Editor, Event, MATCH_ID, MessageView, OpenChat, REPLY_MENU_ID,
+    Action, Chat, EDITOR_ID, Editor, Event, Formulas, MATCH_ID, MessageView, OpenChat,
+    REPLY_MENU_ID,
 };
 use crate::downloads::{Subject, save_message};
 use crate::ui::format;
@@ -25,7 +26,7 @@ use crate::ui::icons::{self, icon_button, icon_button_with};
 use crate::ui::map_events::editor_without_shortcuts;
 use crate::ui::menu::menu;
 use crate::ui::selectable;
-use crate::ui::style::{STYLE, muted, secondary, small_button};
+use crate::ui::style::{STYLE, muted, secondary, small_button, weak_box};
 
 /// Leaves room beside the user's messages, so the sides differ.
 const USER_INDENT: f32 = 60.0;
@@ -53,7 +54,13 @@ pub fn view<'a>(
         let element = match view.message.role {
             Role::Assistant => {
                 let can_retry = can_retry && index == last;
-                reply(view, last_reply == Some(index), can_retry, &style)
+                reply(
+                    view,
+                    last_reply == Some(index),
+                    can_retry,
+                    &style,
+                    &chat.formulas,
+                )
             }
             Role::User => match editor.filter(|editor| editor.message == view.message.id) {
                 Some(editor) => edited(open, editor, chat.can_save(open, editor, settings)),
@@ -99,12 +106,7 @@ fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Elemen
     let bubble = has_text.then(|| {
         container(body(text))
             .padding([10.0, 16.0])
-            .style(|theme: &Theme| {
-                let weak = theme.palette().background.weak;
-                container::background(weak.color)
-                    .color(weak.text)
-                    .border(border::rounded(18))
-            })
+            .style(|theme| weak_box(theme, 18))
     });
     let files = attachments::sent(open, &view.message.attachments);
     let edit = can_edit.then(|| {
@@ -170,15 +172,16 @@ fn reply<'a>(
     is_last: bool,
     can_retry: bool,
     style: &ReplyStyle,
+    formulas: &'a Formulas,
 ) -> Element<'a, Message> {
     let text = view.message.text();
     let has_text = !text.trim().is_empty();
     let content = has_text.then(|| {
-        if view.content.items().is_empty() {
+        if view.content.items().is_empty() && view.open_formula.is_none() {
             // For example only HTML, which iced's Markdown leaves out.
             body(text).boxed()
         } else {
-            markdown::view(view, style)
+            markdown::view(view, style, formulas)
         }
     });
     let retry = can_retry.then(|| {

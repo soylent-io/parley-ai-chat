@@ -2,6 +2,8 @@
 //!
 //! All text stays text: nothing here is Typst code.
 
+use std::fmt::Write as _;
+
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
 
@@ -9,6 +11,7 @@ use super::{SessionExport, attachment_name, ending, role_name};
 use crate::domain::{Attachment, AttachmentKind, Message, MessageId, Role};
 use crate::format;
 use crate::markdown::{code_language, is_allowed_link};
+use crate::math::{self, Segment};
 
 /// Lists, quotes and formatting inside each other. Typst limits how deep it goes;
 /// what is deeper is shown at this level.
@@ -262,18 +265,25 @@ struct Builder {
     open: Vec<Open>,
     /// Elements beyond [`MAX_DEPTH`] that are open.
     skipped: usize,
+    /// By the number in their placeholder.
+    formulas: Vec<Formula>,
 }
 
+/// Around the number of a formula that was taken out of the Markdown. Noncharacters:
+/// no text has them.
+const FORMULA_START: char = '\u{FDD0}';
+const FORMULA_END: char = '\u{FDD1}';
+
 fn markdown(text: &str) -> Vec<Block> {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_MATH;
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let text = text.replace([FORMULA_START, FORMULA_END], "");
+    let (text, formulas) = without_formulas(&text, options);
     let mut builder = Builder {
         open: vec![Open::new(Kind::Root)],
         skipped: 0,
+        formulas,
     };
-    let text = with_escaped_dollars(text, options);
     for event in Parser::new_ext(&text, options) {
         builder.add(event);
     }
@@ -282,50 +292,43 @@ fn markdown(text: &str) -> Vec<Block> {
     root.blocks
 }
 
-/// Escapes dollars that are not those of a formula, as in "$5-$10".
-fn with_escaped_dollars(text: &str, options: Options) -> String {
-    let mut text = text.to_owned();
-    // Without one of them, others may become a pair.
-    for _ in 0..50 {
-        let events = Parser::new_ext(&text, options).into_offset_iter();
-        let wrong: Vec<_> = events
-            .filter_map(|(event, range)| match event {
-                Event::InlineMath(latex) if !is_formula(&latex, &text[range.end..]) => {
-                    Some(range.start)
-                }
-                _ => None,
-            })
-            .collect();
-        if wrong.is_empty() {
-            break;
-        }
-        for start in wrong.into_iter().rev() {
-            text.insert(start, '\\');
-        }
-    }
-    text
+struct Formula {
+    latex: String,
+    is_display: bool,
+    /// With delimiters.
+    raw: String,
 }
 
-/// Not a price or a variable of a shell; `after` follows the second dollar.
-fn is_formula(latex: &str, after: &str) -> bool {
-    let is_name = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
-    let name = latex.find(|c| !is_name(c)).unwrap_or(latex.len());
-    // "$HOME:$PATH", but "$n$th" is one.
-    let is_variable = name > 1
-        && latex.starts_with(|c: char| c.is_ascii_uppercase())
-        && latex.ends_with(|c: char| c.is_ascii_punctuation())
-        && after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
-    let is_braced_variable = latex.starts_with('{') && after.starts_with('{');
-    // "3$\times$3" is one.
-    let has_command = latex
-        .split('\\')
-        .skip(1)
-        .any(|part| part.starts_with(|c: char| c.is_ascii_alphabetic()));
-    let is_latex = has_command || latex.starts_with('_') || latex.contains(['^', '{']);
-    let is_price = !is_latex && after.starts_with(|c: char| c.is_ascii_digit());
-    // In "$5. Use `$HOME`", the second dollar is in code.
-    let has_code = latex.contains('`');
-    !is_variable && !is_braced_variable && !is_price && !has_code
+/// The Markdown with a placeholder for each formula.
+fn without_formulas(text: &str, options: Options) -> (String, Vec<Formula>) {
+    let mut markdown = String::with_capacity(text.len());
+    let mut formulas = Vec::new();
+    if !math::may_have_formulas(text) {
+        return (text.to_owned(), formulas);
+    }
+    for segment in math::scan(text, true, options).segments {
+        match segment {
+            Segment::Text(range) => markdown.push_str(&text[range]),
+            Segment::Unclosed(formula) => markdown.push_str(&text[formula.range]),
+            Segment::Formula(formula) => {
+                let index = formulas.len();
+                let _ = write!(markdown, "{FORMULA_START}{index}{FORMULA_END}");
+                formulas.push(Formula {
+                    latex: formula.source.into_owned(),
+                    is_display: formula.is_display,
+                    raw: text[formula.range].to_owned(),
+                });
+            }
+        }
+    }
+    (markdown, formulas)
+}
+
+/// Text before a placeholder, its number and the rest.
+fn split_formula(text: &str) -> Option<(&str, usize, &str)> {
+    let (before, rest) = text.split_once(FORMULA_START)?;
+    let (index, after) = rest.split_once(FORMULA_END)?;
+    Some((before, index.parse().ok()?, after))
 }
 
 /// These can be inside each other without limit.
@@ -362,15 +365,17 @@ impl Builder {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
-            Event::Text(text) | Event::Html(text) => match &mut self.top().kind {
-                Kind::Block(Block::Code { text: code, .. }) => code.push_str(&text),
-                _ => self.text(&text),
-            },
+            Event::Text(text) | Event::Html(text) => {
+                let restored = self.restored(&text);
+                if let Kind::Block(Block::Code { text: code, .. }) = &mut self.top().kind {
+                    code.push_str(&restored);
+                } else {
+                    self.text(&text);
+                }
+            }
             Event::Code(text) => self.inline(Inline::Code {
-                text: breakable(&text),
+                text: breakable(&self.restored(&text)),
             }),
-            Event::InlineMath(latex) => self.math(&latex, false),
-            Event::DisplayMath(latex) => self.math(&latex, true),
             // Models use it in table cells.
             Event::InlineHtml(html)
                 if matches!(&*html.to_ascii_lowercase(), "<br>" | "<br/>" | "<br />") =>
@@ -378,26 +383,51 @@ impl Builder {
                 self.inline(Inline::Break);
             }
             Event::InlineHtml(html) => self.inline(Inline::Code {
-                text: breakable(&html),
+                text: breakable(&self.restored(&html)),
             }),
             Event::FootnoteReference(label) => self.text(&format!("[{label}]")),
             Event::SoftBreak => self.text(" "),
             Event::HardBreak => self.inline(Inline::Break),
             Event::Rule => self.block(Block::Rule),
+            // Not enabled.
+            Event::InlineMath(text) | Event::DisplayMath(text) => self.text(&text),
             Event::TaskListMarker(done) => self.text(if done { "☑ " } else { "☐ " }),
         }
     }
 
     fn text(&mut self, text: &str) {
-        self.inline(Inline::Text { text: plain(text) });
+        let mut text = text;
+        while let Some((before, index, after)) = split_formula(text) {
+            if !before.is_empty() {
+                self.inline(Inline::Text {
+                    text: plain(before),
+                });
+            }
+            if let Some(formula) = self.formulas.get(index) {
+                let (display, latex) = (formula.is_display, formula.latex.clone());
+                self.inline(Inline::Math {
+                    display,
+                    latex,
+                    typst: None,
+                });
+            }
+            text = after;
+        }
+        if !text.is_empty() {
+            self.inline(Inline::Text { text: plain(text) });
+        }
     }
 
-    fn math(&mut self, latex: &str, display: bool) {
-        self.inline(Inline::Math {
-            display,
-            latex: latex.trim().to_owned(),
-            typst: None,
-        });
+    /// Where no formula can be, as in code: without one, other characters may have
+    /// become part of it.
+    fn restored(&self, text: &str) -> String {
+        let (mut text, mut restored) = (text, String::with_capacity(text.len()));
+        while let Some((before, index, after)) = split_formula(text) {
+            restored.push_str(before);
+            restored.push_str(self.formulas.get(index).map_or("", |formula| &formula.raw));
+            text = after;
+        }
+        restored + text
     }
 
     fn start(&mut self, tag: Tag<'_>) {
@@ -453,8 +483,8 @@ impl Builder {
             Tag::Emphasis => Kind::Emphasis,
             Tag::Strong => Kind::Strong,
             Tag::Strikethrough => Kind::Strikethrough,
-            Tag::Link { dest_url, .. } => Kind::Link(dest_url.into_string()),
-            Tag::Image { dest_url, .. } => Kind::Image(dest_url.into_string()),
+            Tag::Link { dest_url, .. } => Kind::Link(self.restored(&dest_url)),
+            Tag::Image { dest_url, .. } => Kind::Image(self.restored(&dest_url)),
             // The others are not enabled.
             _ => Kind::Paragraph,
         };
@@ -687,6 +717,14 @@ mod tests {
             ("![dot](data:image/png;base64,AAAA)", vec![text("dot")]),
             ("$x^2$", vec![formula("x^2", false)]),
             ("$$\nx^2\n$$", vec![formula("x^2", true)]),
+            (r"\(x\)", vec![formula("x", false)]),
+            (r"\[x\]", vec![formula("x", true)]),
+            (
+                "It costs $5 and $10 with tax",
+                vec![text("It costs $5 and $10 with tax")],
+            ),
+            ("a $x$ b", vec![text("a "), formula("x", false), text(" b")]),
+            ("`$x$`", vec![code("$x$")]),
             (
                 "a<br>b <kbd>",
                 vec![text("a"), Inline::Break, text("b "), code("<kbd>")],
@@ -705,6 +743,16 @@ mod tests {
         ] {
             assert_eq!(content(source), expected, "{source}");
         }
+    }
+
+    /// For iced, this is metadata.
+    #[test]
+    fn formulas_between_lines() {
+        let blocks = markdown("---\n# A\n$x$\n\n---\n");
+        let found = Block::Paragraph {
+            content: vec![formula("x", false)],
+        };
+        assert!(blocks.contains(&found), "{blocks:?}");
     }
 
     #[test]
@@ -726,7 +774,7 @@ mod tests {
         let content = vec![
             strong(vec![text("$5")]),
             text(" vs "),
-            strong(vec![text("$"), text("10")]),
+            strong(vec![text("$10")]),
         ];
         assert_eq!(
             markdown("**$5** vs **$10**"),
