@@ -1412,7 +1412,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 [[package]]
 name = "dpi"
 version = "0.1.1"
-source = "git+https://github.com/soylent-io/winit.git?rev=f3de9edd07b15bd53e78d038508cb4da1546d15f#f3de9edd07b15bd53e78d038508cb4da1546d15f"
+source = "git+https://github.com/soylent-io/winit.git?rev=e2cdca2a0cdaae707e6b0d1a1f77cfa1faf00fe7#e2cdca2a0cdaae707e6b0d1a1f77cfa1faf00fe7"
 
 [[package]]
 name = "dpi"
@@ -2549,7 +2549,7 @@ dependencies = [
 [[package]]
 name = "iced"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "iced_core",
  "iced_debug",
@@ -2565,7 +2565,7 @@ dependencies = [
 [[package]]
 name = "iced_core"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "bitflags",
  "bytes",
@@ -2584,7 +2584,7 @@ dependencies = [
 [[package]]
 name = "iced_debug"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "iced_core",
  "iced_futures",
@@ -2594,7 +2594,7 @@ dependencies = [
 [[package]]
 name = "iced_futures"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "futures",
  "iced_core",
@@ -2608,7 +2608,7 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -2629,7 +2629,7 @@ dependencies = [
 [[package]]
 name = "iced_highlighter"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "iced_core",
  "two-face 0.5.3+bat-0.27.0",
@@ -2638,7 +2638,7 @@ dependencies = [
 [[package]]
 name = "iced_program"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "iced_graphics",
  "iced_runtime",
@@ -2647,7 +2647,7 @@ dependencies = [
 [[package]]
 name = "iced_renderer"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "iced_graphics",
  "iced_vello_cpu",
@@ -2659,7 +2659,7 @@ dependencies = [
 [[package]]
 name = "iced_runtime"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "bytes",
  "iced_core",
@@ -2670,7 +2670,7 @@ dependencies = [
 [[package]]
 name = "iced_selector"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "iced_core",
 ]
@@ -2678,7 +2678,7 @@ dependencies = [
 [[package]]
 name = "iced_test"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "iced_futures",
  "iced_program",
@@ -2694,7 +2694,7 @@ dependencies = [
 [[package]]
 name = "iced_vello_cpu"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "bytemuck",
  "iced_debug",
@@ -2709,7 +2709,7 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -2728,7 +2728,7 @@ dependencies = [
 [[package]]
 name = "iced_widget"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "iced_renderer",
  "iced_runtime",
@@ -2743,7 +2743,7 @@ dependencies = [
 [[package]]
 name = "iced_winit"
 version = "0.15.0-dev"
-source = "git+https://github.com/soylent-io/iced?rev=eedfbc04101d1eb58be5e2d55ecea576d75ae207#eedfbc04101d1eb58be5e2d55ecea576d75ae207"
+source = "git+https://github.com/soylent-io/iced?rev=d809bc3b7632eee9c92fd8564b112d16f85ecfa3#d809bc3b7632eee9c92fd8564b112d16f85ecfa3"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -8516,7 +8516,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/soylent-io/winit.git?rev=f3de9edd07b15bd53e78d038508cb4da1546d15f#f3de9edd07b15bd53e78d038508cb4da1546d15f"
+source = "git+https://github.com/soylent-io/winit.git?rev=e2cdca2a0cdaae707e6b0d1a1f77cfa1faf00fe7#e2cdca2a0cdaae707e6b0d1a1f77cfa1faf00fe7"
 dependencies = [
  "ahash 0.8.15",
  "android-activity",
