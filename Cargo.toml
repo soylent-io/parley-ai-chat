@@ -39,6 +39,7 @@ interprocess = "2"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 keyring = "4"
 opener = { version = "0.9", features = ["reveal"] }
+percent-encoding = "2"
 # The version iced parses Markdown with.
 pulldown-cmark = { version = "0.12", default-features = false }
 raw-window-handle = "0.6"

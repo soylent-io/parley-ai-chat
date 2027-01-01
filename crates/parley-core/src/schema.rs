@@ -1,5 +1,8 @@
 //! JSON Schemas of tools.
 
+use std::borrow::Cow;
+
+use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 
 const DEFINITIONS: &str = "$defs";
@@ -56,13 +59,28 @@ pub fn keep_referenced(schema: &mut Value, mut removed: Vec<Removed>) {
         let to = format!("#/{DEFINITIONS}/{name}{}", part.within);
         definitions.insert(name, part.schema);
         redirect(schema, &part.reference, &to);
+        for other in &mut removed {
+            redirect(&mut other.schema, &part.reference, &to);
+        }
     }
+}
+
+/// What a reference such as `#/$defs/a` leads to in the schema with this root.
+pub fn referenced<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
+    root.pointer(&decoded(reference.strip_prefix('#')?))
+}
+
+/// References are parts of URLs: `$` may be `%24`.
+fn decoded(reference: &str) -> Cow<'_, str> {
+    percent_decode_str(reference).decode_utf8_lossy()
 }
 
 /// What follows `to` in the reference, if it is to that or to something in it.
 fn rest<'a>(reference: &'a str, to: &str) -> Option<&'a str> {
-    let rest = reference.strip_prefix(to)?;
-    (rest.is_empty() || rest.starts_with('/')).then_some(rest)
+    let depth = to.matches('/').count();
+    let end = reference.match_indices('/').nth(depth);
+    let (start, rest) = reference.split_at(end.map_or(reference.len(), |(end, _)| end));
+    (decoded(start) == to).then_some(rest)
 }
 
 fn refers(value: &Value, to: &str) -> bool {
@@ -148,5 +166,47 @@ mod tests {
             keep_referenced(&mut schema, removed());
             assert_eq!(schema, expected);
         }
+    }
+
+    #[test]
+    fn removed_parts_may_refer_to_each_other() {
+        let mut schema = json!({"properties": {
+            "a": {"$ref": "#/properties/%24x"},
+            "b": {"$ref": "#/properties/$y/items"},
+        }});
+        let removed = vec![
+            Removed::property("$x", json!({"type": "string"})),
+            Removed::property("$y", json!({"items": {"$ref": "#/properties/$x"}})),
+        ];
+        keep_referenced(&mut schema, removed);
+        let expected = json!({
+            "properties": {
+                "a": {"$ref": "#/$defs/part_1"},
+                "b": {"$ref": "#/$defs/part_2/items"},
+            },
+            "$defs": {
+                "part_1": {"type": "string"},
+                "part_2": {"items": {"$ref": "#/$defs/part_1"}},
+            },
+        });
+        assert_eq!(schema, expected);
+    }
+
+    #[test]
+    fn references_may_be_encoded() {
+        let root = json!({"$defs": {"a b": 1, "50%": 2}});
+        for (reference, expected) in [
+            ("#/$defs/a b", Some(1)),
+            ("#/%24defs/a%20b", Some(1)),
+            ("#/$defs/50%25", Some(2)),
+            ("#/$defs/c", None),
+            ("other.json#/$defs/a b", None),
+        ] {
+            let found = referenced(&root, reference).and_then(Value::as_i64);
+            assert_eq!(found, expected, "{reference}");
+        }
+        assert_eq!(rest("#/%24defs/a/b%25/c", "#/$defs/a"), Some("/b%25/c"));
+        assert_eq!(rest("#/$defs/ab", "#/$defs/a"), None);
+        assert_eq!(rest("#/$defs", "#/$defs/a"), None);
     }
 }

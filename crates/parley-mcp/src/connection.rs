@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use parley_core::mcp::{EnvVar, McpServer, McpTool, ToolCache, Transport};
 use parley_core::net::is_local;
-use parley_core::schema::{Removed, keep_referenced};
+use parley_core::schema::{Removed, keep_referenced, referenced};
 use parley_core::text::shortened;
 use parley_core::tools::{ToolError, ToolOutput};
 use reqwest::header::{HeaderName, HeaderValue};
@@ -520,7 +520,7 @@ fn collect_branches<'a>(
     let unions = unions.filter_map(|union| schema.get(union)?.as_array());
     for mut branch in unions.flatten() {
         if let Some(reference) = branch.get("$ref").and_then(Value::as_str) {
-            let target = reference.strip_prefix('#').and_then(|p| root.pointer(p));
+            let target = referenced(root, reference);
             // They may refer to each other.
             let Some(target) = target.filter(|_| seen.insert(reference)) else {
                 continue;
