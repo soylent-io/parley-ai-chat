@@ -117,6 +117,17 @@ Tool names sent to providers SHALL be unique across servers, start with a per-se
 - **WHEN** a server offers a tool named `files.read`
 - **THEN** it is sent as `<prefix>__files_read` and calls reach `files.read`
 
+### Requirement: Tool parameters accepted by providers
+A tool whose parameters a provider does not accept SHALL NOT make requests fail. The schema sent SHALL be an object without unions at its root, with the properties of all their branches. Claude models SHALL NOT be sent properties whose names Anthropic refuses.
+
+#### Scenario: Union at the root
+- **WHEN** a tool's schema has `anyOf` at its root with the properties `id` and `url` in its branches
+- **THEN** the schema sent has both properties and no `anyOf` at its root
+
+#### Scenario: Property with a special character
+- **WHEN** a tool has the parameter `$filter` and the chat uses a Claude model
+- **THEN** the tool is sent without it
+
 ### Requirement: Per-session enablement
 Each chat SHALL have a Tools panel, opened from the chat's menu, listing servers and their tools with toggles. A chat SHALL use each server's "Enabled in new chats" setting and each tool's enable setting unless the chat overrides them. Changes SHALL be saved with the chat and apply from the next step.
 

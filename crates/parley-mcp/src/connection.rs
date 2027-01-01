@@ -1,6 +1,6 @@
 //! A connected server.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use rmcp::transport::streamable_http_client::{
 };
 use rmcp::transport::{IntoTransport, StreamableHttpClientTransport};
 use rmcp::{ClientHandler, RoleClient};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -471,14 +471,65 @@ fn http(
     Ok(StreamableHttpClientTransport::with_client(client, config))
 }
 
-/// An object with properties: some providers refuse others.
+/// Some providers refuse a request if the schema of a tool has one of these at its root.
+const REFUSED_AT_ROOT: [&str; 5] = ["oneOf", "anyOf", "allOf", "not", "enum"];
+
+/// An object with properties, as providers want it. A union becomes one object with
+/// the properties of all its branches: the server still checks the arguments.
 fn schema(mut schema: Map<String, Value>) -> Value {
     schema.insert("type".into(), "object".into());
-    let has_properties = schema.get("properties").is_some_and(Value::is_object);
-    if !has_properties {
-        schema.insert("properties".into(), Map::new().into());
+    let mut properties = match schema.remove("properties") {
+        Some(Value::Object(properties)) => properties,
+        _ => Map::new(),
+    };
+    let root = Value::Object(schema);
+    let mut found = BTreeMap::new();
+    collect_branches(&root, &root, &mut HashSet::new(), &mut found);
+    for (name, mut variants) in found {
+        let is_one = variants.len() == 1;
+        let variant = if is_one {
+            variants.remove(0)
+        } else {
+            json!({"anyOf": variants})
+        };
+        // What the root says holds for all branches.
+        properties.entry(name).or_insert(variant);
     }
+    let Value::Object(mut schema) = root else {
+        unreachable!("made from an object");
+    };
+    schema.retain(|key, _| !REFUSED_AT_ROOT.contains(&key.as_str()));
+    schema.insert("properties".into(), properties.into());
     schema.into()
+}
+
+/// Adds the different schemas of each property in the unions of `schema`.
+fn collect_branches<'a>(
+    schema: &'a Value,
+    root: &'a Value,
+    seen: &mut HashSet<&'a str>,
+    found: &mut BTreeMap<String, Vec<Value>>,
+) {
+    let unions = ["oneOf", "anyOf", "allOf"].into_iter();
+    let unions = unions.filter_map(|union| schema.get(union)?.as_array());
+    for mut branch in unions.flatten() {
+        if let Some(reference) = branch.get("$ref").and_then(Value::as_str) {
+            let target = reference.strip_prefix('#').and_then(|p| root.pointer(p));
+            // They may refer to each other.
+            let Some(target) = target.filter(|_| seen.insert(reference)) else {
+                continue;
+            };
+            branch = target;
+        }
+        let properties = branch.get("properties").and_then(Value::as_object);
+        for (name, property) in properties.into_iter().flatten() {
+            let variants = found.entry(name.clone()).or_default();
+            if !variants.contains(property) {
+                variants.push(property.clone());
+            }
+        }
+        collect_branches(branch, root, seen, found);
+    }
 }
 
 /// Calls the tools of a server.
@@ -673,8 +724,6 @@ fn short(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]
@@ -741,6 +790,37 @@ mod tests {
             (
                 json!({"properties": {"a": {}}, "required": ["a"]}),
                 json!({"type": "object", "properties": {"a": {}}, "required": ["a"]}),
+            ),
+            (
+                json!({
+                    "properties": {"a": {"type": "string"}},
+                    "required": ["a"],
+                    "anyOf": [
+                        {"properties": {"a": {}, "kind": {"const": "x"}, "b": {"anyOf": [{}]}}},
+                        {"$ref": "#/$defs/y"},
+                        {"$ref": "#/$defs/none"},
+                        {"required": ["a"]},
+                    ],
+                    "not": {"required": ["b", "c"]},
+                    "$defs": {"y": {
+                        "allOf": [{"properties": {"c": {}}}, {"$ref": "#/$defs/y"}],
+                        "properties": {"kind": {"const": "y"}},
+                    }},
+                }),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "a": {"type": "string"},
+                        "b": {"anyOf": [{}]},
+                        "c": {},
+                        "kind": {"anyOf": [{"const": "x"}, {"const": "y"}]},
+                    },
+                    "required": ["a"],
+                    "$defs": {"y": {
+                        "allOf": [{"properties": {"c": {}}}, {"$ref": "#/$defs/y"}],
+                        "properties": {"kind": {"const": "y"}},
+                    }},
+                }),
             ),
         ] {
             assert_eq!(schema(given.as_object().unwrap().clone()), expected);

@@ -215,7 +215,9 @@ pub(crate) fn to_genai_request(
     if preset.id != PresetId::Gemini {
         replace_ids(&mut request.messages, is_anthropic);
     }
-    let tools = genai_tools(request.tools)?;
+    // Also by way of OpenRouter.
+    let is_claude = is_anthropic || request.model.contains("claude");
+    let tools = genai_tools(request.tools, is_claude)?;
     let mut messages = Vec::with_capacity(request.messages.len());
     let mut turn_start = 0;
     for message in request.messages {

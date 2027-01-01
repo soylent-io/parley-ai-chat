@@ -15,17 +15,39 @@ use serde_json::{Map, Value};
 use crate::options::{binary, file_text};
 use crate::preset::PresetInfo;
 
-/// The schemas are sent unchanged.
-pub(crate) fn genai_tools(specs: Vec<ToolSpec>) -> Result<Vec<Tool>, ProviderError> {
-    let tool = |spec: ToolSpec| {
+/// The schemas are sent unchanged, except to Claude.
+pub(crate) fn genai_tools(
+    specs: Vec<ToolSpec>,
+    is_claude: bool,
+) -> Result<Vec<Tool>, ProviderError> {
+    let tool = |mut spec: ToolSpec| {
         if !spec.has_valid_name() {
             return Err(ErrorKind::Unsupported.into());
+        }
+        if is_claude {
+            remove_refused_properties(&mut spec.input_schema);
         }
         Ok(Tool::new(spec.name)
             .with_description(spec.description)
             .with_schema(spec.input_schema))
     };
     specs.into_iter().map(tool).collect()
+}
+
+/// Anthropic refuses a request if a tool has a parameter such as `$filter`. Without
+/// it, at most the calls that need it fail.
+fn remove_refused_properties(schema: &mut Value) {
+    const MAX_NAME: usize = 64;
+    let is_accepted = |name: &str| {
+        let is_valid = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
+        (1..=MAX_NAME).contains(&name.len()) && name.chars().all(is_valid)
+    };
+    if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+        properties.retain(|name, _| is_accepted(name));
+    }
+    if let Some(Value::Array(required)) = schema.get_mut("required") {
+        required.retain(|name| name.as_str().is_none_or(is_accepted));
+    }
 }
 
 /// A call of an assistant message, after what has to go back before it.
@@ -354,11 +376,35 @@ mod tests {
             description: "d".into(),
             input_schema: json!({"$ref": "#/x"}),
         };
-        let tools = genai_tools(vec![spec("files__read-1")]).unwrap();
+        let tools = genai_tools(vec![spec("files__read-1")], true).unwrap();
         assert_eq!(tools[0].schema, Some(json!({"$ref": "#/x"})));
         for name in ["", "a b", "ä"] {
-            let error = genai_tools(vec![spec("a"), spec(name)]).unwrap_err();
+            let error = genai_tools(vec![spec("a"), spec(name)], false).unwrap_err();
             assert_eq!(error.kind, ErrorKind::Unsupported, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn claude_gets_only_properties_it_accepts() {
+        let long = "a".repeat(65);
+        let given = json!({
+            "type": "object",
+            "properties": {"$filter": {}, "@type": {}, "a.b-c_1": {"properties": {"$x": {}}}, "": {}, &long: {}},
+            "required": ["$filter", "a.b-c_1"],
+        });
+        let kept = json!({
+            "type": "object",
+            "properties": {"a.b-c_1": {"properties": {"$x": {}}}},
+            "required": ["a.b-c_1"],
+        });
+        for (is_claude, expected) in [(true, kept), (false, given.clone())] {
+            let spec = ToolSpec {
+                name: "a".into(),
+                description: String::new(),
+                input_schema: given.clone(),
+            };
+            let tools = genai_tools(vec![spec], is_claude).unwrap();
+            assert_eq!(tools[0].schema, Some(expected));
         }
     }
 
