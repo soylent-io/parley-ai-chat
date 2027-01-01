@@ -79,7 +79,7 @@ fn file_label(file: &Attachment) -> Row<Element<'_, Message>> {
 }
 
 /// It has its size before the image is there, so nothing moves.
-fn thumbnail(handle: Option<&image::Handle>) -> Element<'_, Message> {
+pub fn thumbnail(handle: Option<&image::Handle>) -> Element<'_, Message> {
     container(handle.map(ThumbnailImage::new))
         .center(THUMBNAIL)
         .style(container::rounded_box)

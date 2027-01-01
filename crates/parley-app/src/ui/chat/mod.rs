@@ -13,12 +13,14 @@ mod tools;
 use iced::Widget;
 use iced::widget::{button, center, column, container, scrollable, sensor, stack, text};
 use iced::{Alignment, Element, Length, Theme, border};
-use parley_core::settings::Settings;
 
 use super::MainView;
+use super::requests::RequestsView;
 use super::style::{STYLE, muted, scrolled, secondary, slot, small};
 use crate::app::Message;
 use crate::chat::{Action, Chat, Event, MESSAGES_ID, OpenChat, Position};
+pub use attachments::thumbnail;
+pub use composer::is_long;
 
 /// Longer lines are hard to read.
 const MAX_WIDTH: f32 = 720.0;
@@ -30,6 +32,7 @@ const LINE_HEIGHT: f32 = 1.5;
 pub fn view<'a>(
     view: &MainView<'a>,
     notices: Option<Element<'a, Message>>,
+    requests: &RequestsView<'a>,
 ) -> Element<'a, Message> {
     let (chat, settings, models) = (view.chat, view.settings, view.models);
     let Some(open) = chat.open_chat() else {
@@ -52,7 +55,7 @@ pub fn view<'a>(
     };
     let chat_view = column![
         header::view(view, open),
-        message_list(chat, open, settings, &view.theme, over_messages),
+        message_list(chat, open, requests, &view.theme, over_messages),
         centered(bottom),
     ];
     let preview = preview.map(|preview| attachments::preview(open, preview));
@@ -72,11 +75,11 @@ fn centered<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
 fn message_list<'a>(
     chat: &'a Chat,
     open: &'a OpenChat,
-    settings: &'a Settings,
+    requests: &RequestsView<'a>,
     theme: &Theme,
     notices: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let content = container(messages::view(chat, open, settings, theme))
+    let content = container(messages::view(chat, open, theme, requests))
         .center_x(Length::Fill)
         .padding(messages::PADDING);
     // `on_scroll` is silent while everything fits.

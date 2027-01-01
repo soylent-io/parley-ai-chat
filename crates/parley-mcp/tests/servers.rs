@@ -6,9 +6,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parley_core::domain::SessionId;
-use parley_core::mcp::{EnvVar, McpServer, ServerId, ToolOverrides, Transport};
+use parley_core::llm::StopReason;
+use parley_core::mcp::{EnvVar, McpServer, SamplingPolicy, ServerId, ToolOverrides, Transport};
 use parley_core::tools::{ToolContent, ToolError, ToolOutput, ToolRegistry as _};
-use parley_mcp::{Event, Mcp, SearchPath, SecretSource, Secrets, ServerStatus};
+use parley_mcp::sampling::Completion;
+use parley_mcp::{
+    Event, InputAnswer, InputKind, InputRequest, Mcp, SearchPath, SecretSource, Secrets,
+    ServerStatus,
+};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::{Value, json};
@@ -100,7 +105,7 @@ async fn until(what: &str, mut is_so: impl FnMut() -> bool) {
 async fn check_tools(mcp: &Mcp, server: &McpServer) {
     mcp.prepare(&ToolOverrides::default()).await;
     assert_eq!(mcp.status(&server.id), ServerStatus::Running);
-    assert_eq!(names(mcp).len(), 10, "{:?}", names(mcp));
+    assert_eq!(names(mcp).len(), 11, "{:?}", names(mcp));
     let tools = mcp.tools(&ToolOverrides::default());
     let schema = json!({"type": "object", "properties": {}});
     assert_eq!(tools[0].spec.input_schema, schema);
@@ -266,6 +271,267 @@ async fn http_does_not_follow_to_other_servers() {
     assert!(other.received_requests().await.unwrap().is_empty());
 }
 
+/// The next one of the server.
+async fn asked(events: &mut UnboundedReceiver<Event>) -> InputRequest {
+    loop {
+        let event = timeout(LIMIT, events.recv()).await;
+        if let Event::Input(request) = event.expect("a request").unwrap() {
+            return *request;
+        }
+    }
+}
+
+fn form() -> Value {
+    let schema = json!({
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+    });
+    let params = json!({"mode": "form", "message": "Who?", "requestedSchema": schema});
+    json!({"method": "elicitation/create", "params": params})
+}
+
+fn sampling() -> Value {
+    let message = json!({"role": "user", "content": {"type": "text", "text": "Hello"}});
+    let params = json!({"messages": [message], "maxTokens": 50});
+    json!({"method": "sampling/createMessage", "params": params})
+}
+
+fn url() -> Value {
+    let params = json!({
+        "mode": "url",
+        "message": "Sign in",
+        "url": "https://example.com/in",
+        "elicitationId": "1",
+    });
+    json!({"method": "elicitation/create", "params": params})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn servers_ask_for_input() {
+    let content = json!({"name": "Ann"}).as_object().cloned();
+    let completion = Completion {
+        text: "Hi".into(),
+        model: "some".into(),
+        stop_reason: StopReason::EndTurn,
+    };
+    let completed = json!({
+        "role": "assistant",
+        "content": {"type": "text", "text": "Hi"},
+        "model": "some",
+        "stopReason": "endTurn",
+    });
+    let refusal = "User rejected sampling request";
+    for args in [&[][..], &["--old"]] {
+        let is_old = !args.is_empty();
+        let server = quick(stdio(args));
+        let (mcp, mut events) = mcp(&server, &[]);
+        mcp.prepare(&ToolOverrides::default()).await;
+        for (request, answer, expected) in [
+            (
+                form(),
+                InputAnswer::Accepted(content.clone()),
+                Some(json!({"action": "accept", "content": {"name": "Ann"}})),
+            ),
+            (
+                form(),
+                InputAnswer::Declined,
+                Some(json!({"action": "decline"})),
+            ),
+            (
+                url(),
+                InputAnswer::Accepted(None),
+                Some(json!({"action": "accept"})),
+            ),
+            (
+                url(),
+                InputAnswer::Cancelled,
+                Some(json!({"action": "cancel"})),
+            ),
+            (
+                sampling(),
+                InputAnswer::Completion(completion.clone()),
+                Some(completed.clone()),
+            ),
+            (sampling(), InputAnswer::Refused(refusal.into()), None),
+        ] {
+            let what = format!("{args:?} {request} {answer:?}");
+            let answering = async {
+                let request = asked(&mut events).await;
+                assert!(request.session.is_some());
+                if let InputKind::Url(url) = &request.kind {
+                    assert_eq!(url.is_awaited, !is_old);
+                }
+                // The limit of the call is 1 s.
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                mcp.answer_input(request.id, answer);
+            };
+            let (result, ()) = tokio::join!(call(&mcp, "ask", request), answering);
+            match expected {
+                Some(expected) => {
+                    let result: Value = serde_json::from_str(&text(result)).unwrap();
+                    assert_eq!(result, expected, "{what}");
+                }
+                // An answer of the new kind cannot be an error.
+                None if is_old => {
+                    let result = text(result);
+                    assert!(result.contains(refusal), "{what}: {result}");
+                }
+                None => assert_eq!(result, failed(refusal), "{what}"),
+            }
+        }
+        mcp.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn servers_do_not_ask_forever() {
+    let server = stdio(&[]);
+    let (mcp, mut events) = mcp(&server, &[]);
+    mcp.prepare(&ToolOverrides::default()).await;
+    let mut request = form();
+    request["endless"] = true.into();
+    let answering = async {
+        for _ in 0..10 {
+            let request = asked(&mut events).await;
+            mcp.answer_input(request.id, InputAnswer::Declined);
+        }
+    };
+    let (result, ()) = tokio::join!(call(&mcp, "ask", request), answering);
+    assert_eq!(result, failed("Server asked for input too many times"));
+    mcp.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_are_closed() {
+    // By the server.
+    let server = stdio(&["--old"]);
+    let (old, mut events) = mcp(&server, &[]);
+    old.prepare(&ToolOverrides::default()).await;
+    let mut request = form();
+    request["give_up"] = true.into();
+    request["ms"] = 300.into();
+    let (result, request) = tokio::join!(call(&old, "ask", request), asked(&mut events));
+    assert_eq!(text(result), "gave up");
+    assert_eq!(closed(&mut events, &request).await, Some(true));
+    old.shutdown().await;
+
+    // With the call.
+    for args in [&[][..], &["--old"]] {
+        let server = stdio(args);
+        let (mcp, mut events) = mcp(&server, &[]);
+        mcp.prepare(&ToolOverrides::default()).await;
+        let request = {
+            let mut asking = Box::pin(call(&mcp, "ask", form()));
+            tokio::select! {
+                result = &mut asking => panic!("{result:?}"),
+                request = asked(&mut events) => request,
+            }
+        };
+        assert!(closed(&mut events, &request).await.is_some(), "{args:?}");
+        mcp.shutdown().await;
+    }
+}
+
+/// Whether by the server.
+async fn closed(events: &mut UnboundedReceiver<Event>, asked: &InputRequest) -> Option<bool> {
+    loop {
+        match timeout(LIMIT, events.recv()).await.ok()?? {
+            Event::InputClosed { id, by_server } if id == asked.id => return Some(by_server),
+            _ => {}
+        }
+    }
+}
+
+/// What is off is not offered, and a server that asks all the same gets an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_asked_that_is_off() {
+    for args in [&[][..], &["--old"]] {
+        let server = McpServer {
+            sampling: SamplingPolicy::Off,
+            elicitation: false,
+            ..stdio(args)
+        };
+        let (mcp, mut events) = mcp(&server, &[]);
+        mcp.prepare(&ToolOverrides::default()).await;
+        for request in [form(), url(), sampling()] {
+            let result = call(&mcp, "ask", request).await;
+            let result = result.map_or_else(|e| e.to_string(), |output| text(Ok(output)));
+            assert!(result.contains("not"), "{result}");
+        }
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(event, Event::Input(_)));
+        }
+        mcp.shutdown().await;
+    }
+}
+
+/// Of the newest protocol, with what the SDK does not know.
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_requests_of_a_call() {
+    let web = MockServer::start().await;
+    let answer = |request: &Request| {
+        let request: Value = request.body_json().unwrap_or_default();
+        let result = match request["method"].as_str() {
+            Some("server/discover") => json!({
+                "resultType": "complete",
+                "supportedVersions": ["2026-07-28"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake", "version": "1"},
+                "ttlMs": 0,
+                "cacheScope": "private",
+            }),
+            Some("tools/list") => json!({
+                "resultType": "complete",
+                "tools": [
+                    {"name": "form", "inputSchema": {"type": "object"}},
+                    {"name": "roots", "inputSchema": {"type": "object"}},
+                ],
+                "ttlMs": 0,
+                "cacheScope": "private",
+            }),
+            Some("tools/call") => {
+                let params = &request["params"];
+                if let Some(answers) = params["inputResponses"].as_object() {
+                    json!({
+                        "resultType": "complete",
+                        "content": [{"type": "text", "text": json!(answers).to_string()}],
+                    })
+                } else {
+                    let asked = if params["name"] == "form" {
+                        let inner = json!({"type": "object", "properties": {}});
+                        let schema = json!({"type": "object", "properties": {"deep": inner}});
+                        let params =
+                            json!({"mode": "form", "message": "?", "requestedSchema": schema});
+                        json!({"method": "elicitation/create", "params": params})
+                    } else {
+                        json!({"method": "roots/list"})
+                    };
+                    json!({"resultType": "input_required", "inputRequests": {"a": asked}})
+                }
+            }
+            Some(_) => return ResponseTemplate::new(202),
+            None => return ResponseTemplate::new(405),
+        };
+        let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+        ResponseTemplate::new(200).set_body_json(answer)
+    };
+    Mock::given(any()).respond_with(answer).mount(&web).await;
+    let transport = Transport::Http {
+        url: web.uri(),
+        headers: vec![],
+    };
+    let server = McpServer::new("Echo", transport);
+    let (mcp, mut events) = mcp(&server, &[]);
+    mcp.prepare(&ToolOverrides::default()).await;
+    let (result, request) = tokio::join!(call(&mcp, "form", json!({})), asked(&mut events));
+    assert_eq!(text(result), r#"{"a":{"action":"decline"}}"#);
+    assert!(matches!(request.kind, InputKind::UnsupportedForm));
+    let result = call(&mcp, "roots", json!({})).await;
+    assert!(matches!(result, Err(ToolError::Failed(_))), "{result:?}");
+    mcp.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_call_is_cancelled() {
     let server = stdio(&[]);
@@ -300,7 +566,7 @@ async fn testing_a_server_lists_its_tools_and_stops_it() {
     let found = timeout(LIMIT, mcp.test(&server.id)).await.unwrap().unwrap();
     assert_eq!(
         (found.server_name.as_str(), found.tools.len()),
-        ("echo", 10)
+        ("echo", 11)
     );
     assert_eq!(found.server_version, "1.2");
     assert_eq!(found.tools[0].read_only, Some(true));

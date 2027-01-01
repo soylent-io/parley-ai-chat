@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use parley_core::tools::{ToolContent, ToolOutput};
-use rmcp::model::{CallToolResult, ContentBlock, ImageContent, ResourceContents};
+use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
 
 /// Of all text of a result, in bytes.
 const MAX_TEXT: usize = 100 * 1024;
@@ -19,7 +19,7 @@ pub fn output(result: CallToolResult) -> ToolOutput {
     for block in result.content {
         content.push(match block {
             ContentBlock::Text(text) => ToolContent::Text(text.text),
-            ContentBlock::Image(image) => match decoded(&image, images) {
+            ContentBlock::Image(image) => match decoded(&image.mime_type, &image.data, images) {
                 Ok(bytes) => {
                     images += 1;
                     ToolContent::Image {
@@ -54,18 +54,18 @@ pub fn output(result: CallToolResult) -> ToolOutput {
     }
 }
 
-/// The error is the reason to leave it out.
-fn decoded(image: &ImageContent, before: usize) -> Result<Vec<u8>, String> {
+/// `before`: the number of images so far. The error is the reason to leave it out.
+pub fn decoded(media_type: &str, data: &str, before: usize) -> Result<Vec<u8>, String> {
     if before == MAX_IMAGES {
         return Err(format!("more than {MAX_IMAGES} images"));
     }
-    if !IMAGE_TYPES.contains(&image.mime_type.as_str()) {
+    if !IMAGE_TYPES.contains(&media_type) {
         return Err("unsupported format".into());
     }
-    if image.data.len() / 4 * 3 > MAX_IMAGE + 2 {
+    if data.len() / 4 * 3 > MAX_IMAGE + 2 {
         return Err("larger than 5 MB".into());
     }
-    let data = image.data.trim();
+    let data = data.trim();
     let bytes = STANDARD
         .decode(data)
         .or_else(|_| STANDARD_NO_PAD.decode(data));

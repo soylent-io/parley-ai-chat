@@ -12,7 +12,7 @@ use parley_core::chat::{self, Decision, Next, Progress, ToolCall};
 use parley_core::clock::UnixMillis;
 use parley_core::domain::{
     Attachment, AttachmentKind, Message as ChatMessage, MessageId, MessagePart, MessageStatus,
-    ResultContent, Role, SessionId, ToolOutcome, Usage,
+    ResultContent, Role, SessionId, ToolInput, ToolOutcome, Usage,
 };
 use parley_core::mcp::ToolOverrides;
 use parley_core::settings::Settings;
@@ -25,6 +25,10 @@ use crate::app::Message;
 /// Right after a card starts to ask, is moved or is uncovered, a click was meant for
 /// what was there before: perhaps the second one of a double click.
 pub const TOO_EARLY: UnixMillis = 500;
+
+pub fn is_too_early(now: UnixMillis, since: UnixMillis) -> bool {
+    (0..TOO_EARLY).contains(&(now - since))
+}
 
 /// The step is complete and its calls run.
 pub(super) struct Calling {
@@ -102,6 +106,8 @@ pub struct Card<'a> {
     /// From the registry if it knows the tool.
     pub name: String,
     pub state: CardState<'a>,
+    /// What its server asked for.
+    pub inputs: &'a [ToolInput],
 }
 
 #[derive(Debug, PartialEq)]
@@ -180,10 +186,15 @@ impl Chat {
                         .and_then(|active| self.state_now(active, message.id, call.id))
                         .unwrap_or(CardState::Unknown),
                 };
+                let inputs = match (&state, active) {
+                    (CardState::Running(_), Some(active)) => active.calls.inputs(),
+                    _ => result.map_or(&[][..], |result| result.inputs),
+                };
                 Card {
                     id: call.id,
                     name: shown_name(call.name),
                     state,
+                    inputs,
                 }
             })
             .collect();
@@ -199,6 +210,7 @@ impl Chat {
                 id,
                 name: shown_name(name),
                 state: CardState::Writing,
+                inputs: &[],
             }));
         }
         cards
@@ -233,6 +245,23 @@ impl Chat {
         self.moved = self.clock.now();
     }
 
+    pub fn moved_at(&self) -> UnixMillis {
+        self.moved
+    }
+
+    /// The server of the chat's running call asked for this.
+    pub fn note_input(&mut self, session: SessionId, input: ToolInput) -> Vec<Effect> {
+        if let Some(active) = self.replies.get_mut(&session) {
+            active.calls.asked(input);
+        }
+        self.open_as(session).map_or_default(|open| open.grown())
+    }
+
+    /// Something was added to a card of the open chat.
+    pub fn card_grew(&mut self) -> Vec<Effect> {
+        self.open.as_mut().map_or_default(|open| open.grown())
+    }
+
     /// The user answered the card of this call in the open chat.
     pub(super) fn decide(
         &mut self,
@@ -254,8 +283,7 @@ impl Chat {
         if calling.reply != reply {
             return vec![];
         }
-        let since = calling.since.max(self.moved);
-        if (0..TOO_EARLY).contains(&(now - since)) {
+        if is_too_early(now, calling.since.max(self.moved)) {
             return vec![self.focus()];
         }
         let Some(progress) = active.calls.decide(call, decision, &tools) else {

@@ -6,29 +6,41 @@ use std::time::Duration;
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Font, Length, Theme, Widget, border};
 use parley_core::chat::Decision;
-use parley_core::domain::{AttachmentId, MessageId, ResultContent, ToolOutcome};
+use parley_core::domain::{AttachmentId, MessageId, ResultContent, ToolInput, ToolOutcome};
 use parley_core::text::{visible, visible_line};
+use parley_mcp::CANCELLED_BY_SERVER;
 
 use super::attachments;
+use super::messages::usage_line;
 use crate::app::Message;
 use crate::chat::{Action, Card, CardPart, CardState, MessageView, OpenChat};
+use crate::requests::UNSUPPORTED_FORM;
 use crate::ui::format;
 use crate::ui::icons::{self, icon_button_with};
+use crate::ui::requests::RequestsView;
 use crate::ui::selectable;
 use crate::ui::style::{STYLE, body, muted, secondary, small, small_button};
 
 /// In bytes. More is shown on demand.
 const PREVIEW: usize = 4 * 1024;
 
-pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> Element<'a, Message> {
+/// `requests`: what the servers ask for, with the call that runs.
+pub fn view<'a>(
+    open: &'a OpenChat,
+    view: &'a MessageView,
+    card: Card<'a>,
+    requests: &RequestsView<'a>,
+) -> Element<'a, Message> {
     let id = view.message.id;
     let Card {
         id: call,
         name,
         state,
+        inputs,
     } = card;
     // Nobody allows what they did not see.
     let is_asking = state == CardState::Asking;
+    let is_running = matches!(state, CardState::Running(_));
     let is_open = is_asking || view.is_card_open(call, CardPart::Details);
     let name = visible_line(&name).into_owned();
     let title = if is_asking {
@@ -68,7 +80,12 @@ pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> El
         column![arguments, result].spacing(STYLE.spacing)
     });
     let buttons = is_asking.then(|| approval(id, call, &name));
-    container(column![header, details, buttons].spacing(STYLE.spacing))
+    let inputs = inputs.iter().map(|input| muted(input_line(input)).boxed());
+    let asked = is_running.then(|| requests.of_chat(open.id)).flatten();
+    let content = column![header, details, buttons]
+        .extend(inputs)
+        .extend(asked);
+    container(content.spacing(STYLE.spacing))
         .padding([6.0, 10.0])
         .width(Length::Fill)
         .style(|theme: &Theme| {
@@ -77,6 +94,17 @@ pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> El
                 .border(border::rounded(8).width(1).color(background.weak.color))
         })
         .boxed()
+}
+
+fn input_line(input: &ToolInput) -> String {
+    match input {
+        ToolInput::Sampling { model, usage } => {
+            let usage = usage_line(Some(model), *usage);
+            format!("Sampling · {}", usage.unwrap_or_else(|| model.clone()))
+        }
+        ToolInput::UnsupportedForm => UNSUPPORTED_FORM.into(),
+        ToolInput::CancelledByServer => CANCELLED_BY_SERVER.into(),
+    }
 }
 
 fn toggle(message: MessageId, call: &str, part: CardPart) -> Message {
@@ -196,7 +224,25 @@ fn section<'a>(
 
 #[cfg(test)]
 mod tests {
+    use parley_core::domain::Usage;
+
     use super::*;
+
+    #[test]
+    fn inputs_are_told() {
+        let sampling = |input_tokens, output_tokens| {
+            input_line(&ToolInput::Sampling {
+                model: "m".into(),
+                usage: Usage {
+                    input_tokens,
+                    output_tokens,
+                },
+            })
+        };
+        let line = "Sampling · m · 1.2k in · 300 out";
+        assert_eq!(sampling(Some(1200), Some(300)), line);
+        assert_eq!(sampling(None, None), "Sampling · m");
+    }
 
     #[test]
     fn labels() {

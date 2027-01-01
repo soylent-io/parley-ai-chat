@@ -1,6 +1,7 @@
 //! What can work as a server.
 
 use parley_core::mcp::Transport;
+use parley_core::net::is_web;
 use parley_core::os::Os;
 use url::Url;
 
@@ -15,7 +16,6 @@ pub fn check(transport: &Transport) -> Result<(), String> {
         }
         Transport::Http { url, headers } => {
             let url = Url::parse(url).ok();
-            let is_web = |url: &Url| matches!(url.scheme(), "http" | "https") && url.has_host();
             if !url.as_ref().is_some_and(is_web) {
                 return Err("The URL must begin with http:// or https://.".into());
             }

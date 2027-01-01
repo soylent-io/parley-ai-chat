@@ -49,7 +49,10 @@ use crate::models::{Models, Pick};
 use crate::reveal::{Place, reveal};
 use crate::services::Services;
 
-pub use attachments::{Check, Chip, ImageSize, Pasted, Preview, SentFile, Source, Thumbnail};
+pub use attachments::{
+    Check, Chip, ImageSize, Pasted, Preview, SentFile, Source, THUMBNAIL_SIZE, Thumbnail,
+    image_handle,
+};
 use attachments::{Composing, Unsent, all_stored, discard, discard_unused, load_image, stored};
 pub use editor::Editor;
 pub use highlight::{CodeTheme, HighlightCache};
@@ -59,7 +62,8 @@ pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
 use tools::Calling;
 pub use tools::{
-    Card, CardPart, CardState, TOO_EARLY, ToolResult, ToolRun, prepare_tools, run_tool,
+    Card, CardPart, CardState, TOO_EARLY, ToolResult, ToolRun, is_too_early, prepare_tools,
+    run_tool,
 };
 
 /// How often a reply is saved while it streams.

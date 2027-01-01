@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult,
-    ErrorCode, Implementation, JsonObject, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ProtocolVersion, ServerCapabilities, ServerConfig,
-    SubscriptionFilter, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
+    DiscoverResult, ErrorCode, Implementation, InputRequiredResult, JsonObject, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion, ServerCapabilities,
+    ServerConfig, ServerRequest, SubscriptionFilter, Tool, ToolAnnotations,
 };
-use rmcp::service::{RequestContext, SubscriptionContext};
+use rmcp::service::{PeerRequestOptions, RequestContext, SubscriptionContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -29,6 +29,48 @@ pub struct Echo {
 pub struct State {
     has_grown: AtomicBool,
     grown: Notify,
+}
+
+/// Sends the client the request in `arguments` and returns its answer. `endless`: asks
+/// again and again. `give_up`: takes the request back after `ms`.
+async fn ask(
+    is_old: bool,
+    request: CallToolRequestParams,
+    context: &RequestContext<RoleServer>,
+) -> Result<CallToolResponse, ErrorData> {
+    let arguments = Value::Object(request.arguments.unwrap_or_default());
+    let answer = if is_old {
+        let method = arguments["method"].as_str().unwrap_or_default();
+        let params = arguments.get("params").cloned();
+        let asked = ServerRequest::CustomRequest(CustomRequest::new(method, params));
+        let options = PeerRequestOptions::no_options();
+        let asked = context.peer.send_cancellable_request(asked, options).await;
+        let asked = asked.map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        if arguments["give_up"] == true {
+            let pause = Duration::from_millis(arguments["ms"].as_u64().unwrap_or_default());
+            tokio::time::sleep(pause).await;
+            let _ = asked.cancel(None).await;
+            "gave up".into()
+        } else {
+            match asked.await_response().await {
+                Ok(answer) => json!(answer).to_string(),
+                Err(error) => error.to_string(),
+            }
+        }
+    } else {
+        let is_asked = request.request_state.as_deref() == Some("asked");
+        let answer = request.input_responses.filter(|_| is_asked);
+        match answer {
+            Some(answers) if arguments["endless"] != true => json!(answers["it"]).to_string(),
+            _ => {
+                let asked = json!({"it": arguments});
+                let asked = serde_json::from_value(asked).expect("a known request");
+                let asked = InputRequiredResult::new(Some(asked), Some("asked".into()));
+                return Ok(asked.into());
+            }
+        }
+    };
+    Ok(CallToolResult::success(vec![ContentBlock::text(answer)]).into())
 }
 
 fn object(value: Value) -> Arc<JsonObject> {
@@ -93,6 +135,7 @@ impl ServerHandler for Echo {
     ) -> Result<ListToolsResult, ErrorData> {
         let names = [
             "echo", "fail", "refuse", "sleep", "progress", "image", "grow", "exit", "env", "child",
+            "ask",
         ];
         let mut tools: Vec<Tool> = names
             .into_iter()
@@ -110,6 +153,9 @@ impl ServerHandler for Echo {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if request.name == "ask" {
+            return ask(self.is_old, request, &context).await;
+        }
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let number = |name: &str| arguments[name].as_u64().unwrap_or_default();
         let text = |name: &str| arguments[name].as_str().unwrap_or_default().to_owned();

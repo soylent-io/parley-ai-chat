@@ -17,7 +17,7 @@ fn capable() -> Capabilities {
 }
 
 impl Fixture {
-    async fn with_servers(servers: Vec<McpServer>) -> Self {
+    pub async fn with_servers(servers: Vec<McpServer>) -> Self {
         let mut settings = with_endpoints(&["a"]);
         settings.mcp_servers = servers;
         let secrets = Arc::new(MemorySecretStore::default());
@@ -27,7 +27,7 @@ impl Fixture {
         f
     }
 
-    fn call(&self, name: &str, input: Value) {
+    pub fn call(&self, name: &str, input: Value) {
         self.answer_calls(&[(name, input)]);
     }
 
@@ -36,7 +36,7 @@ impl Fixture {
     }
 }
 
-fn http(name: &str, url: String) -> McpServer {
+pub fn http(name: &str, url: String) -> McpServer {
     let transport = Transport::Http {
         url,
         headers: vec![],

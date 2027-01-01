@@ -4,6 +4,7 @@ use iced::widget::combo_box;
 use parley_core::Redacted;
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::{ApiKey, ModelInfo};
+use parley_core::net::is_web;
 use parley_providers::preset::{self, KeyRequirement, PresetInfo};
 use parley_providers::{default_model, find_model};
 use url::Url;
@@ -210,7 +211,6 @@ impl Form {
             ..self.endpoint.clone()
         };
         let url = Url::parse(&endpoint.base_url).ok();
-        let is_web = |url: &Url| matches!(url.scheme(), "http" | "https") && url.has_host();
         let has_credentials = |url: &Url| !url.username().is_empty() || url.password().is_some();
         if endpoint.name.is_empty() {
             Err(FormError::new("Enter a name."))

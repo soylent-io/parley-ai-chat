@@ -4,10 +4,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use parley_core::mcp::{EnvVar, McpServer, McpTool, ToolCache, Transport};
+use futures::future::try_join_all;
+use parley_core::domain::SessionId;
+use parley_core::mcp::{EnvVar, McpServer, McpTool, ServerId, ToolCache, Transport};
 use parley_core::net::is_local;
 use parley_core::schema::{Removed, keep_referenced, referenced};
 use parley_core::text::shortened;
@@ -15,25 +17,31 @@ use parley_core::tools::{ToolError, ToolOutput};
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotification,
-    CancelledNotificationParam, ClientCapabilities, ClientConfig, ClientRequest, Implementation,
-    ProtocolVersion, RequestId, ServerResult, SubscriptionFilter,
+    CancelledNotificationParam, ClientCapabilities, ClientConfig, ClientRequest, CustomRequest,
+    CustomResult, ElicitRequestParams, ElicitResult, ErrorCode, Implementation,
+    ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, ServerResult,
+    SubscriptionFilter,
 };
 use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _, NotificationContext, Peer,
-    PeerRequestOptions, RunningService, RunningServiceCancellationToken, ServiceError,
+    PeerRequestOptions, RequestContext, RunningService, RunningServiceCancellationToken,
+    ServiceError,
 };
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransportConfig, StreamableHttpError,
 };
 use rmcp::transport::{IntoTransport, StreamableHttpClientTransport};
-use rmcp::{ClientHandler, RoleClient};
+use rmcp::{ClientHandler, ErrorData, RoleClient};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
+use crate::input::{self, Broker, ELICITATION, InputAnswer, SAMPLING, Scope};
 use crate::output::Output;
 use crate::process::{Command, Process};
 use crate::secrets::Secrets;
@@ -45,6 +53,12 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Between attempts to hear about changed tools.
 const LISTEN_AGAIN: Duration = Duration::from_secs(30);
 const MAX_ERROR: usize = 500;
+/// As in the examples of the specification.
+const REFUSED_BY_USER: ErrorCode = ErrorCode(-1);
+/// How often a call is made again with what its server asked for.
+const MAX_ROUNDS: usize = 10;
+/// Before a call is made again although the server asked for nothing.
+const ROUND_PAUSE: Duration = Duration::from_millis(250);
 /// For errors after which nobody knows.
 const MAY_HAVE_RUN: &str = "The tool may have run.";
 pub(crate) const AUTH_REQUIRED: &str = "Authentication required";
@@ -90,31 +104,171 @@ pub(crate) trait Call: Send + Sync {
     /// The server is gone; calls would not reach it.
     fn is_gone(&self) -> bool;
 
-    /// `server`: its name for the user. `limit`: without progress. Dropping the
-    /// future cancels the call.
+    /// `server`: its name for the user. `session`: the chat that calls. `limit`:
+    /// without progress. Dropping the future cancels the call.
     async fn call(
         &self,
         server: &str,
+        session: SessionId,
         tool: String,
         input: Value,
         limit: Duration,
     ) -> Result<ToolOutput, ToolError>;
 }
 
-/// Our side: it offers the server nothing, and hears of changed tools.
+/// Our side: it hears of changed tools and asks the user for the server.
 #[derive(Clone)]
 struct Client {
     tools_changed: Arc<Notify>,
+    capabilities: ClientCapabilities,
+    desk: Arc<Desk>,
 }
 
 impl ClientHandler for Client {
     fn get_info(&self) -> ClientConfig {
         let info = Implementation::new("Parley", env!("CARGO_PKG_VERSION"));
-        ClientConfig::new(ClientCapabilities::default(), info)
+        ClientConfig::new(self.capabilities.clone(), info)
+    }
+
+    // Servers before 2026-07-28 ask in requests of their own.
+    #[expect(deprecated, reason = "older servers use it")]
+    async fn create_message(
+        &self,
+        params: rmcp::model::CreateMessageRequestParams,
+        context: RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::CreateMessageResult, ErrorData> {
+        self.desk.ask_typed(SAMPLING, &params, context).await
+    }
+
+    async fn create_elicitation(
+        &self,
+        params: ElicitRequestParams,
+        context: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, ErrorData> {
+        self.desk.ask_typed(ELICITATION, &params, context).await
+    }
+
+    /// Also an elicitation whose schema `rmcp` does not know.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleClient>,
+    ) -> Result<CustomResult, ErrorData> {
+        if request.method != ELICITATION {
+            let code = ErrorCode::METHOD_NOT_FOUND;
+            return Err(ErrorData::new(code, request.method, None));
+        }
+        self.desk
+            .ask_typed(ELICITATION, &request.params, context)
+            .await
+    }
+
+    fn on_progress(
+        &self,
+        params: ProgressNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) -> impl Future<Output = ()> + Send {
+        let progress = self.desk.progress();
+        if let Some(progress) = progress.get(&params.progress_token) {
+            progress.notify_one();
+        }
+        std::future::ready(())
     }
 
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
         self.tools_changed.notify_one();
+    }
+}
+
+/// Brings together the calls that run and what the server asks for.
+struct Desk {
+    server: ServerId,
+    broker: Arc<Broker>,
+    /// The connection is over: nobody wants the answers.
+    ended: CancellationToken,
+    /// The calls that run.
+    scopes: Mutex<Vec<Arc<Scope>>>,
+    /// Requests of an older server that wait for an answer. Meanwhile the server
+    /// cannot go on with its calls.
+    waiting: watch::Sender<usize>,
+    progress: Mutex<HashMap<ProgressToken, Arc<Notify>>>,
+}
+
+impl Desk {
+    fn new(server: ServerId, broker: Arc<Broker>) -> Self {
+        Self {
+            server,
+            broker,
+            ended: CancellationToken::new(),
+            scopes: Mutex::default(),
+            waiting: watch::Sender::default(),
+            progress: Mutex::default(),
+        }
+    }
+
+    fn scopes(&self) -> MutexGuard<'_, Vec<Arc<Scope>>> {
+        self.scopes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn progress(&self) -> MutexGuard<'_, HashMap<ProgressToken, Arc<Notify>>> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The call an older server works on. It does not say so itself, thus only if there
+    /// is just one.
+    fn only_scope(&self) -> Option<Arc<Scope>> {
+        match &self.scopes()[..] {
+            [scope] => Some(scope.clone()),
+            _ => None,
+        }
+    }
+
+    /// Asks the user for an older server.
+    async fn ask_typed<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &impl Serialize,
+        context: RequestContext<RoleClient>,
+    ) -> Result<T, ErrorData> {
+        let internal = |error: serde_json::Error| {
+            // Not its text: that may quote the content.
+            tracing::warn!(target: "mcp", method, category = ?error.classify(), "odd request");
+            ErrorData::internal_error("Invalid request or answer", None)
+        };
+        let params = serde_json::to_value(params).map_err(internal)?;
+        let scope = self.only_scope();
+        self.waiting.send_modify(|waiting| *waiting += 1);
+        let _waiting = OnDrop(|| self.waiting.send_modify(|waiting| *waiting -= 1));
+        let gone = async {
+            tokio::select! {
+                () = context.ct.cancelled() => {}
+                () = self.ended.cancelled() => {}
+            }
+        };
+        let request = (method, &params);
+        let scope = scope.as_deref();
+        let asked = self.broker.ask(&self.server, scope, request, false, gone);
+        let call_ended = async {
+            match scope {
+                Some(scope) => scope.ended.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        let answer = tokio::select! {
+            biased;
+            () = call_ended => InputAnswer::Cancelled.to_result(method == SAMPLING),
+            answer = asked => answer,
+        };
+        let answer = answer.map_err(|error| ErrorData::new(REFUSED_BY_USER, error, None))?;
+        serde_json::from_value(answer).map_err(internal)
+    }
+}
+
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
     }
 }
 
@@ -147,9 +301,13 @@ impl Connection {
         path: &OsStr,
         is_older: bool,
         output: &Arc<Output>,
+        broker: &Arc<Broker>,
     ) -> Result<Self, Failure> {
+        let desk = Arc::new(Desk::new(server.id.clone(), broker.clone()));
         let client = Client {
             tools_changed: Arc::default(),
+            capabilities: input::capabilities(server.offers()),
+            desk: desk.clone(),
         };
         let tools_changed = client.tools_changed.clone();
         let attempt = async |mode| match &server.transport {
@@ -204,11 +362,12 @@ impl Connection {
             Refused::Serving(error) if needs_sign_in(&error) => Failure::permanent(AUTH_REQUIRED),
             Refused::Serving(error) => Failure::passing(short(&secrets.redact(&reason(&error)))),
         })?;
+        let ended = desk.ended.clone();
         let caller = Caller {
             peer: service.peer().clone(),
             secrets,
+            desk,
         };
-        let ended = CancellationToken::new();
         let on_end = ended.clone().drop_guard();
         let info = caller.peer.peer_info();
         let is_older = info.is_some_and(|info| info.protocol_version.has_initialize());
@@ -542,6 +701,7 @@ fn collect_branches<'a>(
 struct Caller {
     peer: Peer<RoleClient>,
     secrets: Secrets,
+    desk: Arc<Desk>,
 }
 
 #[async_trait::async_trait]
@@ -553,45 +713,160 @@ impl Call for Caller {
     async fn call(
         &self,
         server: &str,
+        session: SessionId,
         tool: String,
         input: Value,
         limit: Duration,
     ) -> Result<ToolOutput, ToolError> {
+        let scope = Arc::new(Scope::new(session));
+        self.desk.scopes().push(scope.clone());
+        let _scope = OnDrop(|| {
+            self.desk
+                .scopes()
+                .retain(|other| !Arc::ptr_eq(other, &scope));
+            scope.ended.cancel();
+        });
         let mut params = CallToolRequestParams::new(tool);
         if let Value::Object(input) = input {
             params.arguments = Some(input);
         }
-        let options = PeerRequestOptions::with_timeout(limit)
-            .reset_timeout_on_progress()
-            .with_max_total_timeout(McpServer::MAX_CALL_TIME);
-        let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
-        let request = self.peer.send_request_with_option(request, options).await;
-        let request = request.map_err(|error| self.failed(server, &error))?;
+        // Of the server, not of the user who answers it.
+        let mut left = McpServer::MAX_CALL_TIME;
+        let mut rounds = 0;
+        loop {
+            let request = CallToolRequest::new(params.clone());
+            let request = ClientRequest::CallToolRequest(request);
+            let asked = match self.request(request, limit, &mut left).await {
+                Ok(ServerResult::CallToolResult(result)) => return Ok(content::output(result)),
+                Ok(ServerResult::EmptyResult(_)) => {
+                    return Ok(content::output(CallToolResult::success(vec![])));
+                }
+                Ok(ServerResult::InputRequiredResult(result)) => serde_json::to_value(result).ok(),
+                // Also if `rmcp` does not know what is asked for.
+                Ok(ServerResult::CustomResult(CustomResult(result))) => Some(result),
+                Ok(_) => None,
+                // What the server says about the call.
+                Err(ServiceError::McpError(error)) => {
+                    let text = short(&self.secrets.redact(&error.message));
+                    return Err(ToolError::Failed(text));
+                }
+                Err(error) => return Err(self.failed(server, &error)),
+            };
+            let asked = asked.filter(|asked| asked["resultType"] == "input_required");
+            let Some(asked) = asked else {
+                return Err(unknown(
+                    "The server gave an answer that Parley does not understand.",
+                ));
+            };
+            if rounds == MAX_ROUNDS {
+                let text = "Server asked for input too many times";
+                return Err(ToolError::Failed(text.into()));
+            }
+            rounds += 1;
+            let answers = self.answers(&scope, &asked["inputRequests"]).await;
+            let answers = answers.map_err(|error| ToolError::Failed(short(&error)))?;
+            if answers.is_empty() {
+                tokio::time::sleep(ROUND_PAUSE).await;
+            }
+            params.input_responses = Some(answers).filter(|answers| !answers.is_empty());
+            params.request_state = asked["requestState"].as_str().map(str::to_owned);
+        }
+    }
+}
+
+impl Caller {
+    /// Asks the user for all of `requests` at once. An error if the server cannot get
+    /// one of the answers: then the call cannot go on.
+    async fn answers(
+        &self,
+        scope: &Scope,
+        requests: &Value,
+    ) -> Result<BTreeMap<String, Value>, String> {
+        let requests = requests.as_object().into_iter().flatten();
+        let asked = requests.map(async |(key, request)| {
+            let method = request["method"].as_str().unwrap_or_default();
+            let request = (method, &request["params"]);
+            let desk = &self.desk;
+            let gone = desk.ended.cancelled();
+            let asked = desk
+                .broker
+                .ask(&desk.server, Some(scope), request, true, gone);
+            asked.await.map(|answer| (key.clone(), answer))
+        });
+        let answers = try_join_all(asked).await?;
+        Ok(answers.into_iter().collect())
+    }
+
+    /// `limit`: without progress. `left`: whatever the progress. Both stand still while
+    /// the server waits for the user.
+    async fn request(
+        &self,
+        request: ClientRequest,
+        limit: Duration,
+        left: &mut Duration,
+    ) -> Result<ServerResult, ServiceError> {
+        let options = PeerRequestOptions::no_options();
+        let request = self.peer.send_request_with_option(request, options).await?;
         let mut cancel = CancelOnDrop {
             peer: self.peer.clone(),
             id: Some(request.id.clone()),
+            reason: "Stopped by the user",
             runtime: Handle::current(),
         };
-        let result = request.await_response().await;
-        cancel.id = None;
-        match result {
-            Ok(ServerResult::CallToolResult(result)) => Ok(content::output(result)),
-            Ok(ServerResult::EmptyResult(_)) => {
-                Ok(content::output(CallToolResult::success(vec![])))
-            }
-            Ok(ServerResult::InputRequiredResult(_)) => Err(ToolError::Failed(
-                "The tool asks for input, which Parley does not support yet.".into(),
-            )),
-            Ok(_) => Err(unknown(
-                "The server gave an answer that Parley does not understand.",
-            )),
-            // What the server says about the call.
-            Err(ServiceError::McpError(error)) => {
-                let text = short(&self.secrets.redact(&error.message));
-                Err(ToolError::Failed(text))
-            }
-            Err(error) => Err(self.failed(server, &error)),
+        // Starts the limit again.
+        let progress = Arc::<Notify>::default();
+        let token = request.progress_token.clone();
+        self.desk.progress().insert(token.clone(), progress.clone());
+        let _progress = OnDrop(|| {
+            self.desk.progress().remove(&token);
+        });
+        let waiting = self.desk.waiting.subscribe();
+        let response = request.await_response();
+        let result = within(response, &progress, waiting, limit, left).await;
+        if let Some(result) = result {
+            cancel.id = None;
+            result
+        } else {
+            cancel.reason = "request timeout";
+            let timeout = if left.is_zero() {
+                McpServer::MAX_CALL_TIME
+            } else {
+                limit.min(McpServer::MAX_CALL_TIME)
+            };
+            Err(ServiceError::Timeout { timeout })
         }
+    }
+}
+
+/// `None`: it took too long; see [`Caller::request`].
+async fn within<T>(
+    response: impl Future<Output = T>,
+    progress: &Notify,
+    mut waiting: watch::Receiver<usize>,
+    limit: Duration,
+    left: &mut Duration,
+) -> Option<T> {
+    tokio::pin!(response);
+    let mut idle = limit;
+    loop {
+        let since = Instant::now();
+        let is_waiting = *waiting.borrow_and_update() > 0;
+        let end = idle.min(*left);
+        let (result, is_over) = tokio::select! {
+            biased;
+            result = &mut response => (Some(result), true),
+            () = tokio::time::sleep(end), if !is_waiting => (None, true),
+            () = progress.notified() => (None, false),
+            // The sender lives as long as the connection.
+            Ok(()) = waiting.changed() => (None, false),
+        };
+        if !is_waiting {
+            *left = left.saturating_sub(since.elapsed());
+        }
+        if is_over {
+            return result;
+        }
+        idle = limit;
     }
 }
 
@@ -623,6 +898,7 @@ fn unknown(what: &str) -> ToolError {
 struct CancelOnDrop {
     peer: Peer<RoleClient>,
     id: Option<RequestId>,
+    reason: &'static str,
     runtime: Handle,
 }
 
@@ -632,9 +908,9 @@ impl Drop for CancelOnDrop {
             return;
         };
         let peer = self.peer.clone();
+        let reason = self.reason.to_owned();
         self.runtime.spawn(async move {
-            let params =
-                CancelledNotificationParam::new(Some(id), Some("Stopped by the user".into()));
+            let params = CancelledNotificationParam::new(Some(id), Some(reason));
             let _ = peer
                 .send_notification(CancelledNotification::new(params).into())
                 .await;
@@ -764,6 +1040,61 @@ mod tests {
         assert_eq!(found(&[env("PATH", none)], other), Some(other.join(name)));
         assert_eq!(found(&[env("MY_PATH", own)], other), Some(other.join(name)));
         assert_eq!(found(&[env("MY_PATH", own)], none), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn time_of_the_user_does_not_count() {
+        let (limit, total) = (Duration::from_secs(10), Duration::from_secs(25));
+        let second = Duration::from_secs(1);
+        // After these seconds the server makes progress, asks the user or gets the answer.
+        for (steps, answers_after, expected) in [
+            (&[][..], 9, Some(16)),
+            (&[], 11, None),
+            (&[(5, "progress")], 14, Some(11)),
+            (&[(5, "progress")], 16, None),
+            (&[(5, "ask"), (5000, "answer")], 5009, Some(11)),
+            (&[(5, "ask"), (5000, "answer")], 5011, None),
+            (&[(5, "ask"), (6, "ask"), (5000, "answer")], 9000, Some(20)),
+            // Too long in all.
+            (&[(9, "progress"), (18, "progress")], 24, Some(1)),
+            (&[(9, "progress"), (18, "progress")], 26, None),
+        ] {
+            let (progress, waiting) = (Notify::new(), watch::Sender::new(0));
+            let start = Instant::now();
+            let server = async {
+                for (after, step) in steps {
+                    tokio::time::sleep_until(start + second * *after).await;
+                    match *step {
+                        "progress" => progress.notify_one(),
+                        "ask" => waiting.send_modify(|waiting| *waiting += 1),
+                        _ => waiting.send_modify(|waiting| *waiting -= 1),
+                    }
+                }
+                std::future::pending::<()>().await;
+            };
+            let mut left = total;
+            let response = tokio::time::sleep(second * answers_after);
+            let call = within(response, &progress, waiting.subscribe(), limit, &mut left);
+            let result = tokio::select! {
+                result = call => result,
+                () = server => None,
+            };
+            let left = result.map(|()| left.as_secs());
+            assert_eq!(left, expected, "{steps:?} {answers_after}");
+        }
+    }
+
+    #[test]
+    fn requests_belong_to_the_only_call() {
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        let desk = Desk::new("a".into(), Broker::new(events));
+        let scope = || Arc::new(Scope::new(SessionId::generate()));
+        assert!(desk.only_scope().is_none());
+        let first = scope();
+        desk.scopes().push(first.clone());
+        assert!(Arc::ptr_eq(&desk.only_scope().unwrap(), &first));
+        desk.scopes().push(scope());
+        assert!(desk.only_scope().is_none());
     }
 
     #[tokio::test]

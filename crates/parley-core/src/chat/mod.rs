@@ -7,7 +7,7 @@ mod request;
 mod title;
 mod tool_loop;
 
-use crate::domain::{self, Message, MessagePart, MessageStatus, SessionSettings};
+use crate::domain::{Message, MessagePart, MessageStatus, SessionSettings};
 use crate::endpoint::{Endpoint, EndpointId};
 use crate::llm::{Block, ChatEvent, EndpointContext, ProviderError};
 use crate::settings::Settings;
@@ -106,12 +106,7 @@ pub fn apply(reply: &mut Message, event: ChatEvent) {
             }
         }
         ChatEvent::Blocks(blocks) => arrange(parts, blocks),
-        ChatEvent::Usage(usage) => {
-            reply.usage = domain::Usage {
-                input_tokens: usage.input_tokens.map(u64::from),
-                output_tokens: usage.output_tokens.map(u64::from),
-            };
-        }
+        ChatEvent::Usage(usage) => reply.usage = usage.into(),
         ChatEvent::ToolCall {
             id,
             name,
@@ -286,7 +281,7 @@ mod tests {
             attachments: vec![],
             created_at: 0,
             status,
-            usage: domain::Usage::default(),
+            usage: crate::domain::Usage::default(),
             model: (role == Role::Assistant).then(|| "m".into()),
         }
     }

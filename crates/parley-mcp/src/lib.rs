@@ -3,16 +3,20 @@
 pub mod command_line;
 mod connection;
 mod content;
+pub mod form;
 mod import;
+mod input;
 mod manager;
 mod names;
 mod output;
 mod path;
 mod process;
+pub mod sampling;
 mod secrets;
 mod valid;
 
 pub use import::{ImportEntry, looks_secret, parse_import};
+pub use input::{CANCELLED_BY_SERVER, InputAnswer, InputId, InputKind, InputRequest, UrlRequest};
 pub use manager::{Event, Mcp, Pending, SearchPath, ServerStatus};
 pub use secrets::{SecretSource, Secrets};
 pub use valid::check;

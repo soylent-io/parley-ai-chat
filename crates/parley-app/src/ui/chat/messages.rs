@@ -9,7 +9,6 @@ use iced::widget::{Column, column, container, hover, keyed_column, row, space, t
 use iced::{Alignment, Element, Length, Theme, border};
 use parley_core::chat::split_error;
 use parley_core::domain::{Message as ChatMessage, MessageStatus, Role, Usage};
-use parley_core::settings::Settings;
 
 use super::attachments;
 use super::composer::{self, Keys};
@@ -26,6 +25,7 @@ use crate::ui::format;
 use crate::ui::icons::{self, icon_button, icon_button_with};
 use crate::ui::map_events::editor_without_shortcuts;
 use crate::ui::menu::menu;
+use crate::ui::requests::RequestsView;
 use crate::ui::selectable;
 use crate::ui::style::{STYLE, disclosure, muted, secondary, small_button, weak_box};
 
@@ -41,9 +41,10 @@ pub const PADDING: f32 = STYLE.padding - FRAME;
 pub fn view<'a>(
     chat: &'a Chat,
     open: &'a OpenChat,
-    settings: &Settings,
     theme: &Theme,
+    requests: &RequestsView<'a>,
 ) -> Element<'a, Message> {
+    let settings = requests.settings;
     let can_retry = chat.can_retry(open, settings);
     let can_edit = !chat.is_replying(open.id);
     let editor = chat.editor(open);
@@ -63,7 +64,7 @@ pub fn view<'a>(
                     go_on: can_continue && is_last,
                 };
                 let cards = chat.cards(open, index, &tools).into_iter();
-                let cards = cards.map(|card| tool_card::view(open, view, card));
+                let cards = cards.map(|card| tool_card::view(open, view, card, requests));
                 let is_preparing = is_last && chat.is_preparing(open);
                 let waiting = if is_preparing { PREPARING } else { "…" };
                 let cards = cards.collect();
@@ -352,7 +353,7 @@ fn copy_button(view: &MessageView) -> Element<'_, Message> {
 }
 
 /// "model · 1.2k in · 340 out"; `None` if the provider reported nothing.
-fn usage_line(model: Option<&str>, usage: Usage) -> Option<String> {
+pub fn usage_line(model: Option<&str>, usage: Usage) -> Option<String> {
     let tokens = |count: Option<u64>, what| Some(format!("{} {what}", format::count(count?)));
     let counts = [
         tokens(usage.input_tokens, "in"),

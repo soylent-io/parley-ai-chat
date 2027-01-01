@@ -16,6 +16,7 @@
 | Start | On first use, or when Parley starts |
 | Time limit of a call | 120 s by default; a call that reports progress may take longer, up to 30 minutes |
 | Enabled in chats | Chats can say otherwise in their Tools panel |
+| Use of your models, input | See [Requests of servers](#requests-of-servers) |
 
 **Test connection** starts the server, lists its tools and stops it again if it did not run.
 
@@ -50,6 +51,45 @@ In a chat, **Tools** in the chat's menu opens a panel to turn servers and tools 
 - A server that ends by itself is started again after 1, 2, 4, 8 and 16 seconds, then it is **Failed**. **Restart** tries again.
 - A call that was running when the server ended, or that took too long, fails; the model is told that the tool may have run.
 - Results are cut off after 100 KB of text. Images up to 5 MB, at most 5 per result, are kept; other files are left out.
+
+## Requests of servers
+
+While it works, a server can ask for something. The request is shown on the card of the running call, otherwise in **Server requests** over the window, always with the server's name. Nothing is sent or opened before you agree. **Stop** ends the requests of a reply.
+
+If the window is closed, the request waits until you open it; on macOS the Dock icon bounces.
+
+### The reply of a model (sampling)
+
+The card shows all that the server wants to send, and you can edit it: the system prompt, the messages, the provider and model, and the tokens the reply may have. You pay for the reply like for your own.
+
+- **Approve once** asks the model. You then see the reply, can edit it, and **Send** or **Discard** it.
+- **Always allow for this server** does so from now on without showing you the request or the reply.
+- **Deny** tells the server that you refused.
+
+The card of the call shows what was used: `Sampling · model · 1.2k in · 300 out`.
+
+Parley proposes the model set for the server, else the first one the server names that your providers have, else that of the chat, else your default one.
+
+In the server's settings:
+
+| | |
+|---|---|
+| Use of your models by the server (sampling) | Ask each time, always allow, or off |
+| Model for these requests | **Automatic** as above, or a fixed one |
+| Max tokens of a reply | 4096 by default. A server cannot get more |
+| May ask you for input | Forms and web pages |
+
+Also with "Always allow", a server gets at most 10 replies per minute and 5 per call. It gets no tools and nothing of your chat.
+
+### Forms
+
+Fill in the form and press **Accept**. **Decline** and **Cancel** (or Esc) send nothing of it. Never enter passwords, API keys or payment details: servers must not ask for them in a form, and Parley warns about fields that look like it.
+
+Parley shows forms with texts, numbers, checkboxes and lists. It declines others and says so.
+
+### Web pages
+
+For a sign-in or a payment a server can ask you to open a web page. Parley shows the whole address and does not contact it before you press **Open in browser**. Check the host in large letters. Parley warns if the connection is not encrypted and if the name has letters of other alphabets, which can imitate another name. If Parley asks **Finished in the browser?**, press **Continue** once you are done there.
 
 ## Log
 

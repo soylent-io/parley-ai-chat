@@ -57,6 +57,7 @@ pub fn tool_turn() -> Vec<Message> {
         }],
         is_error: false,
         outcome: ToolOutcome::Ok,
+        inputs: vec![],
     };
     let with = |role, part| Message {
         parts: vec![part],

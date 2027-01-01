@@ -6,7 +6,7 @@ use iced::widget::image::Handle;
 use jiff::ZonedDateTime;
 use parley_core::Redacted;
 use parley_core::attachment::{
-    self, AttachError, MAX_COUNT, MAX_EDGE, MAX_TOTAL, PendingAttachment, fits,
+    self, AttachError, MAX_COUNT, MAX_EDGE, MAX_TOTAL, PendingAttachment, RgbaImage, fits,
 };
 use parley_core::domain::{Attachment, AttachmentId, AttachmentKind, SessionId};
 use parley_core::endpoint::Endpoint;
@@ -19,7 +19,7 @@ use crate::services::Services;
 use crate::ui::format;
 
 /// In pixels; shown at half of it, for displays with a scale factor of 2.
-const THUMBNAIL_SIZE: u32 = 320;
+pub const THUMBNAIL_SIZE: u32 = 320;
 
 /// Something to attach.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,8 +265,12 @@ pub(super) async fn load_image(path: PathBuf, size: ImageSize) -> Option<Handle>
         ImageSize::Preview => MAX_EDGE,
     };
     let image = attachment::load_scaled(path, max_edge).await?;
+    Some(image_handle(image))
+}
+
+pub fn image_handle(image: RgbaImage) -> Handle {
     let (width, height) = image.dimensions();
-    Some(Handle::from_rgba(width, height, image.into_raw()))
+    Handle::from_rgba(width, height, image.into_raw())
 }
 
 /// New attachments the model may not accept.

@@ -5,7 +5,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Font, Length, Widget};
 use parley_core::Redacted;
-use parley_core::mcp::{McpServer, McpTool, StartPolicy, Transport};
+use parley_core::mcp::{McpServer, McpTool, SamplingPolicy, StartPolicy, Transport};
 use parley_core::settings::Settings;
 use parley_core::text::{shortened, visible, visible_line};
 use parley_core::tools::Approval;
@@ -13,10 +13,12 @@ use parley_mcp::ServerStatus;
 
 use super::{STYLE, action, confirm_removal, labeled, line, section};
 use crate::app;
+use crate::models::Models;
 use crate::servers::form::{Form, FormMessage, Kind, Row as FormRow};
 use crate::servers::import::{Import, ImportMessage};
 use crate::servers::{Details, Message, Page, Servers, address, status_text, tool_count};
 use crate::ui::map_events::{editor_without_shortcuts, without_shortcuts, without_wheel};
+use crate::ui::models::short_picker;
 use crate::ui::style::{
     body, disclosure, muted, scrolled, scrolled_box, slot, small, small_button,
 };
@@ -31,10 +33,14 @@ const IMPORT_HEIGHT: f32 = 180.0;
 /// Of descriptions, which servers write for models.
 const DESCRIPTION_CHARS: usize = 200;
 
-pub fn view<'a>(servers: &'a Servers, settings: &'a Settings) -> Element<'a, app::Message> {
+pub fn view<'a>(
+    servers: &'a Servers,
+    settings: &'a Settings,
+    models: &Models,
+) -> Element<'a, app::Message> {
     let content = match &servers.page {
         Page::List => list(servers, settings),
-        Page::Form(form) => form_view(form),
+        Page::Form(form) => form_view(form, settings, models),
         Page::Import(import) => import_view(import),
     };
     let error = servers.error.as_deref().map(|error| small(visible(error)));
@@ -246,7 +252,7 @@ fn field<'a>(
         .on_input_maybe(enabled.then_some(move |text| Message::Form(message(text))))
 }
 
-fn form_view(form: &Form) -> Element<'_, Message> {
+fn form_view<'a>(form: &'a Form, settings: &Settings, models: &Models) -> Element<'a, Message> {
     let idle = !form.is_saving;
     let on = |message: FormMessage| idle.then_some(Message::Form(message));
     let is_new = form.id.is_none();
@@ -303,6 +309,7 @@ fn form_view(form: &Form) -> Element<'_, Message> {
             ]
             .spacing(STYLE.padding),
             new_chats,
+            requests_view(form, idle, settings, models),
             form.error
                 .as_deref()
                 .map(|error| body(visible(error)).style(text::danger)),
@@ -314,6 +321,57 @@ fn form_view(form: &Form) -> Element<'_, Message> {
         .spacing(STYLE.spacing),
     )
     .width(Length::Fit.max(FORM_WIDTH))
+    .boxed()
+}
+
+/// What the server may ask for while it works.
+fn requests_view<'a>(
+    form: &'a Form,
+    idle: bool,
+    settings: &Settings,
+    models: &Models,
+) -> Element<'a, Message> {
+    let policy = pick_list(
+        Some(form.sampling),
+        SamplingPolicy::ALL,
+        SamplingPolicy::to_string,
+    )
+    .on_select(|policy| Message::Form(FormMessage::Sampling(policy)))
+    .text_size(STYLE.text_size);
+    let details = (form.sampling != SamplingPolicy::Off).then(|| {
+        let model = short_picker(
+            models,
+            settings,
+            (form.sampling_endpoint.as_ref(), &form.sampling_model),
+            Some("Automatic"),
+            |endpoint| Message::Form(FormMessage::SamplingEndpoint(endpoint)),
+            |model| Message::Form(FormMessage::SamplingModel(model)),
+        );
+        let tokens = field("", &form.max_tokens, idle, FormMessage::MaxTokens);
+        column![
+            column![small("Model for these requests"), model].spacing(2),
+            labeled("Max tokens of a reply", tokens.width(TIMEOUT_WIDTH)),
+        ]
+        .spacing(STYLE.spacing)
+    });
+    let unasked = (form.sampling == SamplingPolicy::AlwaysAllow).then(|| {
+        small("The server uses the model without asking, and you pay for it.").style(text::warning)
+    });
+    let elicitation = checkbox(form.elicitation)
+        .label("May ask you for input (forms and web pages)")
+        .text_size(STYLE.text_size)
+        .on_toggle(|on| Message::Form(FormMessage::Elicitation(on)));
+    column![
+        column![
+            small("Use of your models by the server (sampling)"),
+            without_wheel(policy)
+        ]
+        .spacing(2),
+        unasked,
+        details,
+        elicitation,
+    ]
+    .spacing(STYLE.spacing)
     .boxed()
 }
 

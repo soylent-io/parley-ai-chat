@@ -34,6 +34,7 @@ use crate::downloads::{self, Downloads};
 use crate::models::{self, Models, Pick, Place};
 use crate::new_chats;
 use crate::providers::{self, Providers};
+use crate::requests::{self, Requests};
 use crate::servers::{self, Servers};
 use crate::services::Services;
 use crate::shortcut::Shortcut;
@@ -87,6 +88,7 @@ pub enum Message {
     ResizeSidebar(Resize),
     Providers(providers::Message),
     Servers(servers::Message),
+    Requests(requests::Message),
     Models(models::Message),
     NewChats(Pick),
     Quit,
@@ -161,6 +163,8 @@ impl Message {
                 // `App::update_servers` knows more.
                 | Self::Servers(servers::Message::Registry(_))
                 | Self::SessionChanged(_)
+                // `App::update` compares them.
+                | Self::Requests(_)
                 // The press that ends renaming may be for a card.
                 | Self::Sidebar(sidebar::Action::RenameClick | sidebar::Action::RenameSubmit)
                 | Self::SidebarEvent(_)
@@ -223,6 +227,9 @@ pub enum Effect {
     CreateTray,
     Providers(providers::Effect),
     Servers(servers::Effect),
+    Requests(requests::Effect),
+    /// Of the window, or of the app if none is open.
+    RequestAttention(Option<window::Id>),
     Models(models::Effect),
     Chat(chat::Effect),
     Downloads(downloads::Effect),
@@ -495,6 +502,10 @@ pub struct App {
     dialog: Option<Confirm>,
     /// Where the question of [`Servers`] covers the window, and what it is about.
     asked: Option<(WindowKind, ServerId, String)>,
+    requests: Requests,
+    /// The requests that belong to no chat cover the main window, and nothing covers
+    /// them.
+    has_sheet: bool,
     providers: Providers,
     servers: Servers,
     models: Models,
@@ -539,6 +550,8 @@ impl App {
             downloads: Downloads::new(deps.clock.clone(), deps.time_zone, deps.downloads_dir),
             updates: Updates::new(deps.updater, deps.clock.clone()),
             after_quit: None,
+            requests: Requests::new(deps.clock.clone()),
+            has_sheet: false,
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
             sidebar_resizing: false,
             sidebar_grab: None,
@@ -626,12 +639,19 @@ impl App {
         let main = self.open_window(WindowKind::Main);
         let places = Place::ALL.map(|place| (place, self.shown_in(place)));
         let banner = self.updates.layout();
+        let requests = self.requests_layout();
         let mut effects = self.handle(message);
         effects.extend(self.proceed_with_update());
         if self.updates.layout() != banner {
             self.chat.cards_moved();
         }
+        if self.requests_layout() != requests {
+            self.chat.cards_moved();
+            let grown = self.chat.card_grew();
+            effects.extend(self.chat_effects(grown));
+        }
         self.show_question(&mut effects);
+        self.show_sheet(&mut effects);
         if main.is_none() && self.open_window(WindowKind::Main).is_some() {
             effects.extend(self.show_chat(Chat::shown));
         }
@@ -677,6 +697,32 @@ impl App {
         self.asked = asked;
     }
 
+    /// Of what servers ask for on the cards of the open chat.
+    fn requests_layout(&self) -> requests::Layout {
+        let open = self.chat.open_chat();
+        self.requests.layout(open.map(|open| open.id))
+    }
+
+    /// As [`Self::show_question`], for the requests of servers.
+    fn show_sheet(&mut self, effects: &mut Vec<Effect>) {
+        let is_covered = self.dialog.is_some() || self.is_asked(WindowKind::Main);
+        let has_sheet = self.open_window(WindowKind::Main).is_some()
+            && !is_covered
+            && self.requests.in_sheet().next().is_some();
+        if has_sheet == self.has_sheet {
+            return;
+        }
+        self.has_sheet = has_sheet;
+        self.requests.sheet_moved();
+        self.chat.cards_moved();
+        if has_sheet {
+            effects.retain(|effect| !effect.takes_focus());
+            effects.push(Effect::Unfocus);
+        } else {
+            effects.extend(self.focus_main_field());
+        }
+    }
+
     fn is_asked(&self, kind: WindowKind) -> bool {
         self.asked
             .as_ref()
@@ -685,7 +731,7 @@ impl App {
 
     /// Nothing else in the main window reacts.
     fn has_dialog(&self) -> bool {
-        self.dialog.is_some() || self.is_asked(WindowKind::Main)
+        self.dialog.is_some() || self.is_asked(WindowKind::Main) || self.has_sheet
     }
 
     /// The window and the chat with this model field.
@@ -788,6 +834,7 @@ impl App {
             Message::ResizeSidebar(resize) => self.resize_sidebar(resize),
             Message::Providers(message) => self.update_providers(message),
             Message::Servers(message) => self.update_servers(message),
+            Message::Requests(message) => self.update_requests(message),
             Message::Models(message) => {
                 model_effects(self.models.update(message, &self.settings)).collect()
             }
@@ -979,6 +1026,10 @@ impl App {
             }
             _ if !self.is_main(id) => vec![],
             Shortcut::Escape if self.dialog.is_some() => self.close_dialog(Choice::Cancel),
+            Shortcut::Escape if self.has_sheet => match self.requests.escape(None) {
+                Some(message) => self.update_requests(message),
+                None => vec![],
+            },
             _ if self.has_dialog() => vec![],
             Shortcut::Escape => {
                 if let Some(effects) = self.chat.dismiss() {
@@ -986,6 +1037,11 @@ impl App {
                 }
                 if self.sidebar.dismiss() {
                     return vec![];
+                }
+                let open = self.chat.open_chat();
+                let request = open.and_then(|open| self.requests.escape(Some(open.id)));
+                if let Some(message) = request {
+                    return self.update_requests(message);
                 }
                 self.on_sidebar_action(&sidebar::Action::ClearSearch)
             }
@@ -1243,7 +1299,61 @@ impl App {
         performed
     }
 
+    fn perform_requests(&mut self, effect: requests::Effect) -> Task<Message> {
+        let listed = match &effect {
+            requests::Effect::Run(_, run) => {
+                self.models.known(&run.endpoint.id, &run.request.model)
+            }
+            _ => None,
+        };
+        let task = self.requests.perform(effect, &self.services, listed);
+        task.map(Message::Requests)
+    }
+
+    fn update_requests(&mut self, message: requests::Message) -> Vec<Effect> {
+        let is_press = message.is_press();
+        let layout = self.requests_layout();
+        let context = requests::Context {
+            settings: &self.settings,
+            models: &self.models,
+            chat: &self.chat,
+        };
+        let effects = self.requests.update(message, &context);
+        let mut performed = Vec::new();
+        for effect in effects {
+            performed.extend(match effect {
+                requests::Effect::AllowSampling(server) => {
+                    self.update_servers(servers::Message::AllowSampling(server))
+                }
+                requests::Effect::Note(session, input) => {
+                    let effects = self.chat.note_input(session, input);
+                    self.chat_effects(effects)
+                }
+                requests::Effect::ShowModels(endpoint) => match self.settings.endpoint(&endpoint) {
+                    Some(endpoint) => model_effects(self.models.refresh_if_old(endpoint)).collect(),
+                    None => vec![],
+                },
+                requests::Effect::Attention => {
+                    vec![Effect::RequestAttention(self.open_window(WindowKind::Main))]
+                }
+                effect => vec![Effect::Requests(effect)],
+            });
+        }
+        if is_press && !self.has_dialog() && self.requests_layout() != layout {
+            // The button or a field that is gone had the focus.
+            performed.extend(self.focus_main_field());
+        }
+        performed
+    }
+
     fn update_servers(&mut self, message: servers::Message) -> Vec<Effect> {
+        let message = match message {
+            servers::Message::Registry(event) => match requests::Message::of(event) {
+                Ok(message) => return self.update_requests(message),
+                Err(event) => servers::Message::Registry(event),
+            },
+            message => message,
+        };
         // Only what is drawn in the main window: servers may report often.
         if let servers::Message::Registry(event) = &message
             && !matches!(event, parley_mcp::Event::Output(_))
@@ -1286,7 +1396,7 @@ impl App {
     /// What a restart now would cost the user. Whatever else it would cut off or lose
     /// has to be added here.
     fn restart_hold(&self) -> Option<Hold> {
-        if self.chat.is_working() {
+        if self.chat.is_working() || self.requests.is_open() {
             Some(Hold::Reply)
         } else if self.downloads.is_saving() {
             Some(Hold::Save)
@@ -1565,6 +1675,7 @@ impl App {
         self.in_flight.abort_all();
         self.providers.stop();
         self.servers.stop();
+        self.requests.stop();
         self.downloads.cancel_all();
         self.updates.stop();
         if let Some(instance) = &self.instance {
@@ -1749,6 +1860,8 @@ impl App {
                     .perform(effect, self.chats.store(), window)
                     .map(Message::Servers)
             }
+            Effect::Requests(effect) => self.perform_requests(effect),
+            Effect::RequestAttention(window) => request_attention(window),
             Effect::ScheduleGeometrySave => {
                 let (task, timer) = Task::perform(tokio::time::sleep(GEOMETRY_SAVE_DELAY), |()| {
                     Message::GeometrySettled
@@ -1933,6 +2046,7 @@ impl App {
             theme: self.theme().unwrap_or(Theme::Light),
             dialog: self.dialog.as_ref(),
             question: self.question_in(WindowKind::Main),
+            requests: &self.requests,
             servers: &self.servers,
             settings: &self.settings,
             models: &self.models,
@@ -1964,6 +2078,15 @@ async fn open_chats(open: OpenChats) -> Result<Store, String> {
         Ok(result) => result.map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Without effect if the app is active.
+fn request_attention(window: Option<window::Id>) -> Task<Message> {
+    let Some(window) = window else {
+        parley_platform::focus::request_attention();
+        return Task::none();
+    };
+    window::request_user_attention(window, Some(window::UserAttention::Informational))
 }
 
 fn model_effects(effects: Vec<models::Effect>) -> impl Iterator<Item = Effect> {
