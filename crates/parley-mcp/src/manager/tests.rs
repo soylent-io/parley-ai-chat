@@ -8,6 +8,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use super::*;
+use crate::resources::Completed;
 use crate::secrets::testing::Keychain;
 
 /// What the next start gives; without one it works.
@@ -735,7 +736,16 @@ async fn reading_asks_for_a_sign_in_too() {
     world.refusals.lock().unwrap().push(());
     let refused = mcp.read(&id, "a:b".into(), "b").await;
     assert_eq!(refused.err().unwrap(), wanted);
+    // Nobody was asked for these.
+    let what = Completion {
+        of: Completed::Prompt("p".into()),
+        argument: "a".into(),
+        value: "v".into(),
+        earlier: vec![],
+    };
+    assert!(mcp.complete(&id, what).await.is_ok());
     assert_eq!(mcp.status(&id), ServerStatus::SignInRequired);
+    assert!(mcp.wants_sign_in(&id));
     assert!(mcp.read(&id, "a:b".into(), "b").await.is_ok());
     assert_eq!(mcp.status(&id), ServerStatus::Running);
 

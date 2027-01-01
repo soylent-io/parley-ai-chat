@@ -35,6 +35,7 @@ fn item(token: &str) -> Item {
     Item {
         url: URL.into(),
         client_secret: Some("secret-value".into()),
+        challenge: None,
         revocation: None,
         credentials: credentials(token),
     }
@@ -56,10 +57,7 @@ async fn signed_in(keychain: &Arc<Keychain>) -> (Arc<Slot>, Handle) {
     let (none, handle) = slot.open(&server).await.unwrap();
     assert!(none.is_none());
     assert!(!slot.is_signed_in());
-    handle
-        .replace(item("1"), AuthorizationMetadata::default())
-        .await
-        .unwrap();
+    handle.replace(item("1")).await.unwrap();
     assert!(slot.is_signed_in());
     let (_, handle) = slot.open(&server).await.unwrap();
     (slot, handle)
@@ -100,7 +98,15 @@ async fn refreshed_tokens_are_kept() {
 async fn a_late_refresh_does_not_undo_a_sign_out() {
     let keychain = Arc::new(Keychain::default());
     let (slot, handle) = signed_in(&keychain).await;
-    let item = slot.clear().await.unwrap();
+    *keychain.is_locked.lock().unwrap() = true;
+    let (item, deleted) = slot.clear().await.unwrap();
+    assert!(item.is_some() && deleted.is_err());
+    // To be tried again, but not to be used.
+    assert!(slot.is_signed_in() && handle.load().await.unwrap().is_none());
+    assert!(slot.open(&server(URL, None)).await.unwrap().0.is_none());
+    *keychain.is_locked.lock().unwrap() = false;
+    let (again, deleted) = slot.clear().await.unwrap();
+    assert!(again.is_none() && deleted.is_ok());
     assert!(item.is_some());
     assert!(!slot.is_signed_in());
     handle.save(credentials("2")).await.unwrap();
@@ -108,18 +114,10 @@ async fn a_late_refresh_does_not_undo_a_sign_out() {
     assert_eq!(*keychain.sign_in.lock().unwrap(), None);
 
     // Nor does a sign-in that was under way, or the refresh of an earlier one.
-    assert!(
-        handle
-            .replace(self::item("3"), AuthorizationMetadata::default())
-            .await
-            .is_err()
-    );
+    assert!(handle.replace(self::item("3")).await.is_err());
     let (_, handle) = slot.open(&server(URL, None)).await.unwrap();
     let old = handle.clone();
-    handle
-        .replace(self::item("4"), AuthorizationMetadata::default())
-        .await
-        .unwrap();
+    handle.replace(self::item("4")).await.unwrap();
     old.save(credentials("5")).await.unwrap();
     assert_eq!(stored(&keychain).await.as_deref(), Some("refresh-4"));
 }
@@ -129,12 +127,7 @@ async fn a_sign_in_that_cannot_be_stored_changes_nothing() {
     let keychain = Arc::new(Keychain::default());
     let (slot, handle) = signed_in(&keychain).await;
     *keychain.is_locked.lock().unwrap() = true;
-    assert_eq!(
-        handle
-            .replace(item("2"), AuthorizationMetadata::default())
-            .await,
-        Err("locked".into())
-    );
+    assert_eq!(handle.replace(item("2")).await, Err("locked".into()));
     let (item, _) = slot.open(&server(URL, None)).await.unwrap();
     assert_eq!(item.unwrap().longest_lived().unwrap().1, "refresh-1");
     assert!(

@@ -165,16 +165,32 @@ fn write_whole(
         items.write(account, &format!("{SPLIT}{}", parts.len()))?;
         parts.len()
     };
-    for part in new + 1..=old {
+    remove_parts(items, account, new, old, max)
+}
+
+/// Those after `kept`, also if they are more than the `known` ones: a write may have
+/// failed half way.
+fn remove_parts(
+    items: &impl Items,
+    account: &str,
+    kept: usize,
+    known: usize,
+    max: usize,
+) -> Result<(), SecretError> {
+    let mut last = kept.max(known);
+    while max != usize::MAX && items.read(&part_account(account, last + 1))?.is_some() {
+        last += 1;
+    }
+    // From the end, so that none is left behind a gap.
+    for part in (kept + 1..=last).rev() {
         items.remove(&part_account(account, part))?;
     }
     Ok(())
 }
 
 fn remove_whole(items: &impl Items, account: &str, max: usize) -> Result<(), SecretError> {
-    for part in 1..=stored_parts(items, account, max)? {
-        items.remove(&part_account(account, part))?;
-    }
+    let known = stored_parts(items, account, max)?;
+    remove_parts(items, account, 0, known, max)?;
     items.remove(account)
 }
 
@@ -315,6 +331,10 @@ mod tests {
         // A part is missing: as if nothing was stored.
         items.remove("a#2").unwrap();
         assert_eq!(read_whole(&items, "a"), Ok(None));
+        // Of a write that failed half way.
+        for part in ["a#1", "a#2", "a#3"] {
+            items.write(part, "x").unwrap();
+        }
         remove_whole(&items, "a", 10).unwrap();
         assert!(items.0.lock().unwrap().is_empty());
     }

@@ -53,6 +53,7 @@ Servers with headers, such as an API key, have no sign-in.
 | "Sign-in required" again after some days | The service ended the sign-in; sign in again |
 | The browser says that the redirect address is wrong | The client ID's app does not allow `http://127.0.0.1` with any port |
 | The browser cannot reach `127.0.0.1` | It has to run on the same computer as Parley |
+| The sign-in to a server on this computer fails behind a proxy | Add `localhost,127.0.0.1` to `NO_PROXY` |
 | A company's server with a public name and a private address | Parley refuses sign-in services at private addresses, unless the server's own URL has one |
 
 ## Tools

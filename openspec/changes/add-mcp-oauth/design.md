@@ -41,9 +41,9 @@ The tokens have their own tie: they are stored with the URL (and client ID) they
 Each sign-in registers anew: a registration is for one redirect URI, and many authorization servers compare the port. Its client ID (and secret, if any) is stored with the tokens for refreshing.
 
 ### Token storage
-Keychain account `mcp-oauth:<server-id>`: JSON with the URL, the client secret and `rmcp`'s `StoredCredentials` (client ID, tokens, granted scopes, issuer). `oauth::store` reads it once per run. Each connection gets a handle that is void after a sign-in, a sign-out or a removal, so that a late refresh cannot bring tokens back. A change is written to the end even if the connection is dropped, and Quit waits for it. If refreshed tokens cannot be stored, they are used until Parley quits.
+Keychain account `mcp-oauth:<server-id>`: JSON with the URL, the client secret, the challenge that names the metadata and `rmcp`'s `StoredCredentials` (client ID, tokens, granted scopes, issuer). `oauth::store` reads it once per run. Each connection gets a handle that is void after a sign-in, a sign-out or a removal, so that a late refresh cannot bring tokens back. A change is written to the end even if the connection is dropped, and Quit waits for it. If refreshed tokens cannot be stored, they are used until Parley quits.
 
-`KeyringStore` splits items that are too long for Windows. What is found out about the authorization server is kept for 10 minutes, so connecting right after the sign-in does not ask again.
+`KeyringStore` splits items that are too long for Windows.
 
 Tokens never appear in logs or errors: `Redacted`, logs of `rmcp::transport` are always off (`auth` logs codes at debug level, `worker` what the authorization server says at error level; our own `mcp` logs tell of failures), and texts of servers go through a redaction that knows the tokens of this run.
 
@@ -77,6 +77,7 @@ Disconnects the server, clears the keychain item and revokes the refresh token w
 - [Random port plus CIMD exact redirect matching] → the CIMD document lists `http://127.0.0.1/callback`; RFC 8252 port flexibility is required of the AS; to be checked with real servers once a document is hosted.
 - [`chrono` advisory via `oauth2`] → tracked by change 2's `cargo audit`; accepted until `rmcp` drops it.
 - [Connecting needs the metadata of the authorization server, also while the token is valid] → a failure is passing and tried again.
+- [OAuth requests use the system proxy also for local servers, unlike the MCP connection] → `rmcp` cannot be told otherwise without losing its address checks; `NO_PROXY` as usual, documented.
 - [A server of a company whose public-looking host name leads to a private address] → `rmcp` refuses such addresses in OAuth requests; documented.
 
 ## Open Questions

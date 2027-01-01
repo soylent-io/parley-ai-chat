@@ -17,11 +17,13 @@ use rmcp::transport::auth::{
 use rmcp::transport::streamable_http_client::StreamableHttpError;
 use url::{Url, form_urlencoded};
 
-pub(crate) use flow::{Flow, Granted};
+pub(crate) use flow::Flow;
 pub(crate) use store::{Handle, Item, Revocation, SignIns, Slot};
 
 use crate::connection::{Failure, http_client, root, short};
 
+/// What `rmcp` says of a 401 or 403 whose `WWW-Authenticate` is not ASCII.
+const UNREADABLE_CHALLENGE: &str = "invalid www-authenticate header value";
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A server wants the user to sign in, perhaps again.
@@ -50,9 +52,10 @@ impl Challenge {
                     is_step_up: true,
                 })
             }
-            // Without the header, `rmcp` tells it only in the text.
+            // Without a header it can read, `rmcp` tells it only in the text.
             StreamableHttpError::UnexpectedServerResponse(text) => {
-                text.starts_with("HTTP 401 ").then(Self::default)
+                let is_refused = text.starts_with("HTTP 401 ") || text == UNREADABLE_CHALLENGE;
+                is_refused.then(Self::default)
             }
             // Servers forget registrations.
             StreamableHttpError::Auth(AuthError::TokenRefreshFailed(text)) => {
@@ -62,6 +65,12 @@ impl Challenge {
             }
             _ => None,
         })
+    }
+
+    /// The header, if it says where the metadata of the server is.
+    fn pointer(&self) -> Option<String> {
+        let header = self.header.as_ref();
+        header.filter(|h| h.contains("resource_metadata")).cloned()
     }
 
     /// The scopes it asks for.
@@ -100,20 +109,16 @@ pub(crate) async fn authorized(
         Failure::passing(format!("Cannot use the sign-in: {text}"))
     };
     let mut manager = manager(&item.url).await.map_err(failed)?;
-    let metadata = if let Some(known) = handle.metadata().await {
-        known
-    } else {
-        let found = manager.resolve_metadata().await.map_err(failed)?;
-        let issuer = item.credentials.issuer.as_ref();
-        if !found.source.is_discovered() && issuer != Some(&found.metadata.token_endpoint) {
-            // `rmcp` would take that for another server and delete the tokens.
-            let text = "The authorization server cannot be found at the moment";
-            return Err(Failure::passing(text));
-        }
-        handle.keep_metadata(found.metadata.clone()).await;
-        found.metadata
-    };
-    manager.set_metadata(metadata);
+    // Each time: the manager also learns the `resource` that refreshes have to name.
+    let found = manager.resolve_metadata_from_challenge(item.challenge.as_deref());
+    let found = found.await.map_err(failed)?;
+    let issuer = item.credentials.issuer.as_ref();
+    if !found.source.is_discovered() && issuer != Some(&found.metadata.token_endpoint) {
+        // `rmcp` would take that for another server and delete the tokens.
+        let text = "The authorization server cannot be found at the moment";
+        return Err(Failure::passing(text));
+    }
+    manager.set_metadata(found.metadata);
     manager.set_credential_store(handle);
     let is_signed_in = manager.initialize_from_store().await.map_err(failed)?;
     if let Some(secret) = item.client_secret.filter(|_| is_signed_in) {
@@ -182,6 +187,25 @@ pub(crate) async fn revoke(item: Item) {
         Err(error) => {
             let error = root(&error);
             tracing::info!(target: "mcp", %error, "cannot revoke the tokens");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_without_a_readable_challenge() {
+        for (text, is_refused) in [
+            ("HTTP 401 Unauthorized: ", true),
+            (UNREADABLE_CHALLENGE, true),
+            ("HTTP 500 401", false),
+        ] {
+            let error =
+                StreamableHttpError::<reqwest::Error>::UnexpectedServerResponse(text.into());
+            let expected = is_refused.then(Challenge::default);
+            assert_eq!(Challenge::of(&error), expected, "{text}");
         }
     }
 }

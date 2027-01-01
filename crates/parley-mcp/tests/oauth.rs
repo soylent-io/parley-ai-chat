@@ -74,6 +74,8 @@ struct Rules {
     call_scope: Option<&'static str>,
     /// Every request fails, with the token in the answer.
     leaks: bool,
+    /// Requests of the metadata at the MCP server itself never end.
+    hangs: bool,
     /// The answer to a refresh, if it is refused.
     refusal: Option<&'static str>,
     expires_in: u64,
@@ -89,6 +91,8 @@ struct Servers {
     /// The authorization server.
     web: MockServer,
     url: String,
+    /// What tokens are for, by its own metadata.
+    resource: String,
 }
 
 fn answer(status: u16, body: String) -> Response {
@@ -110,7 +114,13 @@ impl Servers {
         let web = MockServer::start().await;
         let url = Self::mcp(&rules, &web).await;
         Self::authorization(&rules, &web, metadata).await;
-        Self { rules, web, url }
+        let resource = url.strip_suffix("/mcp").unwrap().to_owned();
+        Self {
+            rules,
+            web,
+            url,
+            resource,
+        }
     }
 
     /// Returns its URL.
@@ -124,7 +134,7 @@ impl Servers {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let url = format!("{origin}/mcp");
         let resource = json!({
-            "resource": url,
+            "resource": origin,
             "authorization_servers": [web.uri()],
             "scopes_supported": ["all"],
         });
@@ -133,11 +143,16 @@ impl Servers {
         let check = move |request: axum::extract::Request, next: axum::middleware::Next| {
             let (rules, about) = (rules.clone(), about.clone());
             async move {
+                let is_probe = request.method() == "GET";
                 let header = request.headers().get("authorization");
                 let header = header.map(|value| value.to_str().unwrap().to_owned());
                 let (parts, body) = request.into_parts();
                 let body = to_bytes(body, usize::MAX).await.unwrap();
                 let is_call = String::from_utf8_lossy(&body).contains("tools/call");
+                let hangs = rules.lock().unwrap().hangs;
+                if hangs && is_probe && header.is_none() {
+                    std::future::pending::<()>().await;
+                }
                 {
                     let mut rules = rules.lock().unwrap();
                     rules.seen.extend(header.clone());
@@ -370,7 +385,7 @@ async fn signing_in_makes_the_server_work() {
     let sign_in = mcp.sign_in(&server.id).await.unwrap();
     let asked = query(sign_in.url());
     assert_eq!(asked["code_challenge_method"], "S256");
-    assert_eq!(asked["resource"], servers.url);
+    assert_eq!(asked["resource"], servers.resource);
     assert_eq!(asked["client_id"], "registered");
     // That of the challenge comes first.
     assert_eq!(asked["scope"], "read");
@@ -396,7 +411,7 @@ async fn signing_in_makes_the_server_work() {
     assert_eq!(registration["application_type"], "native");
     assert_eq!(registration["redirect_uris"], json!([redirect]));
     let exchange = form(&servers.requests("/token").await[0]);
-    assert_eq!(exchange["resource"], servers.url);
+    assert_eq!(exchange["resource"], servers.resource);
     assert_eq!(&exchange["redirect_uri"], redirect);
     assert!(exchange["code_verifier"].len() >= 43);
 
@@ -559,7 +574,7 @@ async fn expired_tokens_are_refreshed() {
     assert!(is_hi(&echo(&mcp).await));
     let refreshed = form(&servers.requests("/token").await[1]);
     assert_eq!(refreshed["refresh_token"], "refresh-1");
-    assert_eq!(refreshed["resource"], servers.url);
+    assert_eq!(refreshed["resource"], servers.resource);
     assert!(keychain.item().unwrap().contains("refresh-2"));
     mcp.shutdown().await;
 
@@ -574,6 +589,29 @@ async fn expired_tokens_are_refreshed() {
     assert!(!servers.rules().seen.contains(&"Bearer access-2".into()));
     assert!(keychain.item().unwrap().contains("refresh-3"));
     mcp.shutdown().await;
+}
+
+/// Its metadata is not at a well-known place, and looking for a hint takes forever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_finds_the_metadata_again() {
+    let servers = Servers::start(json!({})).await;
+    let server = servers.server();
+    let keychain = Arc::default();
+    servers.rules().hangs = true;
+    let mcp = start(&server, &keychain);
+    mcp.restart(&server.id).await.unwrap();
+    until("asked", || {
+        mcp.status(&server.id) == ServerStatus::SignInRequired
+    })
+    .await;
+    let sign_in = mcp.sign_in(&server.id).await.unwrap();
+    assert_eq!(approve(&servers, sign_in).await.0, Ok(()));
+    until_running(&mcp, &server).await;
+    mcp.shutdown().await;
+
+    let mcp = start(&server, &keychain);
+    mcp.restart(&server.id).await.unwrap();
+    until_running(&mcp, &server).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -624,8 +662,9 @@ async fn more_rights_need_another_sign_in() {
     let mcp = signed_in(&servers, &server, &keychain).await;
     servers.rules().call_scope = Some("write");
     assert_eq!(echo(&mcp).await, sign_in_required(&server));
-    // The rest works.
+    // The rest works. Settings offers the sign-in, too.
     assert_eq!(mcp.status(&server.id), ServerStatus::Running);
+    assert!(mcp.wants_sign_in(&server.id));
     let sign_in = mcp.sign_in(&server.id).await.unwrap();
     let scopes = query(sign_in.url())["scope"].clone();
     let scopes: HashSet<&str> = scopes.split(' ').collect();

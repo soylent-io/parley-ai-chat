@@ -2,24 +2,19 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use parley_core::Redacted;
 use parley_core::mcp::{McpServer, ServerId};
 use rmcp::transport::auth::{
-    AuthError, AuthorizationMetadata, CredentialRefreshGuard, CredentialStore, StoredCredentials,
+    AuthError, CredentialRefreshGuard, CredentialStore, StoredCredentials,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::time::Instant;
 
 use crate::secrets::{SecretSource, redacted};
 
 /// Of values to hide. Tokens change about once per hour.
 const MAX_HIDDEN: usize = 64;
-/// How long what was found out about the authorization server is used again, such as for
-/// the connection right after the sign-in.
-const METADATA_TIME: Duration = Duration::from_mins(10);
 const IS_OVER: &str = "The sign-in was replaced or ended";
 
 /// What a sign-in gave.
@@ -30,6 +25,10 @@ pub(crate) struct Item {
     /// Of the client that signed in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+    /// The header that led to the metadata of the server, which need not be at a
+    /// well-known place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revocation: Option<Revocation>,
     pub credentials: StoredCredentials,
@@ -140,8 +139,6 @@ struct Stored {
     item: Option<Item>,
     /// Counts sign-ins and sign-outs; a [`Handle`] is for one of them.
     version: u64,
-    /// For this version, and when it was found.
-    metadata: Option<(AuthorizationMetadata, Instant)>,
 }
 
 impl Stored {
@@ -150,7 +147,6 @@ impl Stored {
             is_loaded: true,
             item,
             version: self.version + 1,
-            metadata: None,
         };
     }
 }
@@ -225,18 +221,23 @@ impl Slot {
         Ok((stored.item.clone(), handle))
     }
 
-    /// The user signed out. Returns what there was. Goes on if the future is dropped.
-    pub async fn clear(self: &Arc<Self>) -> Result<Option<Item>, String> {
+    /// The user signed out. Returns what there was, and whether it was deleted: if not,
+    /// they can try again. Goes on if the future is dropped.
+    pub async fn clear(self: &Arc<Self>) -> Result<(Option<Item>, Result<(), String>), String> {
         let slot = self.clone();
         finished(async move {
             let mut stored = slot.stored.lock().await;
             // To be revoked; it is deleted in any case.
             let _ = slot.load(&mut stored).await;
             let item = stored.item.take();
+            let was_signed_in = slot.is_signed_in();
             stored.change(None);
             slot.note(None);
-            slot.save(None).await?;
-            Ok(item)
+            let deleted = slot.save(None).await;
+            if deleted.is_err() {
+                lock(&slot.known).is_signed_in = was_signed_in;
+            }
+            Ok((item, deleted))
         })
         .await
     }
@@ -276,31 +277,16 @@ pub(crate) struct Handle {
 
 impl Handle {
     /// The user signed in again. On errors, which are for the user, all stays as it was.
-    pub async fn replace(&self, item: Item, metadata: AuthorizationMetadata) -> Result<(), String> {
+    pub async fn replace(&self, item: Item) -> Result<(), String> {
         let Self { slot, version } = self.clone();
         finished(async move {
             let mut stored = slot.current(version).await?;
             slot.save(Some(&item)).await?;
             stored.change(Some(item));
-            stored.metadata = Some((metadata, Instant::now()));
             slot.note(stored.item.as_ref());
             Ok(())
         })
         .await
-    }
-
-    /// What was found out lately about the authorization server.
-    pub async fn metadata(&self) -> Option<AuthorizationMetadata> {
-        let stored = self.slot.current(self.version).await.ok()?;
-        let known = stored.metadata.as_ref();
-        let known = known.filter(|(_, at)| at.elapsed() < METADATA_TIME);
-        known.map(|(metadata, _)| metadata.clone())
-    }
-
-    pub async fn keep_metadata(&self, metadata: AuthorizationMetadata) {
-        if let Ok(mut stored) = self.slot.current(self.version).await {
-            stored.metadata = Some((metadata, Instant::now()));
-        }
     }
 
     /// Changes the item, here and then in the keychain, unless `change` refuses.

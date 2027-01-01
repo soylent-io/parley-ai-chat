@@ -5,7 +5,7 @@ use parley_core::mcp::{McpServer, OAuthClient, ServerId};
 use parley_platform::loopback::SIGNED_IN_PAGE;
 
 use super::{Mcp, REMOVED};
-use crate::oauth::{Flow, Granted, Handle, revoke};
+use crate::oauth::{Flow, Handle, Item, revoke};
 
 const FAILED_PAGE: &str = "<!DOCTYPE html><meta charset=\"utf-8\"><title>Parley</title>\
     <p>The sign-in failed. Parley says why.</p>";
@@ -66,8 +66,7 @@ impl Mcp {
         };
         // Also tells now if the keychain cannot be used.
         let (item, handle) = self.0.sign_ins.slot(id).open(&server).await?;
-        let granted = item.map_or_default(|item| item.credentials.granted_scopes);
-        let flow = Flow::start(&server, secret, &challenge, granted).await?;
+        let flow = Flow::start(&server, secret, &challenge, item.as_ref()).await?;
         Ok(SignIn {
             mcp: self.clone(),
             server,
@@ -76,21 +75,30 @@ impl Mcp {
         })
     }
 
+    fn is_still(&self, server: &McpServer) -> Result<(), String> {
+        let mut state = self.0.state();
+        let entry = state.entry(&server.id).ok_or(REMOVED)?;
+        if entry.server.transport == server.transport {
+            Ok(())
+        } else {
+            Err("The server was changed".into())
+        }
+    }
+
     async fn signed_in(
         &self,
         server: &McpServer,
         handle: &Handle,
-        granted: Granted,
+        item: Item,
     ) -> Result<(), String> {
-        let is_same = {
-            let mut state = self.0.state();
-            let entry = state.entry(&server.id).ok_or(REMOVED)?;
-            entry.server.transport == server.transport
+        let stored = match self.is_still(server) {
+            Ok(()) => handle.replace(item.clone()).await,
+            Err(error) => Err(error),
         };
-        if !is_same {
-            return Err("The server was changed".into());
+        if let Err(error) = stored {
+            tokio::spawn(revoke(item));
+            return Err(error);
         }
-        handle.replace(granted.item, granted.metadata).await?;
         let mut state = self.0.state();
         if let Some(entry) = state.entry(&server.id) {
             entry.challenge = None;
@@ -119,12 +127,13 @@ impl Mcp {
     /// Deletes and revokes the tokens of a server that is removed or gets another URL
     /// or client. The error is for the user.
     pub async fn forget_sign_in(&self, id: &ServerId) -> Result<(), String> {
-        let item = self.0.sign_ins.slot(id).clear().await;
+        let cleared = self.0.sign_ins.slot(id).clear().await;
         self.0.changed();
-        if let Some(item) = item? {
+        let (item, deleted) = cleared?;
+        if let Some(item) = item {
             tokio::spawn(revoke(item));
         }
-        Ok(())
+        deleted
     }
 
     /// Finds out for [`Self::is_signed_in`].
@@ -143,6 +152,12 @@ impl Mcp {
         });
         join_all(loaded).await;
         self.0.changed();
+    }
+
+    /// The server asked for a sign-in, perhaps only for more rights.
+    pub fn wants_sign_in(&self, id: &ServerId) -> bool {
+        let mut state = self.0.state();
+        state.entry(id).is_some_and(|e| e.challenge.is_some())
     }
 
     /// Whether there are tokens for the server; the server may not accept them. Cheap.

@@ -30,12 +30,9 @@ pub(crate) struct Flow {
     pub url: String,
     state: String,
     secret: Option<String>,
+    /// See [`Item::challenge`].
+    challenge: Option<String>,
     metadata: AuthorizationMetadata,
-}
-
-pub(crate) struct Granted {
-    pub item: Item,
-    pub metadata: AuthorizationMetadata,
 }
 
 /// What the browser brought.
@@ -49,13 +46,12 @@ enum Callback {
 }
 
 impl Flow {
-    /// `secret`: of the client the user entered. `granted`: what an earlier sign-in
-    /// allows.
+    /// `secret`: of the client the user entered. `earlier`: the sign-in so far.
     pub async fn start(
         server: &McpServer,
         secret: Option<String>,
         challenge: &Challenge,
-        granted: Vec<String>,
+        earlier: Option<&Item>,
     ) -> Result<Self, String> {
         let signs_in = server.sign_in_client();
         let (server_url, client) = signs_in.ok_or("This server has no sign-in")?;
@@ -81,6 +77,7 @@ impl Flow {
             scopes = manager.select_initial_scopes(&[]).await;
         }
         if challenge.is_step_up {
+            let granted = earlier.map_or_default(|item| item.credentials.granted_scopes.clone());
             for scope in granted.into_iter().chain(challenge.scopes()) {
                 if !scopes.contains(&scope) {
                     scopes.push(scope);
@@ -125,13 +122,14 @@ impl Flow {
             url,
             state,
             secret,
+            challenge: challenge.pointer().or_else(|| earlier?.challenge.clone()),
             metadata,
         })
     }
 
     /// Waits for the browser, which then waits for its page, and gets the tokens.
     /// Dropping the future cancels the sign-in.
-    pub async fn finish(self) -> Result<(Result<Granted, String>, Browser), String> {
+    pub async fn finish(self) -> Result<(Result<Item, String>, Browser), String> {
         let callback = self
             .loopback
             .wait_to_answer(|target| parse(target, &self.state));
@@ -154,14 +152,12 @@ impl Flow {
             })?;
             let stored = self.store.load().await.ok().flatten();
             let credentials = stored.ok_or("The authorization server sent no token")?;
-            Ok(Granted {
-                item: Item {
-                    url: self.server_url,
-                    client_secret: self.secret,
-                    revocation: revocation(&self.metadata),
-                    credentials,
-                },
-                metadata: self.metadata,
+            Ok(Item {
+                url: self.server_url,
+                client_secret: self.secret,
+                challenge: self.challenge,
+                revocation: revocation(&self.metadata),
+                credentials,
             })
         };
         Ok((granted.await, browser))

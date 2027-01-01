@@ -177,7 +177,7 @@ fn actions<'a>(
     };
     let wants_sign_in = match status {
         ServerStatus::SignInRequired | ServerStatus::SignedOut => true,
-        _ => has_client(server) && !is_signed_in,
+        _ => servers.mcp().wants_sign_in(&server.id) || (has_client(server) && !is_signed_in),
     };
     let sign_in = (wants_sign_in && !servers.is_signing_in(&server.id))
         .then(|| action("Sign in", Message::SignIn(id(), Place::Settings)).boxed());

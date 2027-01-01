@@ -194,10 +194,11 @@ impl Used {
     fn named<T>(&self, result: Result<T, CallError>) -> Result<T, String> {
         result.map_err(|error| match error {
             CallError::Failed(error) => format!("{}: {error}", self.name),
+            CallError::SignIn(_) if !self.inner.is_current(&self.id, &self.caller) => {
+                format!("{}: The connection was replaced. Try again.", self.name)
+            }
             CallError::SignIn(challenge) => {
-                if self.inner.is_current(&self.id, &self.caller) {
-                    self.inner.challenged(&self.id, challenge);
-                }
+                self.inner.challenged(&self.id, challenge);
                 in_settings(&SignInWanted {
                     server: self.id.clone(),
                     name: self.name.clone(),
@@ -476,7 +477,7 @@ impl Mcp {
     /// Values the server suggests.
     pub async fn complete(&self, id: &ServerId, what: Completion) -> Result<Vec<String>, String> {
         let used = self.used(id).await?;
-        used.answered(used.caller.complete(what, used.limit).await)
+        used.named(used.caller.complete(what, used.limit).await)
     }
 
     /// `name`: of the resource. Each of its contents, or why it cannot be used.
