@@ -34,7 +34,8 @@ pub type ApiKey = Redacted<String>;
 /// 1. [`ChatEvent::ThinkingDelta`] and [`ChatEvent::TextDelta`], never empty, in
 ///    the order the provider sent them, and between them one
 ///    [`ChatEvent::ToolCallStart`] per tool call as soon as its name is known,
-/// 2. at most one [`ChatEvent::ThinkingSignature`],
+/// 2. at most one [`ChatEvent::ThinkingSignature`] or
+///    [`ChatEvent::ThinkingBlocks`],
 /// 3. one [`ChatEvent::ToolCall`] per tool call, each after its start,
 /// 4. at most one [`ChatEvent::Usage`],
 /// 5. [`ChatEvent::Done`],
@@ -55,7 +56,8 @@ pub type ApiKey = Redacted<String>;
 ///
 /// **Retries:** short rate limits, overload, server errors and failed
 /// connections are retried at most twice, and only while no event has been
-/// yielded, so text is never duplicated. Callers need not retry themselves.
+/// yielded, so text is never duplicated. Callers need not retry themselves. Once
+/// more, a request whose earlier thinking is rejected is sent without it.
 #[async_trait::async_trait]
 pub trait ChatProtocol: Send + Sync {
     /// What `model` supports: from the last [`models`](Self::models) call, else
@@ -115,9 +117,9 @@ pub enum Part {
     /// protocol decides whether to send it.
     Thinking {
         text: String,
-        /// From [`ChatEvent::ThinkingSignature`].
+        /// From [`ChatEvent::ThinkingSignature`] or [`ChatEvent::ThinkingBlocks`].
         signature: Option<String>,
-        /// The provider returned this block encrypted.
+        /// The provider returned this block encrypted; `signature` has all of it.
         redacted: bool,
         /// The model that produced it; a signature is valid only for that model.
         model: Option<String>,
@@ -180,17 +182,21 @@ const MAX_TEMPERATURE: f32 = 2.0;
 /// dropped, the others clamped.
 pub fn effective_params(params: &Params, capabilities: &Capabilities) -> Params {
     let max_tokens = capabilities.max_output_tokens.unwrap_or(u32::MAX);
+    let reasoning = params
+        .reasoning
+        .and_then(|effort| clamp_effort(effort, &capabilities.reasoning));
+    let thinks = reasoning.is_some_and(|effort| effort != ReasoningEffort::Off);
+    let accepts_temperature =
+        capabilities.temperature && (capabilities.temperature_with_thinking || !thinks);
     Params {
         temperature: params
             .temperature
-            .filter(|t| capabilities.temperature && t.is_finite())
+            .filter(|t| accepts_temperature && t.is_finite())
             .map(|t| t.min(capabilities.temperature_limit()).max(0.0)),
         max_tokens: params
             .max_tokens
             .map(|tokens| tokens.min(max_tokens).max(1)),
-        reasoning: params
-            .reasoning
-            .and_then(|effort| clamp_effort(effort, &capabilities.reasoning)),
+        reasoning,
     }
 }
 
@@ -243,11 +249,23 @@ pub enum ChatEvent {
         /// Opaque; to be stored with the call.
         signatures: Vec<String>,
     },
+    /// All thinking of the reply, for providers that want it back block by block.
+    /// Replaces the thinking received as deltas.
+    ThinkingBlocks(Vec<ThinkingBlock>),
     Usage(Usage),
     /// The reply is complete.
     Done {
         stop_reason: StopReason,
     },
+}
+
+/// Opaque except for `text`; store it with the message in [`Part::Thinking`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThinkingBlock {
+    /// Empty if the provider does not show it.
+    pub text: String,
+    pub signature: String,
+    pub redacted: bool,
 }
 
 #[non_exhaustive]
@@ -282,6 +300,8 @@ pub struct Capabilities {
     pub images: bool,
     pub pdf: bool,
     pub temperature: bool,
+    /// Also when a reasoning effort is set.
+    pub temperature_with_thinking: bool,
     pub max_temperature: Option<f32>,
     /// `false`: the system prompt is sent as part of the first user message.
     pub system_prompt: bool,
@@ -291,6 +311,8 @@ pub struct Capabilities {
     pub thinking_output: bool,
     /// Assumed if it is not known: then the provider's error tells.
     pub tools: bool,
+    /// The forms of Anthropic's `thinking` parameter that the model accepts.
+    pub thinking_types: BTreeSet<ThinkingType>,
     pub max_output_tokens: Option<u32>,
     pub context_window: Option<u32>,
 }
@@ -308,15 +330,30 @@ impl Default for Capabilities {
             images: false,
             pdf: false,
             temperature: true,
+            temperature_with_thinking: true,
             max_temperature: None,
             system_prompt: true,
             reasoning: BTreeSet::new(),
             thinking_output: false,
             tools: true,
+            thinking_types: BTreeSet::new(),
             max_output_tokens: None,
             context_window: None,
         }
     }
+}
+
+/// A form of Anthropic's `thinking` parameter, by its name there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingType {
+    /// The model decides how much to think, guided by the effort.
+    Adaptive,
+    /// With a token budget.
+    Enabled,
+    Disabled,
+    /// Off except between tool calls.
+    BetweenTools,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -423,6 +460,21 @@ mod tests {
             ),
         ] {
             assert_eq!(effective_params(&stored, capabilities), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn temperature_without_thinking_only() {
+        let capabilities = Capabilities {
+            temperature_with_thinking: false,
+            reasoning: [Off, Low].into(),
+            ..Capabilities::default()
+        };
+        for (effort, temperature) in [(None, Some(0.5)), (Some(Off), Some(0.5)), (Some(Low), None)]
+        {
+            let stored = params(Some(0.5), None, effort);
+            let expected = params(temperature, None, effort);
+            assert_eq!(effective_params(&stored, &capabilities), expected);
         }
     }
 

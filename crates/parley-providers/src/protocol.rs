@@ -13,6 +13,7 @@ use parley_core::llm::{
     NetworkError, Params, ProviderError, Role,
 };
 
+use crate::anthropic::{self, thinking};
 use crate::errors::{Failure, classify, is_empty_chunk};
 use crate::events::{EventMapper, NoteFrame, Step};
 use crate::http::Api;
@@ -49,6 +50,9 @@ impl GenaiProtocol {
         shared: &Shared,
     ) -> Self {
         endpoint.base_url = normalized(&endpoint.base_url);
+        if endpoint.protocol == Protocol::Anthropic {
+            endpoint.base_url = anthropic::api_url(&endpoint.base_url);
+        }
         Self {
             connection: Arc::new(Connection {
                 preset: preset::info(endpoint.preset),
@@ -103,13 +107,15 @@ impl Connection {
     }
 
     /// Logs a failure, without the provider's words, and hides the key in it.
-    fn finish(&self, failure: Failure) -> ProviderError {
+    fn finish(&self, mut failure: Failure) -> ProviderError {
+        let request_id = failure.request_id.take();
         let error = failure.presentable(self.key.as_ref());
         tracing::warn!(
             endpoint = %self.endpoint.id,
             preset = ?self.endpoint.preset,
             kind = ?error.kind,
             status = error.status,
+            request_id,
             "provider request failed"
         );
         error
@@ -205,11 +211,12 @@ impl Call {
             max_retries,
         } = self;
         async_stream::stream! {
-            // Kept for retries only: a long conversation is large.
+            // Kept for another attempt only: a long conversation is large.
             let mut request = Some(request);
             let mut retries = 0;
+            let mut may_lack_thinking = connection.preset.protocol == Protocol::Anthropic;
             loop {
-                let sent = if retries < max_retries {
+                let sent = if retries < max_retries || may_lack_thinking {
                     request.clone()
                 } else {
                     request.take()
@@ -239,7 +246,18 @@ impl Call {
                     }
                 }
                 drop(attempt);
-                if request.is_none() || !failure.is_retryable() {
+                if may_lack_thinking
+                    && let Some(request) = &mut request
+                    && thinking::remove_rejected(&failure.error, &mut request.messages)
+                {
+                    may_lack_thinking = false;
+                    tracing::info!(
+                        endpoint = %connection.endpoint.id,
+                        "sending a chat request again without its thinking blocks"
+                    );
+                    continue;
+                }
+                if request.is_none() || retries >= max_retries || !failure.is_retryable() {
                     yield Err(connection.finish(failure));
                     return;
                 }
@@ -270,7 +288,8 @@ impl Connection {
         let preset = self.preset.id;
         async_stream::stream! {
             let note = NoteFrame::default();
-            if self.preset.protocol != Protocol::OpenAiCompatible {
+            // genai reports the errors of the others itself.
+            if matches!(self.preset.protocol, Protocol::Ollama | Protocol::Gemini) {
                 let sink = note.clone();
                 options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
             }

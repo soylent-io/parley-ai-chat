@@ -85,10 +85,14 @@ impl Builder<'_> {
     fn part(&self, part: &MessagePart, message: &Message) -> Option<Part> {
         Some(match part {
             MessagePart::Text { text } => Part::Text(text.clone()),
-            MessagePart::Thinking { text, signature } => Part::Thinking {
+            MessagePart::Thinking {
+                text,
+                signature,
+                redacted,
+            } => Part::Thinking {
                 text: text.clone(),
                 signature: signature.clone(),
-                redacted: false,
+                redacted: *redacted,
                 model: message.model.clone(),
             },
             MessagePart::ToolUse {

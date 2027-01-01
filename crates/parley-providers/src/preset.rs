@@ -4,6 +4,7 @@ use genai::adapter::AdapterKind;
 use parley_core::endpoint::{Endpoint, EndpointId, PresetId, Protocol};
 use parley_core::llm::{Capabilities, ReasoningEffort};
 
+use crate::anthropic;
 use ReasoningEffort::{High, Low, Medium, Off, XHigh};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,12 +28,12 @@ pub struct PresetInfo {
     pub key_url: Option<&'static str>,
     /// Label and URL of the website and the pages about limits and terms.
     pub links: &'static [(&'static str, &'static str)],
-    /// How to use it at no cost, without numbers: limits change often.
-    pub free_hint: &'static str,
+    /// What it costs and how to use it at no cost, without numbers: limits change often.
+    pub cost_hint: &'static str,
 }
 
 /// All presets, in the order they are offered.
-pub static PRESETS: [PresetInfo; 5] = [
+pub static PRESETS: [PresetInfo; 6] = [
     PresetInfo {
         id: PresetId::Ollama,
         name: "Ollama",
@@ -42,7 +43,7 @@ pub static PRESETS: [PresetInfo; 5] = [
         key: KeyRequirement::None,
         key_url: None,
         links: &[("Website", "https://ollama.com")],
-        free_hint: "Runs models on this computer; free and private.",
+        cost_hint: "Runs models on this computer; free and private.",
     },
     PresetInfo {
         id: PresetId::Gemini,
@@ -57,7 +58,7 @@ pub static PRESETS: [PresetInfo; 5] = [
             ("Limits", "https://aistudio.google.com/docs/rate-limits"),
             ("Terms", "https://aistudio.google.com/docs/terms"),
         ],
-        free_hint: "Free tier with a Google AI Studio key; limits are per model and much lower \
+        cost_hint: "Free tier with a Google AI Studio key; limits are per model and much lower \
                     for Flash and Pro than for Flash-Lite. On the free tier Google may use \
                     prompts and replies to improve its products.",
     },
@@ -74,7 +75,7 @@ pub static PRESETS: [PresetInfo; 5] = [
             ("Limits", "https://openrouter.ai/docs/api/reference/limits"),
             ("Terms", "https://openrouter.ai/privacy"),
         ],
-        free_hint: "Models ending in “:free” cost nothing, with a daily request limit. Providers \
+        cost_hint: "Models ending in “:free” cost nothing, with a daily request limit. Providers \
                     of free models may log or use prompts.",
     },
     PresetInfo {
@@ -90,7 +91,30 @@ pub static PRESETS: [PresetInfo; 5] = [
             ("Limits", "https://console.groq.com/docs/rate-limits"),
             ("Terms", "https://groq.com/terms-of-use"),
         ],
-        free_hint: "Free tier with per-minute and per-day limits.",
+        cost_hint: "Free tier with per-minute and per-day limits.",
+    },
+    PresetInfo {
+        id: PresetId::Anthropic,
+        name: "Anthropic",
+        protocol: Protocol::Anthropic,
+        adapter: AdapterKind::Anthropic,
+        default_base_url: "https://api.anthropic.com",
+        key: KeyRequirement::Required,
+        key_url: Some("https://platform.claude.com/settings/keys"),
+        links: &[
+            ("Website", "https://platform.claude.com"),
+            (
+                "Limits",
+                "https://platform.claude.com/docs/en/api/rate-limits",
+            ),
+            (
+                "Prices",
+                "https://platform.claude.com/docs/en/about-claude/pricing",
+            ),
+            ("Terms", "https://www.anthropic.com/legal/commercial-terms"),
+        ],
+        cost_hint: "Claude models. No free tier: each reply is paid from the credit of your \
+                    Anthropic account.",
     },
     PresetInfo {
         id: PresetId::Custom,
@@ -101,7 +125,7 @@ pub static PRESETS: [PresetInfo; 5] = [
         key: KeyRequirement::Optional,
         key_url: None,
         links: &[],
-        free_hint: "Any OpenAI-compatible server, e.g. LM Studio or llama.cpp on this computer.",
+        cost_hint: "Any OpenAI-compatible server, e.g. LM Studio or llama.cpp on this computer.",
     },
 ];
 
@@ -112,7 +136,8 @@ pub fn info(id: PresetId) -> &'static PresetInfo {
         PresetId::Gemini => 1,
         PresetId::OpenRouter => 2,
         PresetId::Groq => 3,
-        PresetId::Custom => 4,
+        PresetId::Anthropic => 4,
+        PresetId::Custom => 5,
     };
     &PRESETS[index]
 }
@@ -195,6 +220,9 @@ pub(crate) fn unlisted_capabilities(preset: PresetId, model: &str) -> Option<Cap
 pub(crate) fn known_capabilities(preset: PresetId, model: &str) -> Capabilities {
     if preset == PresetId::Gemini {
         return gemini_capabilities(model, gemini_thinks(model));
+    }
+    if preset == PresetId::Anthropic {
+        return anthropic::models::known_capabilities(model);
     }
     let Some(known) = known_model(preset, model) else {
         return Capabilities {
@@ -299,7 +327,7 @@ mod tests {
                 "{}",
                 preset.name
             );
-            assert!(!preset.free_hint.contains(|c: char| c.is_ascii_digit()));
+            assert!(!preset.cost_hint.contains(|c: char| c.is_ascii_digit()));
 
             let endpoint = preset.endpoint();
             assert_eq!(endpoint.preset, preset.id);
@@ -314,7 +342,7 @@ mod tests {
             ));
         }
         for id in [PresetId::Gemini, PresetId::OpenRouter] {
-            assert!(info(id).free_hint.contains("may"), "data use of {id:?}");
+            assert!(info(id).cost_hint.contains("may"), "data use of {id:?}");
         }
     }
 

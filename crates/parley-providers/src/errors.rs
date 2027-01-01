@@ -27,6 +27,8 @@ pub(crate) struct Failure {
     pub error: ProviderError,
     /// The server asked not to repeat the request.
     pub no_retry: bool,
+    /// For support at the provider; only logged.
+    pub request_id: Option<Box<str>>,
 }
 
 impl From<ErrorKind> for Failure {
@@ -40,6 +42,7 @@ impl From<ProviderError> for Failure {
         Self {
             error,
             no_retry: false,
+            request_id: None,
         }
     }
 }
@@ -206,6 +209,9 @@ pub(crate) fn classify_response(
         // OpenRouter: spending in flight, not the balance.
         Some(402) if retry_after.is_some() => ErrorKind::RateLimited,
         Some(402) => ErrorKind::Quota(Quota::Balance),
+        Some(400 | 429) if preset == PresetId::Anthropic && body.names_spend_limit() => {
+            ErrorKind::Quota(Quota::Balance)
+        }
         // OpenRouter's moderation.
         Some(403) if body.flagged.is_some() => ErrorKind::Blocked {
             part: BlockedPart::Prompt,
@@ -213,6 +219,7 @@ pub(crate) fn classify_response(
         },
         Some(403) => ErrorKind::Permission,
         Some(413) if body.names_token_rate() => ErrorKind::TooLargeForLimit,
+        Some(413) if preset == PresetId::Anthropic => ErrorKind::ContextTooLong,
         // OpenRouter: the account's privacy settings exclude every provider.
         Some(400..=499) if body.names_data_policy() => ErrorKind::Permission,
         Some(404) if body.mentions(&["model"]) => ErrorKind::ModelNotFound,
@@ -245,6 +252,12 @@ pub(crate) fn classify_response(
         Some(_) => ErrorKind::Protocol,
     };
 
+    let asked_not_to = headers
+        .and_then(|h| h.get("x-should-retry"))
+        .is_some_and(|v| v == "false");
+    // Without a wait the limit is not one that passes soon.
+    let is_anthropic_cap =
+        preset == PresetId::Anthropic && status == Some(429) && retry_after.is_none();
     Failure {
         error: ProviderError {
             kind,
@@ -253,9 +266,10 @@ pub(crate) fn classify_response(
             retry_after,
             resets_at,
         },
-        no_retry: headers
-            .and_then(|h| h.get("x-should-retry"))
-            .is_some_and(|v| v == "false"),
+        no_retry: asked_not_to || is_anthropic_cap,
+        request_id: headers
+            .and_then(|h| header(h, "request-id"))
+            .map(Into::into),
     }
 }
 
@@ -280,7 +294,8 @@ struct Body {
 impl Body {
     /// Google: `{"error": {code, message, status, details}}`, also as the only
     /// element of an array. OpenAI-compatible: `{"error": {message, type, code,
-    /// metadata}}`. Ollama: `{"error": "text"}`. genai may have removed the
+    /// metadata}}`. Anthropic: `{"type": "error", "error": {type, message,
+    /// details: {error_code}}}`. Ollama: `{"error": "text"}`. genai may have removed the
     /// outer object. Anything else is taken as text.
     fn parse(body: &str) -> Self {
         let mut value: Value = match serde_json::from_str(body) {
@@ -308,7 +323,9 @@ impl Body {
         }
 
         let string = |key| value.get(key).and_then(Value::as_str).unwrap_or_default();
-        let code = [string("code"), string("type")].join(" ");
+        let detail = value.pointer("/details/error_code");
+        let detail = detail.and_then(Value::as_str).unwrap_or_default();
+        let code = [string("code"), string("type"), detail].join(" ");
         let numeric = [value.get("code"), value.get("status_code")]
             .into_iter()
             .flatten()
@@ -360,6 +377,9 @@ impl Body {
                 "maximum context",
                 "input token count",
                 "exceeds the available context size",
+                "prompt is too long",
+                // Together with `max_tokens`.
+                "exceed context limit",
             ])
     }
 
@@ -372,6 +392,12 @@ impl Body {
         self.has_reason("API_KEY_INVALID")
             || self.code.contains("invalid_api_key")
             || self.mentions(&["incorrect api key", "invalid api key"])
+    }
+
+    /// Anthropic: no credit, or a monthly limit of the account or the user.
+    fn names_spend_limit(&self) -> bool {
+        self.code.contains("spend_limit_reached")
+            || self.mentions(&["credit balance is too low", "api usage limits"])
     }
 
     fn names_data_policy(&self) -> bool {
@@ -428,11 +454,14 @@ fn status_of_code(code: &str) -> Option<u16> {
     [
         ("rate_limit", 429),
         ("model_not_found", 404),
+        ("not_found_error", 404),
         ("permission", 403),
         ("overloaded", 503),
         ("authentication", 401),
         ("invalid_api_key", 401),
         ("insufficient_quota", 402),
+        ("billing_error", 402),
+        ("request_too_large", 413),
         ("invalid_request", 400),
     ]
     .into_iter()
@@ -513,6 +542,51 @@ mod tests {
         body: &str,
     ) -> Failure {
         classify_response(preset, Some(status), Some(&headers(pairs)), body, NOW)
+    }
+
+    #[test]
+    fn anthropic_errors_within_a_reply() {
+        for (code, kind) in [
+            ("overloaded_error", ErrorKind::Overloaded),
+            ("rate_limit_error", ErrorKind::RateLimited),
+            ("billing_error", ErrorKind::Quota(Quota::Balance)),
+            ("request_too_large", ErrorKind::ContextTooLong),
+            ("not_found_error", ErrorKind::ModelNotFound),
+            ("api_error", ErrorKind::Server),
+            ("timeout_error", ErrorKind::Server),
+            ("new_error", ErrorKind::Server),
+        ] {
+            let body =
+                format!(r#"{{"type":"error","error":{{"type":"{code}","message":"model: m"}}}}"#);
+            let failure = classify_response(PresetId::Anthropic, None, None, &body, NOW);
+            assert_eq!(failure.error.kind, kind, "{code}");
+        }
+    }
+
+    #[test]
+    fn anthropic_spend_limits() {
+        for code in [
+            "enforced_spend_limit_reached",
+            "contract_spend_limit_reached",
+        ] {
+            let body = format!(
+                r#"{{"error":{{"type":"rate_limit_error","message":"m","details":{{"error_code":"{code}"}}}}}}"#
+            );
+            let failure = respond(PresetId::Anthropic, 429, &[], &body);
+            assert_eq!(
+                failure.error.kind,
+                ErrorKind::Quota(Quota::Balance),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn request_id_is_kept_for_the_log() {
+        let pairs = [("request-id", "req_1")];
+        let failure = respond(PresetId::Anthropic, 500, &pairs, "{}");
+        assert_eq!(failure.request_id.as_deref(), Some("req_1"));
+        assert_eq!(respond(Groq, 500, &[], "{}").request_id, None);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use parley_core::llm::{ApiKey, ErrorKind};
 use reqwest::{RequestBuilder, Url};
 use serde_json::Value;
 
+use crate::anthropic;
 use crate::errors::{Failure, classify_response, classify_transport};
 use crate::preset::PresetInfo;
 
@@ -46,6 +47,9 @@ impl Api<'_> {
             Some(key) if self.preset.protocol == Protocol::Gemini => {
                 request.header("x-goog-api-key", key.expose())
             }
+            Some(key) if self.preset.protocol == Protocol::Anthropic => request
+                .header("x-api-key", key.expose())
+                .header("anthropic-version", anthropic::VERSION),
             Some(key) => request.bearer_auth(key.expose()),
         }
     }

@@ -13,6 +13,7 @@ macro_rules! fixture {
     };
 }
 
+mod anthropic;
 mod errors;
 mod events;
 mod http;

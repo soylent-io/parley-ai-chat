@@ -8,6 +8,7 @@ use parley_core::llm::{Capabilities, ErrorKind, ModelInfo, ReasoningEffort};
 use serde_json::{Value, json};
 use url::form_urlencoded;
 
+use crate::anthropic;
 use crate::errors::Failure;
 use crate::http::Api;
 use crate::preset::{gemini_capabilities, gemini_version, known_capabilities};
@@ -23,6 +24,7 @@ pub(crate) async fn list(api: &Api<'_>) -> Result<Vec<ModelInfo>, Failure> {
         PresetId::Ollama => ollama(api).await,
         PresetId::Gemini => gemini(api).await,
         PresetId::OpenRouter => openrouter(api).await,
+        PresetId::Anthropic => anthropic::models::list(api).await,
         PresetId::Groq | PresetId::Custom => match api.get("models").await {
             Ok(body) => openai_compatible(api.preset.id, &body),
             Err(failure) if has_no_list(api, &failure) => Ok(Vec::new()),
@@ -39,6 +41,7 @@ pub(crate) async fn verify(api: &Api<'_>) -> Result<bool, Failure> {
         PresetId::Ollama => ("api/tags", "models"),
         PresetId::Gemini => ("models?pageSize=1", "models"),
         PresetId::OpenRouter => ("key", "data"),
+        PresetId::Anthropic => ("models?limit=1", "data"),
         PresetId::Groq | PresetId::Custom => ("models", "data"),
     };
     match api.get(path).await {
@@ -54,8 +57,8 @@ fn has_no_list(api: &Api<'_>, failure: &Failure) -> bool {
     api.preset.id == PresetId::Custom && matches!(failure.error.status, Some(404 | 405))
 }
 
-/// The model to preselect for a new endpoint. None for `OpenRouter`: the choice
-/// decides about cost.
+/// The model to preselect for a new endpoint. None for `OpenRouter` and
+/// Anthropic: the choice decides about cost.
 pub fn default_model(preset: PresetId, models: &[ModelInfo]) -> Option<&str> {
     let model = match preset {
         // Flash-Lite has the highest free limits.
@@ -64,7 +67,7 @@ pub fn default_model(preset: PresetId, models: &[ModelInfo]) -> Option<&str> {
             .filter_map(|m| Some((stable_flash_lite(&m.id)?, m)))
             .max_by_key(|(version, _)| *version)
             .map(|(_, model)| model),
-        PresetId::OpenRouter => None,
+        PresetId::OpenRouter | PresetId::Anthropic => None,
         PresetId::Ollama | PresetId::Groq | PresetId::Custom => models.first(),
     };
     model.map(|m| m.id.as_str())
@@ -96,7 +99,7 @@ fn stable_flash_lite(model: &str) -> Option<(u32, u32)> {
 }
 
 /// The list in this field. Some servers send `null` for an empty one.
-fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], Failure> {
+pub(crate) fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], Failure> {
     match value.get(key) {
         Some(Value::Array(list)) => Ok(list),
         Some(Value::Null) => Ok(&[]),
@@ -104,11 +107,11 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], Failure> {
     }
 }
 
-fn string<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
+pub(crate) fn string<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer)?.as_str()
 }
 
-fn number(value: &Value, pointer: &str) -> Option<u32> {
+pub(crate) fn number(value: &Value, pointer: &str) -> Option<u32> {
     let number = value.pointer(pointer)?.as_u64()?;
     u32::try_from(number).ok().filter(|n| *n > 0)
 }
@@ -121,7 +124,7 @@ fn contains(value: &Value, pointer: &str, word: &str) -> bool {
 }
 
 /// The entries of all pages; `next` gives the path of the following page.
-async fn pages(
+pub(crate) async fn pages(
     api: &Api<'_>,
     first: &str,
     entries: impl Fn(&Value) -> Result<Vec<Value>, Failure>,
@@ -140,14 +143,24 @@ async fn pages(
     Ok(all)
 }
 
+/// The entries of a page that has them in `data`.
+pub(crate) fn data(page: &Value) -> Result<Vec<Value>, Failure> {
+    array(page, "data").map(<[_]>::to_vec)
+}
+
+/// `path` has a query already.
+pub(crate) fn with_param(path: &str, name: &str, value: &str) -> String {
+    let value: String = form_urlencoded::byte_serialize(value.as_bytes()).collect();
+    format!("{path}&{name}={value}")
+}
+
 async fn gemini(api: &Api<'_>) -> Result<Vec<ModelInfo>, Failure> {
     let first = "models?pageSize=1000";
     // An empty page has no `models`.
     let entries = |page: &Value| Ok(array(page, "models").unwrap_or_default().to_vec());
     let next = |page: &Value| {
         let token = string(page, "/nextPageToken").filter(|t| !t.is_empty())?;
-        let token: String = form_urlencoded::byte_serialize(token.as_bytes()).collect();
-        Some(format!("{first}&pageToken={token}"))
+        Some(with_param(first, "pageToken", token))
     };
     let entries = pages(api, first, entries, next).await?;
     Ok(entries.iter().filter_map(gemini_model).collect())
@@ -176,13 +189,12 @@ fn gemini_model(entry: &Value) -> Option<ModelInfo> {
 }
 
 async fn openrouter(api: &Api<'_>) -> Result<Vec<ModelInfo>, Failure> {
-    let entries = |page: &Value| array(page, "data").map(<[_]>::to_vec);
     // Only its query: behind a gateway the rest may differ.
     let next = |page: &Value| {
         let (_, query) = string(page, "/links/next")?.split_once('?')?;
         Some(format!("models?{query}"))
     };
-    let entries = pages(api, "models?limit=1000", entries, next).await?;
+    let entries = pages(api, "models?limit=1000", data, next).await?;
     Ok(entries.iter().filter_map(openrouter_model).collect())
 }
 

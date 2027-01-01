@@ -182,6 +182,9 @@ pub enum MessagePart {
         /// Must go back to the provider unchanged with the text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
+        /// The provider returned it encrypted; `signature` has the whole block.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        redacted: bool,
     },
     /// On assistant messages.
     ToolUse {
@@ -349,6 +352,7 @@ mod tests {
         let thinking = |signature| MessagePart::Thinking {
             text: "hm".into(),
             signature,
+            redacted: false,
         };
         round_trip(&message(
             Role::Assistant,
@@ -403,6 +407,12 @@ mod tests {
             MessagePart::Thinking {
                 text: "b".into(),
                 signature: None,
+                redacted: false,
+            },
+            MessagePart::Thinking {
+                text: String::new(),
+                signature: Some("{}".into()),
+                redacted: true,
             },
             MessagePart::ToolUse {
                 id: "1".into(),
@@ -423,6 +433,7 @@ mod tests {
             json!([
                 {"type": "text", "text": "a"},
                 {"type": "thinking", "text": "b"},
+                {"type": "thinking", "text": "", "signature": "{}", "redacted": true},
                 {"type": "tool_use", "id": "1", "name": "n", "input": {}},
                 {
                     "type": "tool_result",

@@ -4,13 +4,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use genai::chat::{ChatStreamEvent, StopReason as GenaiStop, StreamEnd, Usage as GenaiUsage};
-use parley_core::endpoint::PresetId;
+use parley_core::endpoint::{PresetId, Protocol};
 use parley_core::llm::{
     BlockedPart, ChatEvent, ErrorKind, NetworkError, ProviderError, StopReason, Usage,
 };
 use serde_json::Value;
 
+use crate::anthropic::thinking;
 use crate::errors::{Failure, blocked, classify_response};
+use crate::preset::info;
 use crate::tools::Calls;
 
 /// Gemini's calls failed, and it sent nothing else.
@@ -86,6 +88,10 @@ pub(crate) struct EventMapper {
     signatures: Vec<String>,
     /// `None` if the request offers no tools.
     calls: Option<Calls>,
+    /// Bytes of thinking so far.
+    thought: usize,
+    /// Anthropic signs each block at its end; the next one is a new paragraph.
+    block_ended: bool,
 }
 
 impl EventMapper {
@@ -94,6 +100,8 @@ impl EventMapper {
             preset,
             signatures: Vec::new(),
             calls: has_tools.then(|| Calls::new(preset)),
+            thought: 0,
+            block_ended: false,
         }
     }
 
@@ -103,9 +111,16 @@ impl EventMapper {
                 Step::Event(ChatEvent::TextDelta(chunk.content))
             }
             ChatStreamEvent::ReasoningChunk(chunk) if !chunk.content.is_empty() => {
-                Step::Event(ChatEvent::ThinkingDelta(chunk.content))
+                self.thought += chunk.content.len();
+                let text = if std::mem::take(&mut self.block_ended) {
+                    format!("\n\n{}", chunk.content)
+                } else {
+                    chunk.content
+                };
+                Step::Event(ChatEvent::ThinkingDelta(text))
             }
             ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
+                self.block_ended = self.is_anthropic() && self.thought > 0;
                 self.signatures.push(chunk.content);
                 Step::Nothing
             }
@@ -149,6 +164,14 @@ impl EventMapper {
             calls.is_some_and(|calls| calls.has_signature(signature))
         };
         let signature = signatures.find(|signature| !of_call(signature));
+        // Anthropic's are in the blocks.
+        let signature = signature.filter(|_| !self.is_anthropic());
+        let blocks = if self.is_anthropic() {
+            let content = end.captured_content.clone().unwrap_or_default();
+            thinking::blocks(content, self.thought)
+        } else {
+            Vec::new()
+        };
         let is_cut = stop_reason == StopReason::MaxTokens;
         let calls = self.calls.as_mut().map(|calls| calls.end(end, is_cut));
         let calls = calls.unwrap_or_default();
@@ -160,18 +183,23 @@ impl EventMapper {
         };
         let mut events = Vec::with_capacity(calls.len() + 3);
         events.extend(signature.map(ChatEvent::ThinkingSignature));
+        events.extend((!blocks.is_empty()).then_some(ChatEvent::ThinkingBlocks(blocks)));
         events.extend(calls);
         events.extend(usage.map(ChatEvent::Usage));
         events.push(ChatEvent::Done { stop_reason });
         Step::End(events)
     }
 
+    fn is_anthropic(&self) -> bool {
+        info(self.preset).protocol == Protocol::Anthropic
+    }
+
     fn closed_early(&self, usage: Option<&GenaiUsage>) -> bool {
         match self.preset {
             PresetId::Gemini => true,
             PresetId::Ollama => usage.is_none(),
-            // End only after `[DONE]`.
-            PresetId::OpenRouter | PresetId::Groq | PresetId::Custom => false,
+            // End only after `[DONE]` or `message_stop`.
+            PresetId::OpenRouter | PresetId::Groq | PresetId::Custom | PresetId::Anthropic => false,
         }
     }
 }

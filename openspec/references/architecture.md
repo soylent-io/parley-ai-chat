@@ -58,7 +58,7 @@ Dependency direction: `parley-app` → everything; `parley-providers` → `parle
 - **Async work**: provider requests run as `Task::run` streams on iced's tokio executor; each in-flight reply has an abort handle so Stop cancels the HTTP request.
 - **Store access**: `rusqlite` is blocking; the store lives on its own thread behind a `Store` handle. Calls run in the order the methods are called, also if the returned future is dropped; Quit waits for them through a shutdown hook. The UI keeps an in-memory view model (session list, open session's messages) and updates it from store results.
 - **Search**: triggers keep an FTS5 trigram index of the message text. It only tells which messages may match; `parley-core::search` checks, ranks and highlights them. A change that writes messages needs nothing extra.
-- **Streaming**: a reply is a stream of `ChatEvent`s (`TextDelta`, `ThinkingDelta`, `ThinkingSignature`, `ToolCallStart`, `ToolCall`, `Usage`, `Done{stop_reason}`); errors arrive as the stream's `Err` arm (`ProviderError`, with `user_message()` for the UI). The UI appends deltas to the in-memory message and re-parses its markdown incrementally; the store persists the message when the stream ends (and every few seconds while streaming, so a crash loses little).
+- **Streaming**: a reply is a stream of `ChatEvent`s (`TextDelta`, `ThinkingDelta`, `ThinkingSignature`, `ThinkingBlocks` (Anthropic), `ToolCallStart`, `ToolCall`, `Usage`, `Done{stop_reason}`); errors arrive as the stream's `Err` arm (`ProviderError`, with `user_message()` for the UI). The UI appends deltas to the in-memory message and re-parses its markdown incrementally; the store persists the message when the stream ends (and every few seconds while streaming, so a crash loses little).
 - **Math worker**: a thread started on the first display formula renders SVGs via `parley-typst`, the newest request first, and answers through the `Task` that asked.
 - **Tool loop**: when a reply ends with tool calls, the app (not the protocol) runs them through the tool registry — after approval where policy requires — appends the results, and sends the next request; the loop stops on a final answer, Stop, or a per-turn tool-call limit. MCP stdio servers are child processes owned by `parley-mcp`; they start on first use and stop on quit (they keep running while the window is closed).
 - **Tray**: the icon is created on the main thread after boot; clicks and menu picks arrive through a channel as `Message::Tray`. On Linux `ksni` runs on its own D-Bus thread.
@@ -67,10 +67,10 @@ Dependency direction: `parley-app` → everything; `parley-providers` → `parle
 ## Domain model (parley-core)
 
 - `Session` — id (UUID), title, `created_at`, `updated_at`, `archived_at` (`None` = active), `endpoint_id`, `model`, `params` (`llm::Params`; unset = the provider's default), optional system prompt.
-- `Message` — id, `session_id`, `role` (`User`, `Assistant`, `Tool`), `parts` (text; thinking with signature; `ToolUse{id, name, input}` on assistant messages; `ToolResult{tool_use_id, content, is_error}` on tool messages), `attachments` (ids), `created_at`, `status` (`Complete`, `Streaming`, `Stopped`, `Failed{error}`), token usage (optional), model that produced it.
+- `Message` — id, `session_id`, `role` (`User`, `Assistant`, `Tool`), `parts` (text; thinking with signature, or redacted; `ToolUse{id, name, input}` on assistant messages; `ToolResult{tool_use_id, content, is_error}` on tool messages), `attachments` (ids), `created_at`, `status` (`Complete`, `Streaming`, `Stopped`, `Failed{error}`), token usage (optional), model that produced it.
 - `Attachment` — id, `sha256`, file name, media type, byte size, `kind` (`Image`, `Text`, `Pdf`, `Other`).
 - `ModelList` — an endpoint's models with their capabilities and when they were fetched; cached in the store, refreshed after 24 hours.
-- `Endpoint` — one configured provider connection: id, display name, `protocol` (`Ollama` | `Gemini` | `OpenAiCompatible`; `Anthropic` from change 6), base URL, preset id, default model, `needs_key`; the key is in the keychain under the endpoint id.
+- `Endpoint` — one configured provider connection: id, display name, `protocol` (`Ollama` | `Gemini` | `Anthropic` | `OpenAiCompatible`), base URL, preset id, default model, `needs_key`; the key is in the keychain under the endpoint id.
 - `McpServer` — id, name, transport (`Stdio{command, args, env, cwd}` | `Http{url, headers, auth: None | OAuth}`), start policy (on first use | on app start), enabled, per-tool settings (enabled, approval: `Ask` | `Always allow`); secret env values, headers and OAuth tokens are in the keychain.
 - `Session` additionally holds the set of enabled MCP servers/tools for that chat (defaults from settings).
 - Deleting a session deletes its messages and drops attachment references; files with no references are removed.
@@ -93,7 +93,7 @@ First release: Gemini, OpenRouter, Groq, Ollama, Custom (free tiers). After the 
 
 | Preset | Wire protocol (genai adapter) | Default base URL | Key |
 |---|---|---|---|
-| Anthropic | Anthropic Messages (genai Anthropic adapter; `anthropic-version: 2023-06-01` as genai sends it, overridable via extra headers) | `https://api.anthropic.com` | required |
+| Anthropic | Anthropic Messages (genai Anthropic adapter; `anthropic-version: 2023-06-01`, sent by Parley via extra headers) | `https://api.anthropic.com` | required |
 | Gemini | Gemini API (genai Gemini adapter) | `https://generativelanguage.googleapis.com/v1beta/` | required (Google AI Studio key) |
 | OpenRouter | OpenAI-compatible (genai OpenRouter adapter) | `https://openrouter.ai/api/v1/` | required, or "Sign in with OpenRouter" (OAuth PKCE, `parley-providers::openrouter_auth`) |
 | Groq | OpenAI-compatible (genai Groq adapter) | `https://api.groq.com/openai/v1/` | required |

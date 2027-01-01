@@ -49,7 +49,7 @@ pub(crate) fn call_parts(
             let iden = ModelIden::new(preset.adapter, model);
             before.extend(details.map(|data| ContentPart::from_custom(data, Some(iden.clone()))));
         }
-        PresetId::Groq | PresetId::Ollama | PresetId::Custom => {}
+        PresetId::Anthropic | PresetId::Groq | PresetId::Ollama | PresetId::Custom => {}
     }
     before.push(ContentPart::ToolCall(ToolCall {
         call_id,

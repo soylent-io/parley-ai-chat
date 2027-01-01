@@ -4,7 +4,7 @@ Ordered list of OpenSpec changes. Implement in table order (numbers are stable I
 
 Status legend: ⬜ not started · ⏳ in progress · ✅ done
 
-**Current target: M4** (changes 17–21) and 22, moved by the maintainer on 2027-01-01; M3 is done. Stop when they are merged; 6, 12, 16 and 23 wait until the maintainer moves the target (6 also for an Anthropic API key).
+**Current target: M4** (changes 17–21) and 22, moved by the maintainer on 2027-01-01; M3 is done. Also 6, approved by the maintainer on 2027-01-01 without live tests for now. Stop when they are merged; 12, 16 and 23 wait until the maintainer moves the target.
 
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
@@ -25,7 +25,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 16 | ⬜ | [add-auto-update](../changes/add-auto-update/proposal.md) | Signed update manifest, periodic check, install per platform | 15 |
 | 12 | ⬜ | [add-system-prompts](../changes/add-system-prompts/proposal.md) | Prompt library, default prompt, per-session system prompt | 8 |
 | 22 | ✅ | [add-math-rendering](../changes/archive/2027-01-01-add-math-rendering/proposal.md) | LaTeX math in replies on screen: display math as typeset images, inline math as Unicode approximation; light/dark aware; shared `parley-typst` with PDF export. Open: a look at formulas in both themes on macOS (Retina) and on Windows or Linux at 150 % scaling | 8, 10 |
-| 6 | ⬜ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors, tool calls | 5, 17 |
+| 6 | ⏳ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors, tool calls. Open: group 4 (tool calls, after 17); live contract tests (need `ANTHROPIC_API_KEY`) | 5; 17 for group 4 only |
 | 23 | ⬜ | [add-paid-presets](../changes/add-paid-presets/proposal.md) | OpenAI, DeepSeek and Qwen presets (paid APIs), with tool calls | 5, 17 |
 | 17 | ✅ | [add-tool-calling](../changes/archive/2027-01-01-add-tool-calling/proposal.md) | Tool definitions and tool calls via genai for Gemini, OpenRouter, Groq, Ollama and Custom, tool messages in the store, tool loop with approval and limits, tool call display in the chat. Open: live tests with OpenRouter and Ollama (Gemini, Groq: done); a walk-through of `docs/tools.md` in the running app | 8, 11, 13 |
 | 18 | ⬜ | [add-mcp-servers](../changes/add-mcp-servers/proposal.md) | MCP client (`rmcp`): stdio and streamable HTTP servers, settings UI, lifecycle, tool registry, per-session and per-tool enablement and approval | 17 |
@@ -48,7 +48,7 @@ Lanes join at 8 (needs 3, 5 and 7). After 8: **attachments lane** 9 → 10, and 
 - **M1 — Basic chat (1, 3–5, 7–10):** session history on the left, archive/delete, markdown chat with free-tier providers only (Ollama, Gemini, OpenRouter, Groq, custom), photo and document attachments, downloads and PDF export, Dock mode.
 - **M2 — Power user (11, 13, 14):** model switching, edit/regenerate, search.
 - **M3 — Shippable (2, 15, 24):** CI, signed installers, tray. The first release has no MCP and no auto-update.
-- **After the first release:** 16 auto-update; 12 system prompts; 22 math rendering on screen; M4; paid providers 6 (Anthropic) and 23 (OpenAI, DeepSeek, Qwen) after 17.
+- **After the first release:** 16 auto-update; 12 system prompts; 22 math rendering on screen; M4; paid providers 6 (Anthropic; its tool calls after 17) and 23 (OpenAI, DeepSeek, Qwen) after 17.
 - **M4 — MCP (17–21), after the first release:** tool calling with every provider the app has, local (stdio) and remote (HTTP, OAuth) MCP servers, MCP resources, prompts, sampling and elicitation. Change 17 then also extends editing (13) to tool turns and the model picker (11) with a tools mark.
 
 ## Later ideas (not planned yet)

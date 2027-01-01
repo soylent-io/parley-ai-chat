@@ -97,17 +97,17 @@ fn add_list<'a>() -> Element<'a, Message> {
 
 fn empty_view<'a>() -> Element<'a, Message> {
     column![
-        body("Add a provider to start chatting. All of them can be used at no cost."),
+        body("Add a provider to start chatting. Many can be used at no cost."),
         add_list(),
     ]
     .spacing(STYLE.spacing)
     .boxed()
 }
 
-/// How a preset can be used at no cost, and its pages.
+/// What using a preset costs, and its pages.
 fn about_preset<'a>(preset: &'static PresetInfo) -> Element<'a, Message> {
     let links = preset.links.iter().map(|(label, url)| link(label, url));
-    column![small(preset.free_hint), line(links)]
+    column![small(preset.cost_hint), line(links)]
         .spacing(STYLE.spacing / 2.0)
         .boxed()
 }
@@ -439,11 +439,11 @@ mod tests {
     fn new_provider_is_described() {
         for preset in &PRESETS {
             let (mut providers, settings) = form(preset.id);
-            assert!(finds(&providers, &settings, preset.free_hint));
+            assert!(finds(&providers, &settings, preset.cost_hint));
             let has_website = finds(&providers, &settings, "Website");
             assert_eq!(has_website, preset.id != PresetId::Custom);
             providers.form.as_mut().unwrap().is_new = false;
-            assert!(!finds(&providers, &settings, preset.free_hint));
+            assert!(!finds(&providers, &settings, preset.cost_hint));
         }
 
         let (providers, settings) = form(PresetId::Groq);
@@ -463,6 +463,7 @@ mod tests {
             (PresetId::Gemini, true, true, false),
             (PresetId::OpenRouter, true, true, true),
             (PresetId::Groq, true, true, false),
+            (PresetId::Anthropic, true, true, false),
             (PresetId::Custom, true, false, false),
         ] {
             let (providers, settings) = form(preset);
