@@ -29,9 +29,9 @@ Claude Desktop's file is `~/Library/Application Support/Claude/claude_desktop_co
 
 ## Before a command runs
 
-A local server is a program that runs with your rights: it can read and change your files. Parley shows its full command line, folder and variables (without the values of secrets) before it runs for the first time, and again after the command, the folder or the names of variables changed. **Cancel** leaves it stopped.
+A local server is a program that runs with your rights: it can read and change your files. Parley shows its full command line, folder and variables (without the values of secrets) before it runs for the first time, and again after the command, the folder, the names of variables or the value of `PATH` changed. **Cancel** leaves it stopped.
 
-"Always allow" for a tool also ends when the command, folder or names of variables, or the URL or names of headers, change.
+"Always allow" for a tool also ends when one of these, or the URL or the names of headers, change.
 
 ## Tools
 
@@ -57,6 +57,6 @@ In a chat, **Tools** in the chat's menu opens a panel to turn servers and tools 
 
 ## "Command not found"
 
-Apps started from the Dock or a desktop menu do not get the `PATH` of your terminal. On macOS and Linux Parley asks your login shell for it once per run, and if that takes more than 3 seconds uses `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `~/.cargo/bin` besides the system's. The error names the folders that were searched. If yours is missing, for example with `nvm` or `mise`, use the full path of the command or set `PATH` for the server, which is searched first, and restart Parley after changing your shell's configuration.
+Apps started from the Dock or a desktop menu do not get the `PATH` of your terminal. On macOS and Linux Parley asks your login shell for it once per run, and if that takes more than 3 seconds uses `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `~/.cargo/bin` besides the system's. The error names the folders that were searched. If yours is missing, for example with `nvm` or `mise`, use the full path of the command or set `PATH` for the server (not as a secret), which is searched first, and restart Parley after changing your shell's configuration.
 
 On Windows the `PATH` of your account is used; `npx` finds `npx.cmd`. A `\` in a command line is a plain character there.

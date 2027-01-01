@@ -137,6 +137,15 @@ pub struct EnvVar {
     pub value: Option<String>,
 }
 
+impl EnvVar {
+    /// Where the server's command is searched first, unless that is a secret.
+    pub fn search_path(&self) -> Option<&str> {
+        let is_path =
+            self.name == "PATH" || (cfg!(windows) && self.name.eq_ignore_ascii_case("PATH"));
+        self.value.as_deref().filter(|_| is_path)
+    }
+}
+
 /// What the user chose for a tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolSetting {
@@ -181,7 +190,7 @@ impl McpServer {
     }
 
     /// Changes with everything that decides which program answers, but not with the
-    /// values of variables and headers.
+    /// values of headers and of variables other than `PATH`.
     pub fn identity(&self) -> String {
         let parts = match &self.transport {
             Transport::Stdio {
@@ -194,7 +203,11 @@ impl McpServer {
                 command,
                 args,
                 cwd.as_ref().map(|cwd| cwd.to_string_lossy()),
-                sorted(env.iter().map(|var| &var.name)),
+                sorted(env.iter().map(|var| match var.search_path() {
+                    // Not the name of another variable: those have no `=`.
+                    Some(path) => format!("{}={path}", var.name),
+                    None => var.name.clone(),
+                })),
             ]),
             Transport::Http { url, headers } => serde_json::json!(["http", url, sorted(headers),]),
         };
@@ -255,7 +268,7 @@ impl McpServer {
     }
 }
 
-fn sorted<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<&'a String> {
+fn sorted<T: Ord>(names: impl IntoIterator<Item = T>) -> Vec<T> {
     let mut names: Vec<_> = names.into_iter().collect();
     names.sort_unstable();
     names
@@ -417,6 +430,10 @@ mod tests {
         let others = [
             moved,
             with_env(&[("A", Some("1"))]),
+            // The command is searched there.
+            with_env(&[("PATH", Some("/a"))]),
+            with_env(&[("PATH", Some("/b"))]),
+            with_env(&[("PATH", None)]),
             stdio("npx", &["-y", "files"]),
             stdio("npx", &["-y files"]),
             stdio("uvx", &["-y", "files"]),

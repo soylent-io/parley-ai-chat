@@ -397,15 +397,11 @@ fn prepared<'a>(
         };
         values.push((var.name.as_str(), value));
     }
-    let is_path =
-        |name: &str| name == "PATH" || (cfg!(windows) && name.eq_ignore_ascii_case("PATH"));
-    let own = values.iter().find(|(name, _)| is_path(name));
-    let program = match own {
-        Some((_, own)) => find(
-            command,
-            &path::joined(Some(OsStr::new(own)), Some(path), vec![]),
-            &cwd,
-        )?,
+    let program = match env.iter().find_map(EnvVar::search_path) {
+        Some(own) => {
+            let path = path::joined(Some(own.as_ref()), Some(path), vec![]);
+            find(command, &path, &cwd)?
+        }
         None => find(command, path, &cwd)?,
     };
     Ok(Command {
@@ -696,10 +692,18 @@ mod tests {
             value: Some(dir.to_string_lossy().into_owned()),
         };
         let found = |env: &[EnvVar], path: &Path| {
-            let secrets = Secrets::default();
+            let secret = [("PATH".to_owned(), own.path().display().to_string())];
+            let secrets = Secrets::new(secret.into());
             let command = prepared(name, &[], None, env, &secrets, path.as_os_str());
             command.map(|command| command.program).ok()
         };
+        let secret = [EnvVar {
+            name: "PATH".into(),
+            value: None,
+        }];
+        // Its changes would go unnoticed.
+        let expected = other.path().join(name);
+        assert_eq!(found(&secret, other.path()), Some(expected));
         let (own, other, none) = (own.path(), other.path(), Path::new("/none"));
         assert_eq!(found(&[env("PATH", own)], other), Some(own.join(name)));
         assert_eq!(found(&[env("PATH", none)], other), Some(other.join(name)));

@@ -24,7 +24,7 @@ Facts relied on (checked with `rmcp` 3.17.1): `rmcp` implements MCP revisions up
 The app owns `Settings` and is their only writer: it hands the servers to the registry (`Mcp::configure`) after every change, and the registry reports the user's "Always allow" back as an event.
 
 ### Identity of a server
-`identity` is the SHA-256 of what decides which program answers: command, args, cwd and env names, or URL and header names; never values. Three things are tied to it:
+`identity` is the SHA-256 of what decides which program answers: command, args, cwd, env names and the value of a plain `PATH` (the command is searched there), or URL and header names; no other values. Three things are tied to it:
 - `approved_command`: the command the user confirmed.
 - `always_allowed` of each tool: it holds only while it equals the server's identity. An edited server, or another one that takes the same name, asks again without anything having to be reset, also after `settings.toml` was edited by hand.
 - the tool cache: a list of another identity is not offered.
@@ -55,7 +55,7 @@ One task per running server owns its connection. States: `Stopped`, `Starting`, 
 | | macOS | Windows | Linux |
 |---|---|---|---|
 | `PATH` | GUI apps get a minimal `PATH`; resolved once at startup from the login shell (`$SHELL -ilc 'printf %s "$PATH"'`, 3 s timeout), else defaults + `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin` | inherited | same login-shell lookup when started from a desktop launcher |
-| Command lookup | `which` on the server's own `PATH` variable, then the resolved `PATH` | `which` with `PATHEXT` (`npx` → `npx.cmd`; Rust std quotes `.cmd`/`.bat` args safely or refuses) | `which` |
+| Command lookup | `which` on the server's own `PATH` variable if it is not secret, then the resolved `PATH` | `which` with `PATHEXT` (`npx` → `npx.cmd`; Rust std quotes `.cmd`/`.bat` args safely or refuses) | `which` |
 | Console | — | `CREATE_NO_WINDOW` | — |
 | Process tree | own process group, `SIGTERM` to the group | Job object with kill-on-close | own process group |
 | Quit path | Cmd-Q, menus and logout reach `update` via `applicationShouldTerminate:`; the stop runs as change 3's shutdown hook before the app replies | close/Alt-F4/Ctrl-Q run the shutdown hook; job closes with the app on a crash | close/Ctrl-Q run the shutdown hook |

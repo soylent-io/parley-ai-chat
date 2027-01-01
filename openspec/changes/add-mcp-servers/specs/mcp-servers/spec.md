@@ -33,7 +33,7 @@ The user SHALL import servers from Claude Desktop-style JSON (`{"mcpServers": {.
 - **THEN** it is shown as skipped with "legacy SSE transport not supported"
 
 ### Requirement: Command confirmation
-A stdio server's command MUST NOT run until the user has confirmed it in a dialog showing the full command line, working directory and environment variables with the values that are not secret. Confirmation SHALL be asked again whenever the command, arguments, working directory or environment variable names change.
+A stdio server's command MUST NOT run until the user has confirmed it in a dialog showing the full command line, working directory and environment variables with the values that are not secret. Confirmation SHALL be asked again whenever the command, arguments, working directory, environment variable names or the value of `PATH` change.
 
 #### Scenario: First start
 - **WHEN** a tool of a newly imported stdio server is needed for the first time
@@ -78,7 +78,7 @@ A server SHALL start on its first use or at app start, as configured. A server t
 - **THEN** the server keeps running and its tools work after the window reopens
 
 ### Requirement: Approvals tied to the server
-Always allow for a tool SHALL hold only while the server's command, arguments, working directory and environment variable names, or its URL and header names, are those the user chose it for. A server that replaces another one under the same name SHALL NOT inherit its approvals.
+Always allow for a tool SHALL hold only while the server's command, arguments, working directory, environment variable names and value of `PATH`, or its URL and header names, are those the user chose it for. A server that replaces another one under the same name SHALL NOT inherit its approvals.
 
 #### Scenario: Changed command
 - **WHEN** a tool is always allowed and the user changes the server's command
