@@ -9,6 +9,7 @@ use super::pane::{copied, drag_and_copy, with_messages};
 use super::*;
 use crate::chat::tools::TOO_EARLY;
 use crate::models::Pick;
+use crate::ui::confirm::Choice;
 
 const TOOLS_OFF: &str = "a-1 does not support tools; tools are off for this chat.";
 
@@ -673,4 +674,43 @@ async fn limit_is_set_in_settings() {
     assert!(f.finds("Most tool calls per message") && f.finds("25"));
     f.send(Message::ToolCallLimitChanged(40));
     assert!(f.finds("40"));
+}
+
+/// A double click that closes something above the card answers nothing.
+#[tokio::test]
+async fn clicks_right_after_the_card_is_uncovered_are_ignored() {
+    let mut f = Fixture::with_tools(&["find"]).await;
+    f.ask("Hello").await;
+    f.answer_calls(&[("find", json!({}))]);
+    f.until_states(&["Asking"]).await;
+    let reply = f.last().message.id;
+    let allow = Action::DecideCall(reply, "1".into(), Decision::AlwaysAllow);
+    f.clock.advance(TOO_EARLY);
+    for uncover in [
+        Message::Chat(Action::ToggleThinking(reply)),
+        Message::DialogChoice(Choice::Cancel),
+    ] {
+        f.send(uncover);
+        f.act(allow.clone());
+        assert_eq!(f.states(), ["Asking"]);
+        f.clock.advance(TOO_EARLY);
+    }
+    f.act(allow);
+    f.requested().await;
+    assert_eq!(f.tools.calls().len(), 1);
+    f.finish_reply("Ok.").await;
+}
+
+#[tokio::test]
+async fn a_tool_that_is_gone_is_not_allowed() {
+    let mut f = Fixture::with_tools(&["find"]).await;
+    f.ask("Hello").await;
+    f.answer_calls(&[("find", json!({}))]);
+    f.until_states(&["Asking"]).await;
+    f.tools.offer(&["other"]);
+    f.answer_card("Always allow for this tool");
+    f.requested().await;
+    assert_eq!(f.tools.calls(), []);
+    assert_eq!(f.sent_results(), [("Unknown tool".into(), true)]);
+    f.finish_reply("Ok.").await;
 }

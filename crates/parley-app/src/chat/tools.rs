@@ -19,8 +19,8 @@ use parley_core::tools::{Approval, ToolContent, ToolDef, ToolRegistry};
 use super::{ActiveReply, Chat, Effect, Event, OpenChat, State, Turn};
 use crate::app::Message;
 
-/// Right after a card starts to ask, a click was meant for what was there before:
-/// perhaps the second one of a double click on the card above.
+/// Right after a card starts to ask, is moved or is uncovered, a click was meant for
+/// what was there before: perhaps the second one of a double click.
 pub(super) const TOO_EARLY: UnixMillis = 500;
 
 /// The step is complete and its calls run.
@@ -216,6 +216,11 @@ impl Chat {
         })
     }
 
+    /// The cards are elsewhere now, or no longer covered.
+    pub fn cards_moved(&mut self) {
+        self.moved = self.clock.now();
+    }
+
     /// The user answered the card of this call in the open chat.
     pub(super) fn decide(
         &mut self,
@@ -234,16 +239,22 @@ impl Chat {
         let State::Calling(calling) = &active.state else {
             return vec![];
         };
-        if calling.reply != reply || (0..TOO_EARLY).contains(&(now - calling.since)) {
+        if calling.reply != reply {
             return vec![];
+        }
+        let since = calling.since.max(self.moved);
+        if (0..TOO_EARLY).contains(&(now - since)) {
+            return vec![self.focus()];
         }
         let Some(progress) = active.calls.decide(call, decision, &tools) else {
             return vec![];
         };
-        if let Next::Run(call) = &progress.next
+        if let Next::Run(allowed) = &progress.next
+            && allowed.id == call
             && decision == Decision::AlwaysAllow
         {
-            self.tools.set_approval(&call.name, Approval::AlwaysAllow);
+            self.tools
+                .set_approval(&allowed.name, Approval::AlwaysAllow);
         }
         let mut effects = self.progressed(session, progress, vec![]);
         // The button took the focus.

@@ -560,6 +560,8 @@ pub struct Chat {
     open: Option<OpenChat>,
     /// At most one per session.
     replies: HashMap<SessionId, ActiveReply>,
+    /// When something last covered or moved the cards.
+    moved: UnixMillis,
     /// Of the other sessions.
     drafts: HashMap<SessionId, Draft>,
     /// Messages being edited, at most one per session.
@@ -585,6 +587,7 @@ impl Chat {
             tools,
             open: None,
             replies: HashMap::new(),
+            moved: 0,
             drafts: HashMap::new(),
             editors: HashMap::new(),
             is_drop_target: false,
@@ -709,6 +712,7 @@ impl Chat {
 
     /// Its window was opened: the widgets are new.
     pub fn shown(&mut self) -> Vec<Effect> {
+        self.cards_moved();
         self.is_drop_target = false;
         let Some(open) = &mut self.open else {
             return vec![];
@@ -737,6 +741,7 @@ impl Chat {
     pub fn dismiss(&mut self) -> Option<Vec<Effect>> {
         let preview = &mut self.open.as_mut()?.preview;
         preview.take()?;
+        self.cards_moved();
         Some(vec![self.focus()])
     }
 
@@ -786,6 +791,9 @@ impl Chat {
     }
 
     pub fn act(&mut self, action: Action, settings: &Settings) -> Vec<Effect> {
+        if !matches!(action, Action::DecideCall(..)) {
+            self.cards_moved();
+        }
         let Some(open) = &mut self.open else {
             return vec![];
         };
@@ -1191,6 +1199,7 @@ impl Chat {
         }
         open.settings = Some(session.settings);
         open.load_failed = false;
+        self.moved = self.clock.now();
         let mut effects = open.add_files(attachments);
         let end = open.follow();
         effects.extend(open.show_match().unwrap_or(end));
@@ -1598,8 +1607,11 @@ fn save(message: ChatMessage, store: &Store) -> Task<Message> {
 
 fn save_tool_results(message: ChatMessage, store: &Store) -> Task<Message> {
     let session = message.session_id;
-    Task::future(store.save_tool_results(message))
-        .then(move |result| saved(result, session, "the result of a tool"))
+    Task::future(store.save_tool_results(message)).then(move |result| match result {
+        // Its last activity changed.
+        Ok(()) => Task::done(Message::SessionChanged(session)),
+        result => saved(result, session, "the result of a tool"),
+    })
 }
 
 fn saved(result: Result<(), StoreError>, session: SessionId, what: &str) -> Task<Message> {

@@ -1,5 +1,6 @@
 //! Tools that models can call. Who offers them implements [`ToolRegistry`].
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -17,12 +18,25 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
-    const MAX_NAME: usize = 64;
-
     /// Every provider accepts such a name: `^[a-zA-Z0-9_-]{1,64}$`.
     pub fn has_valid_name(&self) -> bool {
-        let is_valid = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
-        (1..=Self::MAX_NAME).contains(&self.name.len()) && self.name.bytes().all(is_valid)
+        valid_name(&self.name) == self.name
+    }
+}
+
+const MAX_NAME: usize = 64;
+
+/// What to send for the name of a call in the history: models make up names which
+/// providers refuse.
+pub(crate) fn valid_name(name: &str) -> Cow<'_, str> {
+    let is_valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if name.is_empty() {
+        "unknown".into()
+    } else if name.len() <= MAX_NAME && name.chars().all(is_valid) {
+        name.into()
+    } else {
+        let valid = name.chars().map(|c| if is_valid(c) { c } else { '_' });
+        valid.take(MAX_NAME).collect::<String>().into()
     }
 }
 

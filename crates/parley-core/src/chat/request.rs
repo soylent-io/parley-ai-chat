@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::domain::{AttachmentId, Message, MessagePart, ResultContent, Role, SessionSettings};
 use crate::llm::{Capabilities, ChatMessage, ChatRequest, Part, effective_params};
-use crate::tools::ToolSpec;
+use crate::tools::{ToolSpec, valid_name};
 
 /// Of a call or a result sent as text, in bytes.
 const MAX_INPUT_TEXT: usize = 2 * 1024;
@@ -111,7 +111,7 @@ impl Builder<'_> {
                 let is_same = message.model.as_deref() == Some(self.model);
                 Part::ToolUse {
                     id: id.clone(),
-                    name: name.clone(),
+                    name: valid_name(name).into_owned(),
                     input: match invalid_input {
                         Some(_) => Value::Object(serde_json::Map::default()),
                         None => input.clone(),
@@ -141,7 +141,7 @@ impl Builder<'_> {
         }
         let parts = results.map(|(id, name, content, is_error)| Part::ToolResult {
             tool_use_id: id.to_owned(),
-            name: name.to_owned(),
+            name: valid_name(name).into_owned(),
             content,
             is_error,
         });
@@ -343,6 +343,30 @@ mod tests {
         for (model, signatures) in [("m", &["sig-1"][..]), ("other", &[])] {
             let request = request(model, true, &[spec()], &history);
             assert_eq!(request.messages[0].parts, [sent_call("1", signatures)]);
+        }
+    }
+
+    #[test]
+    fn made_up_names_are_sent_valid() {
+        let long = "a".repeat(65);
+        for (name, expected) in [
+            ("get weather", "get_weather"),
+            ("functions.fínd", "functions_f_nd"),
+            ("", "unknown"),
+            (&long, &long[..64]),
+        ] {
+            let mut made_up = call("1", None);
+            let MessagePart::ToolUse { name: called, .. } = &mut made_up else {
+                unreachable!();
+            };
+            name.clone_into(called);
+            let history = [reply(MessageStatus::Complete, vec![made_up])];
+            let request = request("m", true, &[spec()], &history);
+            let names = request.messages.iter().map(|m| match &m.parts[..] {
+                [Part::ToolUse { name, .. } | Part::ToolResult { name, .. }] => name.as_str(),
+                other => panic!("{other:?}"),
+            });
+            assert_eq!(names.collect::<Vec<_>>(), [expected, expected]);
         }
     }
 

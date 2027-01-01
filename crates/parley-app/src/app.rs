@@ -1028,6 +1028,7 @@ impl App {
     }
 
     fn close_dialog(&mut self, choice: Choice) -> Vec<Effect> {
+        self.chat.cards_moved();
         match (self.dialog.take(), choice) {
             (Some(dialog), Choice::Confirm) => self.update(dialog.on_confirm),
             // Back to the message being edited.

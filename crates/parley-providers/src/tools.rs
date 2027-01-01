@@ -1,6 +1,6 @@
 //! Tools, calls and results between Parley and genai. Pure.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use genai::ModelIden;
 use genai::chat::{
@@ -8,7 +8,7 @@ use genai::chat::{
     ToolResponse,
 };
 use parley_core::endpoint::PresetId;
-use parley_core::llm::{ChatEvent, ErrorKind, Part, ProviderError};
+use parley_core::llm::{ChatEvent, ChatMessage, ErrorKind, Part, ProviderError};
 use parley_core::tools::ToolSpec;
 use serde_json::{Map, Value};
 
@@ -61,7 +61,8 @@ pub(crate) fn call_parts(
 }
 
 /// One message per result: genai sends only the last one of a message to Ollama.
-/// Results are only text, so images follow in a message of the user.
+/// Results are only text, so images follow in messages of the user, one per result:
+/// genai sends the texts of a message to Ollama apart from its images.
 pub(crate) fn result_messages(results: Vec<Part>) -> Result<Vec<GenaiMessage>, ProviderError> {
     let mut messages = Vec::new();
     let mut images = Vec::new();
@@ -76,7 +77,7 @@ pub(crate) fn result_messages(results: Vec<Part>) -> Result<Vec<GenaiMessage>, P
             return Err(ErrorKind::Unsupported.into());
         };
         let mut texts = Vec::new();
-        let mut is_first_image = true;
+        let mut files = Vec::new();
         for part in content {
             match part {
                 Part::Text(text) => texts.push(text),
@@ -85,14 +86,17 @@ pub(crate) fn result_messages(results: Vec<Part>) -> Result<Vec<GenaiMessage>, P
                         texts.push(text);
                         continue;
                     }
-                    if std::mem::take(&mut is_first_image) {
-                        images.push(ContentPart::Text(format!("Images returned by {name}:")));
+                    if files.is_empty() {
+                        files.push(ContentPart::Text(format!("Images returned by {name}:")));
                         texts.push("The images follow.".into());
                     }
-                    images.push(binary(attachment));
+                    files.push(binary(attachment));
                 }
                 _ => return Err(ErrorKind::Unsupported.into()),
             }
+        }
+        if !files.is_empty() {
+            images.push(GenaiMessage::user(MessageContent::from_parts(files)));
         }
         let mut text = texts.join("\n");
         if text.trim().is_empty() {
@@ -105,10 +109,34 @@ pub(crate) fn result_messages(results: Vec<Part>) -> Result<Vec<GenaiMessage>, P
         let response = ToolResponse::new(tool_use_id, text).with_fn_name(name);
         messages.push(GenaiMessage::from(response));
     }
-    if !images.is_empty() {
-        messages.push(GenaiMessage::user(MessageContent::from_parts(images)));
-    }
+    messages.extend(images);
     Ok(messages)
+}
+
+/// genai makes up such an id for Gemini (`call#name#0`).
+const MADE_UP: &str = "call#";
+
+/// Only genai's Gemini adapter knows the ids it made up. Others get ids that are
+/// short and have no special characters, which some of them require.
+pub(crate) fn replace_made_up_ids(messages: &mut [ChatMessage]) {
+    let mut ids = BTreeMap::new();
+    let mut count = 0;
+    for part in messages.iter_mut().flat_map(|message| &mut message.parts) {
+        match part {
+            Part::ToolUse { id, .. } if id.starts_with(MADE_UP) => {
+                count += 1;
+                let new = format!("gemini_{count}");
+                // A later reply may have the same id again.
+                ids.insert(std::mem::replace(id, new.clone()), new);
+            }
+            Part::ToolResult { tool_use_id, .. } => {
+                if let Some(new) = ids.get(tool_use_id) {
+                    tool_use_id.clone_from(new);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The tool calls of a reply while it streams.
@@ -159,8 +187,9 @@ impl Calls {
         Some(start)
     }
 
-    /// The complete calls, each announced before it if it was not.
-    pub(crate) fn end(&mut self, end: StreamEnd) -> Vec<ChatEvent> {
+    /// The complete calls, each announced before it if it was not. `is_cut`: the
+    /// reply was too long, so the last one may not be complete.
+    pub(crate) fn end(&mut self, end: StreamEnd, is_cut: bool) -> Vec<ChatEvent> {
         let mut events = Vec::new();
         let mut details = Vec::new();
         if !self.complete_chunks {
@@ -195,8 +224,15 @@ impl Calls {
                 }
             }
         }
-        for call in std::mem::take(&mut self.complete) {
-            let (input, invalid_input) = arguments(call.fn_arguments);
+        let calls = std::mem::take(&mut self.complete);
+        let last = calls.len().saturating_sub(1);
+        for (index, call) in calls.into_iter().enumerate() {
+            let has_none = matches!(&call.fn_arguments, Value::String(s) if s.trim().is_empty());
+            let (input, mut invalid_input) = arguments(call.fn_arguments);
+            if is_cut && index == last && has_none {
+                // Not a call without arguments: they did not come.
+                invalid_input = Some(String::new());
+            }
             let mut signatures = call.thought_signatures.unwrap_or_default();
             signatures.append(&mut details);
             events.push(ChatEvent::ToolCall {
@@ -220,11 +256,11 @@ impl Calls {
     /// chunk. It knows them by this form and does not send them back, so others
     /// must have it too.
     fn unique(&mut self, raw: &str, name: &str) -> String {
-        let made_up = raw.starts_with("call#");
+        let made_up = raw.starts_with(MADE_UP);
         let base = if raw.is_empty() { "call" } else { raw };
         let others = (1..).map(|n| {
             if made_up {
-                format!("call#{name}#{n}")
+                format!("{MADE_UP}{name}#{n}")
             } else {
                 format!("{base}_{n}")
             }
@@ -263,6 +299,7 @@ fn arguments(arguments: Value) -> (Value, Option<String>) {
 #[cfg(test)]
 mod tests {
     use parley_core::domain::AttachmentKind;
+    use parley_core::llm::Role;
     use serde_json::json;
 
     use super::*;
@@ -326,7 +363,7 @@ mod tests {
         // genai gives all signatures to the first call there.
         let all = call("call#a#0", "a", json!({}), Some("wrong"));
         assert_eq!(
-            calls.end(end(vec![ContentPart::ToolCall(all)])),
+            calls.end(end(vec![ContentPart::ToolCall(all)]), false),
             [
                 complete("call#a#0", "a", json!({"q": "call#a#0"}), &["s1"]),
                 complete("call#a#1", "a", json!({"q": "call#a#0"}), &[]),
@@ -352,7 +389,7 @@ mod tests {
             call("", "b", json!({}), None),
         ];
         assert_eq!(
-            calls.end(end(parts.map(ContentPart::ToolCall).into())),
+            calls.end(end(parts.map(ContentPart::ToolCall).into()), false),
             [
                 start("2", "c"),
                 start("call_2", "b"),
@@ -362,6 +399,48 @@ mod tests {
                 complete("call_2", "b", json!({}), &[]),
             ]
         );
+    }
+
+    #[test]
+    fn a_call_cut_before_its_arguments_is_invalid() {
+        let parts = || {
+            let call = |id| ContentPart::ToolCall(call(id, "a", "".into(), None));
+            vec![call("1"), call("2")]
+        };
+        for (is_cut, expected) in [(false, None), (true, Some(""))] {
+            let events = Calls::new(PresetId::Groq).end(end(parts()), is_cut);
+            let invalid = events.iter().filter_map(|event| match event {
+                ChatEvent::ToolCall { invalid_input, .. } => Some(invalid_input.as_deref()),
+                _ => None,
+            });
+            assert_eq!(invalid.collect::<Vec<_>>(), [None, expected]);
+        }
+    }
+
+    #[test]
+    fn made_up_ids_are_replaced() {
+        let step = |id: &str| {
+            let call = Part::ToolUse {
+                id: id.into(),
+                name: "a".into(),
+                input: json!({}),
+                signatures: vec![],
+            };
+            let result = Part::ToolResult {
+                tool_use_id: id.into(),
+                name: "a".into(),
+                content: vec![],
+                is_error: false,
+            };
+            [(Role::Assistant, call), (Role::Tool, result)].map(|(role, part)| ChatMessage {
+                role,
+                parts: vec![part],
+            })
+        };
+        let steps = |ids: [&str; 3]| ids.map(step).concat();
+        let mut messages = steps(["call#a#0", "x", "call#a#0"]);
+        replace_made_up_ids(&mut messages);
+        assert_eq!(messages, steps(["gemini_1", "x", "gemini_2"]));
     }
 
     #[test]
@@ -397,7 +476,7 @@ mod tests {
             (PresetId::OpenRouter, &[text.as_str()][..]),
             (PresetId::Custom, &[]),
         ] {
-            let events = Calls::new(preset).end(end(parts()));
+            let events = Calls::new(preset).end(end(parts()), false);
             assert_eq!(events[2], complete("1", "a", json!({}), signatures));
             assert_eq!(events[3], complete("2", "a", json!({}), &[]));
         }
@@ -444,6 +523,7 @@ mod tests {
             result("1", vec![text("x"), image(), text("y"), image()], false),
             result("2", vec![text("no")], true),
             result("3", vec![], false),
+            result("4", vec![image()], false),
         ])
         .unwrap();
         let shown: Vec<_> = messages
@@ -468,7 +548,9 @@ mod tests {
                 vec!["1 x\nThe images follow.\ny"],
                 vec!["2 Error: no"],
                 vec!["3 (no output)"],
+                vec!["4 The images follow."],
                 vec!["Images returned by a:", image, image],
+                vec!["Images returned by a:", image],
             ]
         );
     }

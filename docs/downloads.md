@@ -41,7 +41,9 @@ Attachments go into the folder `<chat>_files` next to the file, which links to t
     "role": "assistant", "created_at": "…", "status": "complete", "error": null,
     "model": "…", "text": "…", "thinking": null,
     "usage": {"input_tokens": 12, "output_tokens": 34},
-    "attachments": [{"name": "…", "media_type": "…", "size": 1, "sha256": "…", "path": "…"}]
+    "attachments": [{"name": "…", "media_type": "…", "size": 1, "sha256": "…", "path": "…"}],
+    "tool_calls": [{"id": "…", "name": "…", "arguments": {}, "invalid_arguments": null}],
+    "tool_results": [{"call_id": "…", "outcome": "ok", "is_error": false, "content": [{"type": "text", "text": "…"}]}]
   }]
 }
 ```

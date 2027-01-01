@@ -108,6 +108,11 @@ impl ToolLoop {
             );
             return Some(self.answered(denied, tools));
         }
+        if !tools.iter().any(|tool| tool.spec.name == call.name) {
+            // Gone while the card was asking.
+            let unknown = failed(&call.id, UNKNOWN, ToolOutcome::NotRun);
+            return Some(self.answered(unknown, tools));
+        }
         let next = Next::Run(call.clone());
         self.is_running = true;
         Some(Progress {
@@ -161,7 +166,7 @@ impl ToolLoop {
             let refused = if let Some(raw) = invalid {
                 Some(invalid_arguments(raw))
             } else if tool.is_none() || !self.offered.iter().any(|spec| spec.name == call.name) {
-                Some("Unknown tool".to_owned())
+                Some(UNKNOWN.to_owned())
             } else {
                 None
             };
@@ -198,6 +203,7 @@ impl ToolLoop {
 }
 
 const STOPPED: &str = "Stopped by the user";
+const UNKNOWN: &str = "Unknown tool";
 
 /// Results for a reply that was stopped before its calls could run.
 pub fn stopped_results(reply: &Message) -> Vec<MessagePart> {

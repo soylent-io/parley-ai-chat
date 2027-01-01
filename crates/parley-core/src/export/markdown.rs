@@ -38,8 +38,7 @@ pub fn session_markdown(export: &SessionExport, paths: &BTreeMap<AttachmentId, S
             ));
         }
         sections.extend(text(message));
-        let calls = called_tools(message);
-        sections.extend(calls.map(|name| format!("_Tool call: {}_", escaped(&in_line(name)))));
+        sections.extend(calls(message));
         let files = export.attachments_of(message);
         sections.extend(files.map(|file| link(file, paths.get(&file.id))));
         sections
@@ -55,8 +54,13 @@ pub fn message_markdown<'a>(
 ) -> String {
     let names = attachments.into_iter().map(attachment_name);
     let names = names.map(|name| format!("Attachment: {}", escaped(&name)));
-    let sections: Vec<_> = text(message).into_iter().chain(names).collect();
+    let sections = text(message).into_iter().chain(calls(message)).chain(names);
+    let sections: Vec<_> = sections.collect();
     sections.join("\n\n") + "\n"
+}
+
+fn calls(message: &Message) -> impl Iterator<Item = String> {
+    called_tools(message).map(|name| format!("_Tool call: {}_", escaped(&in_line(name))))
 }
 
 fn text(message: &Message) -> Option<String> {
@@ -247,6 +251,8 @@ _Failed: Cannot reach it. (timeout)_
             "What is *this*?\n\nAttachment: my shot.png\n\nAttachment: notes.txt\n"
         );
         assert_eq!(message_markdown(&export.messages[1], []), "A **parser**.\n");
+        let call = message_markdown(&samples::tool_turn()[1], []);
+        assert!(call.starts_with("_Tool call: files"), "{call}");
     }
 
     #[test]

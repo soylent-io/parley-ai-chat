@@ -372,11 +372,13 @@ impl StoreInner {
     }
 
     pub fn save_tool_results(&mut self, message: &Message) -> Result<()> {
+        let now = self.clock.now();
         let tx = self.transaction()?;
         if !replace_content(&tx, message.id, &message.parts, &message.attachments)? {
             insert(&tx, message)?;
             link_attachments(&tx, message.id, &message.attachments)?;
         }
+        touch_session(&tx, message.session_id, now)?;
         tx.commit()?;
         Ok(())
     }

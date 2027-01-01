@@ -32,7 +32,7 @@ pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> El
     let name = visible(&name).replace('\n', "\\n").replace('\t', "\\t");
     let title = if is_asking {
         // In full.
-        body(name).boxed()
+        body(name.clone()).boxed()
     } else {
         let arrow = if is_open { "▾" } else { "▸" };
         let title = body(format!("{arrow} {name}"))
@@ -66,7 +66,7 @@ pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> El
         };
         column![arguments, result].spacing(STYLE.spacing)
     });
-    let buttons = is_asking.then(|| approval(id, call));
+    let buttons = is_asking.then(|| approval(id, call, &name));
     container(column![header, details, buttons].spacing(STYLE.spacing))
         .padding([6.0, 10.0])
         .width(Length::Fill)
@@ -82,9 +82,10 @@ fn toggle(message: MessageId, call: &str, part: CardPart) -> Message {
     Message::Chat(Action::ToggleCard(message, call.to_owned(), part))
 }
 
-fn approval<'a>(message: MessageId, call: &str) -> Element<'a, Message> {
+/// Long arguments may have moved the title out of view, so the name is repeated.
+fn approval<'a>(message: MessageId, call: &str, name: &str) -> Element<'a, Message> {
     let decide = |decision| Message::Chat(Action::DecideCall(message, call.to_owned(), decision));
-    row![
+    let buttons = row![
         small_button("Allow once").on_press(decide(Decision::AllowOnce)),
         small_button("Always allow for this tool")
             .style(secondary)
@@ -94,8 +95,10 @@ fn approval<'a>(message: MessageId, call: &str) -> Element<'a, Message> {
             .on_press(decide(Decision::Deny)),
     ]
     .spacing(STYLE.spacing)
-    .wrap()
-    .boxed()
+    .wrap();
+    column![body(format!("Run “{name}”?")), buttons]
+        .spacing(STYLE.spacing)
+        .boxed()
 }
 
 fn state_label(state: &CardState<'_>) -> Cow<'static, str> {
@@ -210,9 +213,11 @@ fn visible(text: &str) -> Cow<'_, str> {
 fn is_hidden(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
         || matches!(c,
-            '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180e}'
-            | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-            | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 #[cfg(test)]
@@ -226,6 +231,7 @@ mod tests {
             ("a\u{202e}b", "a\\u{202e}b"),
             ("\u{200b}\u{1b}[2m\r", "\\u{200b}\\u{1b}[2m\\u{d}"),
             ("x\u{e0041}", "x\\u{e0041}"),
+            ("x\u{fe01}\u{2800}", "x\\u{fe01}\\u{2800}"),
         ] {
             assert_eq!(visible(text), expected);
         }

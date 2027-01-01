@@ -13,8 +13,14 @@ use serde_json::Value;
 use crate::errors::{Failure, blocked, classify_response};
 use crate::tools::Calls;
 
-/// Gemini could not write a call it can read itself, and sent nothing else.
-const BROKEN_CALL: [&str; 2] = ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL"];
+/// Gemini's calls failed, and it sent nothing else.
+const BROKEN_CALL: [&str; 5] = [
+    "MALFORMED_FUNCTION_CALL",
+    "MALFORMED_RESPONSE",
+    "MISSING_THOUGHT_SIGNATURE",
+    "TOO_MANY_TOOL_CALLS",
+    "UNEXPECTED_TOOL_CALL",
+];
 
 /// What one genai event means.
 #[derive(Debug, PartialEq)]
@@ -143,7 +149,8 @@ impl EventMapper {
             calls.is_some_and(|calls| calls.has_signature(signature))
         };
         let signature = signatures.find(|signature| !of_call(signature));
-        let calls = self.calls.as_mut().map(|calls| calls.end(end));
+        let is_cut = stop_reason == StopReason::MaxTokens;
+        let calls = self.calls.as_mut().map(|calls| calls.end(end, is_cut));
         let calls = calls.unwrap_or_default();
         // Some servers report the usual end.
         let stop_reason = match stop_reason {

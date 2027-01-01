@@ -20,7 +20,7 @@ use parley_core::llm::{
 use serde_json::{Map, Value, json};
 
 use crate::preset::{PresetInfo, gemini_version, has_think_tags};
-use crate::tools::{call_parts, genai_tools, result_messages};
+use crate::tools::{call_parts, genai_tools, replace_made_up_ids, result_messages};
 
 /// Reasoning models can be silent for minutes.
 const READ_TIMEOUT: Duration = Duration::from_secs(300);
@@ -174,7 +174,7 @@ fn gemini_effort(effort: Option<ReasoningEffort>) -> GenaiEffort {
 }
 
 pub(crate) fn to_genai_request(
-    request: ChatRequest,
+    mut request: ChatRequest,
     capabilities: &Capabilities,
     preset: &PresetInfo,
 ) -> Result<GenaiRequest, ProviderError> {
@@ -188,6 +188,9 @@ pub(crate) fn to_genai_request(
         (None, system)
     };
 
+    if preset.id != PresetId::Gemini {
+        replace_made_up_ids(&mut request.messages);
+    }
     let tools = genai_tools(request.tools)?;
     let mut messages = Vec::with_capacity(request.messages.len());
     for message in request.messages {
@@ -199,8 +202,7 @@ pub(crate) fn to_genai_request(
         for part in message.parts {
             match part {
                 Part::Text(text) if text.is_empty() => {}
-                Part::Text(text) if message.role == Role::User => add_text(&mut parts, text),
-                Part::Text(text) => parts.push(ContentPart::Text(text)),
+                Part::Text(text) => add_text(&mut parts, text),
                 Part::Attachment(attachment) => match file_text(&attachment) {
                     Some(text) => add_text(&mut parts, text),
                     None => parts.push(binary(attachment)),
