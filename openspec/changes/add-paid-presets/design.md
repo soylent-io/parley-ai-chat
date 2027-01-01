@@ -22,7 +22,7 @@ genai facts were checked against the `genai` 0.7.6 source (crates.io, 2026-12-01
 | DeepSeek | `DeepSeek` (OpenAI pass-through with managed thinking), `https://api.deepseek.com` | Off → `thinking: {type: disabled}`; a level → `thinking: {type: enabled}` + `reasoning_effort`; parses `reasoning_content` | clamp levels to `low`/`high`/`max` via capabilities |
 | Qwen | `QwenCloud` (International, `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`) or `Aliyun` (China, `https://dashscope.aliyuncs.com/compatible-mode/v1`); plain OpenAI pass-through | parses `reasoning_content`, usage | no `reasoning_effort` (DashScope uses `enable_thinking`); `extra_body: {"enable_thinking": bool}` when the session sets reasoning |
 
-`PresetInfo` rows: key required; `key_url` `https://platform.openai.com/api-keys`, `https://platform.deepseek.com/api_keys`, `https://modelstudio.console.alibabacloud.com/` (region-specific console, *verify*); `free_hint` "Paid API, billed by usage."
+`PresetInfo` rows: key required; `key_url` `https://platform.openai.com/api-keys`, `https://platform.deepseek.com/api_keys`, `https://modelstudio.console.alibabacloud.com/` (region-specific console, *verify*); `cost_hint` "Paid API, billed by usage."
 
 **Qwen regions.** Keys are region-bound, so `Endpoint.qwen_region` (`International` | `China`) picks base URL and adapter kind, and changing the region clears the verified state.
 
