@@ -12,7 +12,7 @@ With `PARLEY_PROFILE_DIR=<dir>` it is `<dir>/data/`.
 
 | Path in it | Contents |
 |---|---|
-| `parley.sqlite3` | SQLite database: chats, messages, attachment names and types, the providers' model lists, and an index of the message text for the search. While Parley runs, and after a crash, recent changes are in `parley.sqlite3-wal`, which belongs to exactly this file; `parley.sqlite3-shm` belongs to it. |
+| `parley.sqlite3` | SQLite database: chats, messages, attachment names and types, the providers' model lists, the tools of MCP servers, and an index of the message text for the search. While Parley runs, and after a crash, recent changes are in `parley.sqlite3-wal`, which belongs to exactly this file; `parley.sqlite3-shm` belongs to it. |
 | `parley.lock` | Empty; locked while Parley runs. |
 | `attachments/<sha256>` | Contents of attached files, named by their SHA-256. A file attached several times is stored once. |
 

@@ -1,0 +1,62 @@
+# MCP servers
+
+[MCP](https://modelcontextprotocol.io) servers give models tools, for example to read files or to use a service. Add them in Settings → MCP servers. How calls and approvals work in a chat: [tools.md](tools.md).
+
+## Add a server
+
+**Add a server…** asks for:
+
+| | |
+|---|---|
+| Name | Shown on the cards, and the first part of the names the model sees: tool `search` of "GitHub" is `github__search` |
+| Local command | The command line, as in a terminal: `npx -y @modelcontextprotocol/server-filesystem ~/Documents`. No shell runs it, so `$HOME`, pipes and `&&` do not work; `~/` does |
+| Folder | Where the command runs; your home folder if empty |
+| Environment variables | Those marked **Secret** are kept in the OS keychain. Names with KEY, TOKEN, SECRET, PASSWORD or AUTH are marked by themselves |
+| HTTP | The URL of a server that speaks Streamable HTTP. The values of all headers are kept in the keychain |
+| Start | On first use, or when Parley starts |
+| Time limit of a call | 120 s by default; a call that reports progress may take longer, up to 30 minutes |
+| Enabled in chats | Chats can say otherwise in their Tools panel |
+
+**Test connection** starts the server, lists its tools and stops it again if it did not run.
+
+Not supported: servers that only speak the older HTTP+SSE transport, and servers that need a sign-in in the browser.
+
+## Import
+
+**Import…** reads the `mcpServers` JSON of Claude Desktop and other apps, pasted or from a file. Choose which of the servers to add. Nothing runs by importing.
+
+Claude Desktop's file is `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS and `%APPDATA%\Claude\claude_desktop_config.json` on Windows.
+
+## Before a command runs
+
+A local server is a program that runs with your rights: it can read and change your files. Parley shows its full command line, folder and the names of its variables before it runs for the first time, and again after any of these changed. **Cancel** leaves it stopped.
+
+"Always allow" for a tool also ends when the command, folder or names of variables, or the URL or names of headers, change.
+
+## Tools
+
+**Tools** below a server lists what it offers:
+
+- The checkbox offers the tool to models, in all chats that do not say otherwise.
+- **Always allow** runs it without asking. **Allow all** does so for all tools the server has now; new ones ask.
+- "Says it only reads" and "says it may delete or overwrite" come from the server. Parley does not check them.
+
+In a chat, **Tools** in the chat's menu opens a panel to turn servers and tools on and off for this chat. A change applies from the model's next step. More than 64 tools make requests large, and many models choose worse among them.
+
+## Starting, stopping and failures
+
+- Servers keep running when the window is closed and end when Parley quits.
+- The list of tools is remembered, so a server starts only when one of its tools is called. If the list is not known yet, the first message waits for it.
+- A server that ends by itself is started again after 1, 2, 4, 8 and 16 seconds, then it is **Failed**. **Restart** tries again.
+- A call that was running when the server ended, or that took too long, fails; the model is told that the tool may have run.
+- Results are cut off after 100 KB of text. Images up to 5 MB, at most 5 per result, are kept; other files are left out.
+
+## Log
+
+**Log** shows the last 200 lines the server wrote to its error output. They are also in Parley's log file, each cut off after 500 characters. Values of secret variables and headers are replaced by `***`, but anything else the server writes is there as it is.
+
+## "Command not found"
+
+Apps started from the Dock or a desktop menu do not get the `PATH` of your terminal. On macOS and Linux Parley asks your login shell for it once per run, and if that takes more than 3 seconds uses `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `~/.cargo/bin` besides the system's. The error names the folders that were searched. If yours is missing, for example with `nvm` or `mise`, use the full path of the command, and restart Parley after changing your shell's configuration.
+
+On Windows the `PATH` of your account is used; `npx` finds `npx.cmd`. A `\` in a command line is a plain character there.
