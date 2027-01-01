@@ -29,17 +29,16 @@ pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> El
     // Nobody allows what they did not see.
     let is_asking = state == CardState::Asking;
     let is_open = is_asking || view.is_card_open(call, CardPart::Details);
-    let title = |label: String| {
-        body(label)
-            .wrapping(text::Wrapping::None)
-            .ellipsis(text::Ellipsis::End)
-    };
-    let name = visible(&name);
+    let name = visible(&name).replace('\n', "\\n").replace('\t', "\\t");
     let title = if is_asking {
-        title(name.into_owned()).boxed()
+        // In full.
+        body(name).boxed()
     } else {
         let arrow = if is_open { "▾" } else { "▸" };
-        button(title(format!("{arrow} {name}")))
+        let title = body(format!("{arrow} {name}"))
+            .wrapping(text::Wrapping::None)
+            .ellipsis(text::Ellipsis::End);
+        button(title)
             .style(button::text)
             .padding(0)
             .on_press(toggle(id, call, CardPart::Details))
@@ -56,8 +55,11 @@ pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> El
         .align_y(Alignment::Center);
     let details = is_open.then(|| {
         let arguments = view.arguments(call);
-        let arguments =
-            arguments.map(|text| section(view, call, CardPart::AllArguments, text.into()));
+        let arguments = arguments.map(|text| {
+            let part = CardPart::AllArguments;
+            let end = if is_asking { text.len() } else { PREVIEW };
+            section(view, call, part, text.into(), end)
+        });
         let result = match state {
             CardState::Ended(_, content) => Some(result(open, view, call, content)),
             _ => None,
@@ -141,26 +143,27 @@ fn result<'a>(
         _ => texts.join("\n").into(),
     };
     let has_text = !text.is_empty() || files.is_empty();
-    let text = has_text.then(|| section(view, call, CardPart::AllResult, text));
+    let text = has_text.then(|| section(view, call, CardPart::AllResult, text, PREVIEW));
     column![text, attachments::sent(open, &files)]
         .spacing(STYLE.spacing)
         .boxed()
 }
 
 /// A text with its title, a copy button and, if it is long, one for the rest,
-/// which `part` stands for.
+/// which `part` stands for. `preview`: how much is always shown.
 fn section<'a>(
     view: &'a MessageView,
     call: &'a str,
     part: CardPart,
     content: Cow<'a, str>,
+    preview: usize,
 ) -> Column<Element<'a, Message>> {
     let (title, hint) = match part {
         CardPart::AllResult => ("Result", "Copy result"),
         CardPart::AllArguments | CardPart::Details => ("Arguments", "Copy arguments"),
     };
     let shows_all = view.is_card_open(call, part);
-    let end = content.floor_char_boundary(PREVIEW);
+    let end = content.floor_char_boundary(preview);
     let is_long = end < content.len();
     let shown = if shows_all {
         &content[..]

@@ -1321,7 +1321,7 @@ impl App {
         let scope = self.unsaved.map_or(scope, |unsaved| unsaved.max(scope));
         let command = match (scope, self.settings.window) {
             (SaveScope::Window, Some(window)) => Command::SaveWindow(window),
-            _ => Command::SaveSettings(self.settings.clone()),
+            _ => Command::SaveSettings(Box::new(self.settings.clone())),
         };
         self.save_error = None;
         let sent = self
@@ -2119,10 +2119,10 @@ mod tests {
         assert_eq!(app.theme(), Some(Theme::Dark));
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::SaveSettings(Settings {
+            Command::SaveSettings(Box::new(Settings {
                 theme: ThemePreference::Dark,
                 ..Settings::default()
-            })
+            }))
         );
         assert_eq!(
             app.update(Message::ThemeChanged(ThemePreference::System)),
@@ -2220,10 +2220,10 @@ mod tests {
         let mut rx = with_core(&mut app);
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::SaveSettings(Settings {
+            Command::SaveSettings(Box::new(Settings {
                 theme: ThemePreference::Dark,
                 ..Settings::default()
-            })
+            }))
         );
         assert_eq!(rx.try_recv().unwrap(), Command::Quit);
     }
@@ -3033,7 +3033,7 @@ mod tests {
         app.update(Message::Providers(providers::Message::ConfirmRemove));
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::SaveSettings(Settings::default())
+            Command::SaveSettings(Box::default())
         );
     }
 

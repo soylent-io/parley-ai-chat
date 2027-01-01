@@ -15,7 +15,7 @@ pub enum Command {
     /// Liveness probe; answered with a [`Event::State`] snapshot.
     Ping,
     /// Persist the settings.
-    SaveSettings(Settings),
+    SaveSettings(Box<Settings>),
     /// Persist only the main window geometry.
     SaveWindow(WindowGeometry),
     /// Finish pending work and stop.
@@ -171,7 +171,8 @@ mod tests {
             theme: ThemePreference::Dark,
             ..Settings::default()
         };
-        tx.send(Command::SaveSettings(settings.clone())).unwrap();
+        tx.send(Command::SaveSettings(Box::new(settings.clone())))
+            .unwrap();
         tx.send(Command::Quit).unwrap();
         assert!(matches!(events.next().await, Some(Event::Stopped)));
         assert!(events.next().await.is_none());
@@ -187,7 +188,7 @@ mod tests {
         let Some(Event::Ready(tx)) = events.next().await else {
             panic!("first event must be Ready");
         };
-        tx.send(Command::SaveSettings(Settings::default())).unwrap();
+        tx.send(Command::SaveSettings(Box::default())).unwrap();
         assert!(matches!(
             events.next().await,
             Some(Event::SaveFailed(SaveScope::Settings, _))

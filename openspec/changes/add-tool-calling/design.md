@@ -43,7 +43,7 @@ Facts relied on (checked 2026-12):
 ```rust
 #[async_trait]
 pub trait ToolRegistry: Send + Sync {
-    fn tools(&self, session: SessionId) -> Vec<ToolDef>;         // cached, sync
+    fn tools(&self, session: SessionId) -> Arc<[ToolDef]>;       // cached, sync; also called while drawing
     async fn call(&self, session: SessionId, name: &str, input: Value) -> Result<ToolOutput, ToolError>;
     fn set_approval(&self, name: &str, approval: Approval);       // "Always allow" (persisted by the implementation)
 }
@@ -65,30 +65,33 @@ Cancellation is dropping the `call` future (abort handle). `FakeToolRegistry` (f
 - **`Capabilities.tools`:** Gemini from the static table (`gemini-*` chat models and `gemma-4-*` true, older Gemma false); OpenRouter from `supported_parameters`; Groq true except `groq/compound*` and `allam-*`; Ollama from `/api/show` `tools`; Custom and unknown → true (the server's error is shown if wrong).
 
 ### Tool loop (`parley-core::chat::tool_loop`, pure state machine; app executes effects)
-Turn states: `Streaming(step)` → on `Done`: no tool calls → `Finished`; tool calls → for each call in order: `AwaitingApproval(call)` if policy `Ask` → `Running(call)` → result; after the last call the next `Streaming` step starts with the same snapshot. The step's `Tool` message is inserted with the first result and updated after each further one, so a crash keeps every result already produced. `ActiveReply` (change 8, registered in the `InFlight` registry of change 3) holds the whole turn, so Stop, session switches and Dock mode treat a turn like a reply.
+Turn states: `Streaming(step)` → on `Done`: no tool calls → `Finished`; tool calls → for each call in order: `AwaitingApproval(call)` if policy `Ask` → `Running(call)` → result; after the last call the next `Streaming` step starts with the same snapshot. Calls behind the current one show "Waiting". The step's `Tool` message is inserted with the first result and updated after each further one, so a crash keeps every result already produced. `ActiveReply` (change 8, registered in the `InFlight` registry of change 3) holds the whole turn, so Stop, session switches and Dock mode treat a turn like a reply.
 - Assistant text and tool calls of one step are one assistant message (own usage and model).
-- Approval: card shows arguments and **Allow once / Always allow for this tool / Deny**. Always allow calls `registry.set_approval` and runs. Deny → result `is_error`, "The user denied this tool call.", outcome `Denied`; the loop continues so the model can react.
+- Approval: card shows arguments and **Allow once / Always allow for this tool / Deny**. Always allow calls `registry.set_approval` and runs. Deny → result `is_error`, "The user denied this tool call.", outcome `Denied`; the loop continues so the model can react. Decisions in the first half second after a card starts to ask are ignored, so a double click does not answer the next card.
 - Calls run sequentially in model order (approvals one at a time, deterministic results order).
 - Tool errors (`ToolError`, or `ToolOutput.is_error`) → `is_error` result with the error text; the loop continues.
 - `invalid_input` → not run, `is_error` "Arguments were not valid JSON: <parse error>".
-- A call to a name not offered in this turn → not run, `is_error` "Unknown tool".
-- Limit: `tools.max_calls_per_turn` (settings, default 25, 1–200). When reached, remaining calls of the step get `is_error` "Not run: tool call limit reached" (outcome `LimitReached`) and the turn ends with a **Continue** button that starts a new step with a fresh budget.
+- Each step offers what the registry has when it starts (change 18: changes apply from the next step). A call to a name not offered in its step, or gone since → not run, `is_error` "Unknown tool".
+- Limit: `tools.max_calls_per_turn` (settings, default 25, 1–200). Every call counts, also denied and invalid ones, so a model that only makes mistakes ends too. When reached, remaining calls of the step get `is_error` "Not run: tool call limit reached" (outcome `LimitReached`) and the turn ends with a **Continue** button that starts a new step with a fresh budget. Continue is also offered when Parley ended between the results and the next step.
 - `StopReason::MaxTokens` with calls → calls with valid input run, cut-off calls get the invalid-input error, and the loop proceeds.
-- Stop: aborts the stream, the pending approval or the running call (dropping the future); every unresolved call of the step gets `is_error` "Stopped by the user" (outcome `Stopped`) and the turn ends. A failed step keeps change 8's Retry, which resends the history and so continues the loop.
+- Stop: aborts the stream, the pending approval or the running call (dropping the future); every unresolved call of the step gets `is_error` "Stopped by the user" (outcome `Stopped`) and the turn ends. A failed step keeps change 8's Retry, which replaces only the failed step, resends the history and so continues the loop.
 - Send is replaced by Stop for the whole turn; the next user message starts a new turn.
 
 ### Chat view
 - Tool messages are not rendered as rows; each `ToolUse` part renders a card in its assistant message, joined with its result by `tool_use_id`.
-- Card (collapsed by default, expanded while awaiting approval): tool display name, status (Waiting for approval · Running… elapsed · Done · Error · Denied · Stopped · Not run), chevron. Expanded: arguments as pretty JSON code block, result text (first 4 KB, "Show all"), image thumbnails (change 9's thumbnail view when present, else file chip), Copy buttons for arguments and result.
+- Card (collapsed by default, expanded while awaiting approval): tool display name, status (Waiting for approval · Running… elapsed · Done · Error · Denied · Stopped · Not run), chevron. Expanded: arguments as pretty JSON code block, result text (arguments and result up to 4 KB each, then "Show all"; while the card asks, the name and the arguments are shown in full), image thumbnails (change 9's thumbnail view when present, else file chip), Copy buttons for arguments and result. Characters that hide or reorder text are shown as codes, so that the user sees what they allow.
 - Hint above the composer when the registry offers tools for the session but `capabilities.tools` is false: "<model> does not support tools; tools are off for this chat."
 - The text of a card can be selected like the text around it; its buttons do not start a selection.
 - Running state ticks once per second only while a call runs (idle CPU stays ~0% otherwise).
 
 ### Model picker (change 11)
-Models whose `capabilities.tools` is true show a small tools icon in the list. When the session has tools available and the selected model lacks tool support, the picker shows "No tools" next to the model and the composer hint applies; the switch is not blocked, earlier tool calls are sent as text (flattening). A running tool turn keeps its model and parameters for all steps (turn snapshot); a switch applies from the next user message.
+Models whose `capabilities.tools` is true are marked "Tools" in the list. When the session has tools available and the selected model lacks tool support, the picker shows "No tools" next to the model and the composer hint applies; the switch is not blocked, earlier tool calls are sent as text (flattening). A running tool turn keeps its model and parameters for all steps (turn snapshot); a switch applies from the next user message.
 
 ### Edit and regenerate (change 13)
 Change 13 already removes whole replies (everything after a user message up to the next one), so tool steps and `Tool` messages are removed with their reply and no `ToolUse` is left without its result. This change adds: confirmation counts exclude `Tool` messages (they are not rows); deleted `Tool` messages take their result images to attachment GC; "reply active" includes awaiting approval and running a tool; a regenerated reply does not replay earlier calls, its new calls go through approval again (Always allow tools run without asking, documented).
+
+### Export
+Markdown and PDF name the tools a reply called; `Tool` messages appear only with their images. JSON has everything.
 
 ## Risks / Trade-offs
 

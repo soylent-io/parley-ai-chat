@@ -601,6 +601,25 @@ async fn text_is_selected_across_cards() {
 }
 
 #[tokio::test]
+async fn nothing_is_hidden_while_a_card_asks() {
+    let mut f = Fixture::with_tools(&["find"]).await;
+    f.ask("Hello").await;
+    let long = "x".repeat(5000);
+    f.answer_calls(&[("find", json!({"q": long}))]);
+    f.until_states(&["Asking"]).await;
+    let all = format!("{{\n  \"q\": \"{long}\"\n}}");
+    assert!(f.finds(&all));
+    // The buttons are further down.
+    f.clock.advance(TOO_EARLY);
+    let reply = f.last().message.id;
+    f.act(Action::DecideCall(reply, "1".into(), Decision::Deny));
+    f.requested().await;
+    f.finish_reply("Ok.").await;
+    f.press_button("▸ Fake: find");
+    assert!(!f.finds(&all) && f.finds("Show all (917 B more)"));
+}
+
+#[tokio::test]
 async fn model_without_tools() {
     let model = |id, tools| {
         let capabilities = Capabilities {

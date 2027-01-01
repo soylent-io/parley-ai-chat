@@ -34,5 +34,5 @@
 
 ## 6. Model picker and editing
 
-- [ ] 6.1 Add the tools icon and "No tools" mark to change 11's picker from `capabilities.tools`; verify `update()` tests for the scenarios in `specs/model-selection/spec.md` incl. a switch during a tool turn
+- [ ] 6.1 Add the "Tools" and "No tools" marks to change 11's picker from `capabilities.tools`; verify `update()` tests for the scenarios in `specs/model-selection/spec.md` incl. a switch during a tool turn
 - [ ] 6.2 Extend change 13's `plan_edit`/`plan_regenerate` (counts without `Tool` messages, active reply includes approval and running tool); verify unit tests for a reply with two tool steps (no orphan `ToolUse`/`ToolResult`) and `update()` tests with `FakeToolRegistry` that a regenerated tool reply asks for approval again
