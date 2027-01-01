@@ -2,16 +2,16 @@
 
 ## Purpose
 
-Lets models call tools in every provider: tool definitions and streamed tool calls in both wire protocols, tool messages in the history, a tool loop gated by user approval, and tool calls shown in the chat.
+Lets models call tools in every provider: tool definitions and streamed tool calls in each provider's protocol, tool messages in the history, a tool loop gated by user approval, and tool calls shown in the chat.
 
 ## ADDED Requirements
 
 ### Requirement: Tool definitions in requests
 When the session's model supports tools and tools are available for the session, each request SHALL include their name, description and JSON Schema in the protocol's native form. When the model does not support tools, no tools SHALL be sent and the chat SHALL show a hint that tools are off for this model.
 
-#### Scenario: Anthropic request with tools
-- **WHEN** a request to an Anthropic model is built with one tool
-- **THEN** the body has `tools: [{name, description, input_schema}]` and no `tool_choice`
+#### Scenario: Gemini request with tools
+- **WHEN** a request to a Gemini model is built with one tool
+- **THEN** the body has the tool in `functionDeclarations` with its name, description and parameters
 
 #### Scenario: OpenAI-compatible request with tools
 - **WHEN** a request to an OpenAI-compatible endpoint is built with one tool
@@ -24,9 +24,9 @@ When the session's model supports tools and tools are available for the session,
 ### Requirement: Streamed tool calls
 Tool calls SHALL be delivered as one tool call event per call with id, name and complete JSON input, assembled from streamed argument fragments, preceded by a start event as soon as the tool name is known. A reply that ends to run tools SHALL report stop reason tool use. Arguments that are not valid JSON SHALL be delivered as an invalid call, not as an error of the stream.
 
-#### Scenario: Anthropic tool use
-- **WHEN** the stream has a `tool_use` block whose `input_json_delta` fragments are `{"q":` and `"rust"}` and stop reason `tool_use`
-- **THEN** the stream yields a tool call start, a tool call with input `{"q":"rust"}`, and done with stop reason tool use
+#### Scenario: Gemini function call
+- **WHEN** the stream has a `functionCall` part with args `{"q":"rust"}` and a `thoughtSignature`
+- **THEN** the stream yields a tool call start, a tool call with input `{"q":"rust"}` and its signature, and done with stop reason tool use
 
 #### Scenario: OpenAI argument deltas
 - **WHEN** chunks carry `tool_calls` for index 0 and 1 with arguments split over several chunks and `finish_reason: "tool_calls"`
@@ -41,11 +41,11 @@ Tool calls SHALL be delivered as one tool call event per call with id, name and 
 - **THEN** its input is `{}`
 
 ### Requirement: Tool messages in the history
-Tool results SHALL be stored as one tool message per assistant step, holding one result per call with content and an error flag, and SHALL be sent back in the protocol's native form: Anthropic `tool_result` blocks in the next user message before any text, OpenAI-compatible `role: tool` messages with `tool_call_id`. Every tool call in a request's history MUST have a result; calls without one SHALL be sent with an error result saying the call was not run.
+Tool results SHALL be stored as one tool message per assistant step, holding one result per call with content and an error flag, and SHALL be sent back in the protocol's native form: Gemini `functionResponse` parts in one user turn, OpenAI-compatible `role: tool` messages with `tool_call_id`. Every tool call in a request's history MUST have a result; calls without one SHALL be sent with an error result saying the call was not run.
 
-#### Scenario: Results sent back to Anthropic
+#### Scenario: Results sent back to Gemini
 - **WHEN** an assistant step called two tools and both results are stored
-- **THEN** the next request has one user message with two `tool_result` blocks in call order
+- **THEN** the next request has one user turn with two `functionResponse` parts in call order
 
 #### Scenario: Results sent back to OpenAI-compatible
 - **WHEN** an assistant step called two tools and both results are stored
@@ -59,16 +59,16 @@ Tool results SHALL be stored as one tool message per assistant step, holding one
 - **WHEN** a session with earlier tool calls switches to a model without tool support
 - **THEN** earlier tool calls and results are sent as plain text and the request has no tool blocks
 
-### Requirement: Thinking kept across tool steps
-On Anthropic endpoints, signed thinking blocks of each assistant step SHALL be sent back unchanged before its tool calls for the rest of the turn, and all steps of a turn SHALL use the same model and parameters. When tools are sent, DeepSeek SHALL receive earlier reasoning as `reasoning_content`, and Qwen and Ollama SHALL receive the current turn's reasoning.
+### Requirement: Reasoning kept across tool steps
+All steps of a turn SHALL use the same model and parameters. A thought signature that Gemini attached to a tool call SHALL be stored with the call and sent back unchanged with it to the same model. When tools are sent, Ollama SHALL receive the current turn's reasoning.
 
-#### Scenario: Thinking before a tool call
-- **WHEN** an Anthropic step streamed signed thinking and a tool call, and the tool result is sent
-- **THEN** the next request's assistant message has the thinking block with its signature followed by the `tool_use` block
+#### Scenario: Gemini signature
+- **WHEN** a Gemini step called a tool with a `thoughtSignature` and the tool result is sent
+- **THEN** the next request's `functionCall` part has the same `thoughtSignature`
 
-#### Scenario: DeepSeek reasoning echo
-- **WHEN** a DeepSeek request with tools contains an earlier assistant reply that had reasoning
-- **THEN** that assistant message carries its `reasoning_content`
+#### Scenario: Model switched during a turn
+- **WHEN** the user picks another model while a tool turn runs
+- **THEN** the remaining steps of the turn use the model it started with
 
 ### Requirement: Approval before running
 A tool whose policy is Ask SHALL NOT run until the user chooses Allow once or Always allow for this tool; Deny SHALL send an error result saying the user denied the call and continue the turn. Always allow SHALL run the call and make the tool's policy Always allow. Tools with policy Always allow SHALL run without a prompt.

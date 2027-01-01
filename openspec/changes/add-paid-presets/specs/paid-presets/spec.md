@@ -57,3 +57,10 @@ After verification, each paid endpoint SHALL list its chat models; OpenAI lists 
 #### Scenario: OpenAI list
 - **WHEN** verification succeeds for an OpenAI endpoint
 - **THEN** a searchable list of its chat models is shown without embedding or audio models
+
+### Requirement: Reasoning sent back with tools
+When tools are sent, DeepSeek SHALL receive earlier reasoning as `reasoning_content`, and Qwen SHALL receive the current turn's reasoning.
+
+#### Scenario: DeepSeek reasoning echo
+- **WHEN** a DeepSeek request with tools contains an earlier assistant reply that had reasoning
+- **THEN** that assistant message carries its `reasoning_content`

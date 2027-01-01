@@ -8,15 +8,15 @@
 ## 2. Request building
 
 - [ ] 2.1 Extend `chat::build_request`: tools only when `capabilities.tools` and the registry offers tools, orphan closing with "Tool call was not run.", flattening when no tools are sent, turn snapshot of model and params; verify table-driven tests for each rule, incl. a stopped step and a model switch to a model without tools
-- [ ] 2.2 Map requests to genai (`Tool`s, capture options, assistant parts with paired `ReasoningContent`/`ThoughtSignature`, unsigned thinking dropped, redacted thinking as `Custom`, `ToolCall` parts, `invalid_input` as `{}`, `ToolResponse`s with `Error: ` prefix, result images as a following user message or placeholder, reasoning echo per preset only when tools are sent); verify table-driven unit tests on the built genai `ChatRequest`
-- [ ] 2.3 Verify the wire bodies genai produces from 2.2 with wiremock request matchers: Anthropic (thinking + signature before `tool_use`, `tool_result` blocks before text, a user image message after tool results accepted), OpenAI (`tool_calls`, `role: tool`), DeepSeek (`reasoning_content` incl. empty), Qwen and Ollama native; fix deviations inside the mapping (e.g. `Custom` parts)
+- [ ] 2.2 Map requests to genai (`Tool`s with schemas Gemini accepts, capture options, `ToolCall` parts with their signatures for the same model, `invalid_input` as `{}`, `ToolResponse`s with `Error: ` prefix, result images as a following user message or placeholder, reasoning echo per preset only when tools are sent); verify table-driven unit tests on the built genai `ChatRequest`
+- [ ] 2.3 Verify the wire bodies genai produces from 2.2 with wiremock request matchers: Gemini (`functionDeclarations`, `functionCall` with its `thoughtSignature`, both results of a step in one user turn, a user image message after them), Groq, OpenRouter and Custom (`tool_calls`, `role: tool`) and Ollama native; fix deviations inside the mapping (e.g. `Custom` parts)
 
 ## 3. Streaming
 
 - [ ] 3.1 Map genai stream events: first `ToolCallChunk` per call id → `ToolCallStart`, captured calls at `End` → `ToolCall` before `Done` (object, empty → `{}`, non-object → `invalid_input`), stop reason mapping incl. `stop` with calls and `MaxTokens`; verify unit tests on synthetic genai events
-- [ ] 3.2 Verify end to end with wiremock SSE/NDJSON fixtures under `tests/fixtures/{anthropic,openai,ollama}/tools/`: Anthropic one call, two parallel calls, thinking + call, empty input, invalid JSON, call cut by `max_tokens`; OpenAI parallel calls; DeepSeek with reasoning; Qwen; Ollama native complete calls; and that dropping the stream mid-call closes the connection
-- [ ] 3.3 `Capabilities.tools` per preset (static table, Ollama `/api/show` `tools`, Anthropic true); verify table tests and an Ollama wiremock test with and without `tools`
-- [ ] 3.4 Add `#[ignore]` live contract tests with one echo tool for Anthropic, OpenAI, DeepSeek (thinking on, two steps), Qwen and Ollama using the change 5 `.env` helper; verify they skip without keys and print no key values
+- [ ] 3.2 Verify end to end with wiremock SSE/NDJSON fixtures under `tests/fixtures/{gemini,openai,ollama}/tools/`: Gemini one call, two parallel calls, call with a signature, empty input; OpenAI-compatible parallel calls, invalid JSON, call cut by `max_tokens`; Ollama native complete calls; and that dropping the stream mid-call closes the connection
+- [ ] 3.3 `Capabilities.tools` per preset (static table, Ollama `/api/show` `tools`, OpenRouter `supported_parameters`); verify table tests and Ollama and OpenRouter wiremock tests with and without `tools`
+- [ ] 3.4 Add `#[ignore]` live contract tests with one echo tool for Gemini (two steps, so a signature goes back), Groq, OpenRouter and Ollama using the change 5 `.env` helper; verify they skip without keys and print no key values
 - [ ] 3.5 Document the stream contract additions (`ToolCallStart`, `ToolCall`, orphan rule) in rustdoc; verify `cargo doc -p parley-providers` builds without warnings
 
 ## 4. Tool loop

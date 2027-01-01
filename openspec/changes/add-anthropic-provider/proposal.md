@@ -12,6 +12,7 @@ Anthropic is the one preset that does not speak OpenAI Chat Completions. genai's
 - Signed thinking round trip: streamed signatures become `ChatEvent::ThinkingSignature`, stored on thinking parts, and resent as genai `ThoughtSignature` + `ReasoningContent` pairs to the same model; redacted blocks as genai `Custom` parts.
 - Overloaded (HTTP 529 and in-stream `overloaded_error`), rate limits and Anthropic error types mapped to the shared taxonomy.
 - Models list with capabilities from a thin hand-written `GET /v1/models` (all pages), because genai's model listing returns only ids of the first page.
+- Tool calls on Anthropic, on top of change 17: definitions, streamed calls, results, and signed thinking sent back before the calls of a step.
 - The Anthropic preset becomes selectable in Settings → Providers.
 
 ## Capabilities

@@ -12,6 +12,7 @@ The first release ships only free-tier providers (change 5). Users with paid acc
 - Error additions: OpenAI `insufficient_quota` (429) and DeepSeek "Insufficient Balance" (402) as balance quota errors.
 - Models: OpenAI list with non-chat ids filtered; DeepSeek and Qwen lists; capability rows (reasoning levels, temperature, images, PDFs) in the static table.
 - Settings → Providers: the three presets with "Get a key" links, Qwen region, and a "Paid API" line in place of a free-options hint.
+- Tool calls for the three presets, on top of change 17: capability rows and the reasoning DeepSeek and Qwen need back.
 - wiremock fixtures per preset and `#[ignore]` contract tests.
 
 ## Capabilities
@@ -28,4 +29,4 @@ The first release ships only free-tier providers (change 5). Users with paid acc
 - `parley-core`: `Endpoint.qwen_region`.
 - `parley-app`: Qwen region picker in `src/ui/settings/providers.rs`.
 - No new dependencies. Contract tests use `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`.
-- Depends on change 5. Change 9's attachment capability table gains the rows in design.md; change 17 covers tools for these presets.
+- Depends on changes 5 and 17. Change 9's attachment capability table gains the rows in design.md.

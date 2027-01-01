@@ -38,6 +38,11 @@ Additions to change 5's classifier: OpenAI 429 with `error.code` `insufficient_q
 
 Attachment rows for change 9: OpenAI images as `image_url` data URLs and PDFs as `file` parts on the models above; DeepSeek text only; Qwen images only.
 
+### Tools (on top of change 17)
+- `Capabilities.tools`: OpenAI chat models and DeepSeek true, Qwen from the static table.
+- Reasoning sent back, only when tools are sent: DeepSeek gets `ReasoningContent` on every assistant message (stored thinking, `""` when none; it answers 400 without), Qwen on those of the current turn, OpenAI never.
+- *Verify*: OpenAI models that genai routes to the Responses API (`gpt-5*`) handle `ToolResponse`.
+
 ### Settings
 The three presets appear in the preset list after the free ones with their "Paid API" line. The Qwen form shows a region picker (International, China) that sets the base URL.
 
@@ -51,6 +56,7 @@ wiremock request tests: OpenAI `gpt-5*` with `max_completion_tokens` and no `tem
 
 ## Open Questions
 
+- Does genai send `reasoning_content: ""` for an empty `ReasoningContent` part, and does DeepSeek accept it for assistant messages without stored reasoning, such as another model's? Verify with the contract test; fall back to flattening those messages.
 - Whether a US region of Model Studio should be a third Qwen choice (URL and key scope to confirm).
 - Whether Qwen's compatible-mode `/models` lists all models available to the key; the free-text model field covers it meanwhile.
 - Whether `OpenAIResp` streams reasoning summaries as `ReasoningChunk` for OpenAI reasoning models; if not, OpenAI replies show no thinking, which matches Chat Completions today.

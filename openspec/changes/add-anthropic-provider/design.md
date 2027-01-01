@@ -58,6 +58,14 @@ HTTP errors (genai `HttpError` inside `WebStream`, with headers) and in-stream `
 ### Models (escape hatch)
 genai's `all_model_names` for Anthropic reads one page (API default 20) and returns ids only. Parley calls `GET {base_url}/v1/models?limit=1000` itself on the shared `reqwest` client (same headers), following `has_more`/`last_id` with `after_id`. Each model maps `display_name`, `capabilities.image_input` → `images`, `pdf_input` → `pdf`, thinking types and effort levels → `reasoning` (see above), `max_tokens` → `max_output_tokens`, temperature per the rule above, `system_prompt: true`. Parsing is lenient (`#[serde(default)]`); `capabilities: null` → static fallback. Deprecated models stay listed with "(deprecated)". `verify()` = first page.
 
+### Tools (on top of change 17)
+Change 17 brings the types, the loop and the mapping to genai. Added here:
+- Assistant messages: each signed thinking part → `ReasoningContent(text)` + `ThoughtSignature(sig)` before the step's `ToolCall`s (empty text allowed for omitted thinking); unsigned thinking is dropped so the pairs always match; redacted thinking → `Custom`. The model never changes within a turn, so every step's signed thinking goes back.
+- genai turns `ChatRole::Tool` messages into `tool_result` blocks of a user message. They must come before any text; result images follow as a user message (*verify* that two user messages in a row are accepted). If needed, a `Custom` part can carry a hand-built `tool_result` with `is_error` and images.
+- One thinking configuration for the whole turn: change 17's snapshot. No `tool_choice`: current models reject `any` and `tool`.
+- A call cut off by `max_tokens` is kept by genai with invalid input; change 17 answers it with an error result.
+- `Capabilities.tools` is true.
+
 ## Risks / Trade-offs
 
 - [genai's Anthropic model rules (effort, sampling, default max tokens) go stale] → Parley's capabilities come from the models API; body tests show what genai sends; genai upgrades are their own change.

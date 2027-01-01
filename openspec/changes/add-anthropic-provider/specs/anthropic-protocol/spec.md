@@ -90,3 +90,22 @@ The models list SHALL include all pages of `GET /v1/models` and SHALL take image
 #### Scenario: More than one page
 - **WHEN** the account has more models than one page holds
 - **THEN** all of them are listed
+
+### Requirement: Tool calls
+Tool definitions, calls and results SHALL be sent and read in Anthropic's native form, with the `tool_result` blocks of a step in the next user message before any text. Signed thinking blocks of each assistant step SHALL be sent back unchanged before its tool calls for the rest of the turn.
+
+#### Scenario: Anthropic request with tools
+- **WHEN** a request to an Anthropic model is built with one tool
+- **THEN** the body has `tools: [{name, description, input_schema}]` and no `tool_choice`
+
+#### Scenario: Anthropic tool use
+- **WHEN** the stream has a `tool_use` block whose `input_json_delta` fragments are `{"q":` and `"rust"}` and stop reason `tool_use`
+- **THEN** the stream yields a tool call start, a tool call with input `{"q":"rust"}`, and done with stop reason tool use
+
+#### Scenario: Results sent back to Anthropic
+- **WHEN** an assistant step called two tools and both results are stored
+- **THEN** the next request has one user message with two `tool_result` blocks in call order
+
+#### Scenario: Thinking before a tool call
+- **WHEN** an Anthropic step streamed signed thinking and a tool call, and the tool result is sent
+- **THEN** the next request's assistant message has the thinking block with its signature followed by the `tool_use` block
