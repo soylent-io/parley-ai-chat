@@ -1,0 +1,6 @@
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"find","args":{"q":"a"}},"thoughtSignature":"c2lnLTE="}],"role":"model"},"index":0}],"modelVersion":"gemini-3.8-flash","usageMetadata":{"promptTokenCount":4,"totalTokenCount":4}}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"find","args":{}}}],"role":"model"},"index":0}],"modelVersion":"gemini-3.8-flash","usageMetadata":{"promptTokenCount":4,"totalTokenCount":4}}
+
+data: {"candidates":[{"content":{"parts":[{"functionCall":{"id":"fc-3","name":"list"}}],"role":"model"},"index":0,"finishReason":"STOP"}],"modelVersion":"gemini-3.8-flash","usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}}
+

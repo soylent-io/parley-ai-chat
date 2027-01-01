@@ -23,6 +23,8 @@ use crate::options::attached;
 use crate::preset::info;
 use crate::{Shared, default_model, protocol_for};
 
+mod tools;
+
 const KEY: &str = "test-key-123";
 
 /// An endpoint of the preset at a local server.
@@ -854,12 +856,16 @@ async fn unusable_base_url() {
 
 /// Accepts one connection, reads the request and starts an SSE reply.
 async fn slow_server(listener: TcpListener) -> TcpStream {
+    let chunk = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"}}]}\n\n";
+    slow_server_with(listener, chunk).await
+}
+
+async fn slow_server_with(listener: TcpListener, chunk: &str) -> TcpStream {
     let (mut stream, _) = listener.accept().await.unwrap();
     let mut request = [0; 4096];
     let n = stream.read(&mut request).await.unwrap();
     assert!(n > 0);
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
-    let chunk = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"}}]}\n\n";
     stream.write_all(head.as_bytes()).await.unwrap();
     stream.write_all(chunk.as_bytes()).await.unwrap();
     stream

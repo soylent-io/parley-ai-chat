@@ -190,6 +190,15 @@ impl Downloads {
         chosen.unwrap_or(&self.default_folder)
     }
 
+    /// The first progress of a save: its notice appears.
+    pub fn adds_notice(&self, message: &Message) -> bool {
+        let Message::Progress(job, _) = message else {
+            return false;
+        };
+        let status = self.jobs.get(job);
+        matches!(status, Some(Status::Running { progress: None, .. }))
+    }
+
     pub fn update(&mut self, message: Message, settings: &mut Settings) -> Vec<Effect> {
         match message {
             Message::Save(subject) => {

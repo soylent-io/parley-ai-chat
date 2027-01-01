@@ -15,7 +15,7 @@ When the session's model supports tools and tools are available for the session,
 
 #### Scenario: OpenAI-compatible request with tools
 - **WHEN** a request to an OpenAI-compatible endpoint is built with one tool
-- **THEN** the body has `tools: [{type: "function", function: {name, description, parameters}}]` and no `tool_choice`
+- **THEN** the body has `tools` with one entry of type `function` with its name, description and parameters, and no `tool_choice`
 
 #### Scenario: Model without tool support
 - **WHEN** tools are available but the Ollama model's capabilities lack `tools`
@@ -60,11 +60,15 @@ Tool results SHALL be stored as one tool message per assistant step, holding one
 - **THEN** earlier tool calls and results are sent as plain text and the request has no tool blocks
 
 ### Requirement: Reasoning kept across tool steps
-All steps of a turn SHALL use the same model and parameters. A thought signature that Gemini attached to a tool call SHALL be stored with the call and sent back unchanged with it to the same model. When tools are sent, Ollama SHALL receive the current turn's reasoning.
+All steps of a turn SHALL use the same model and parameters. A thought signature that Gemini attached to a tool call SHALL be stored with the call and sent back unchanged with it to the same model. Reasoning details that OpenRouter sent in a step with tool calls SHALL be stored and sent back unchanged to the same model.
 
 #### Scenario: Gemini signature
 - **WHEN** a Gemini step called a tool with a `thoughtSignature` and the tool result is sent
 - **THEN** the next request's `functionCall` part has the same `thoughtSignature`
+
+#### Scenario: OpenRouter reasoning details
+- **WHEN** an OpenRouter step called a tool and carried `reasoning_details`, and the tool result is sent
+- **THEN** the next request's assistant message has the same `reasoning_details`
 
 #### Scenario: Model switched during a turn
 - **WHEN** the user picks another model while a tool turn runs
@@ -108,7 +112,7 @@ A turn SHALL run at most the configured number of tool calls (default 25). When 
 - **THEN** the third call is not run, the turn ends and Continue is offered
 
 ### Requirement: Stop during a tool turn
-Stop SHALL end the whole turn: it cancels a streaming step, a pending approval or a running tool. Every call of the step without a result SHALL get an error result "Stopped by the user". Send SHALL be replaced by Stop for the whole turn.
+Stop SHALL end the whole turn: it cancels a streaming step, a pending approval or a running tool. Every complete call of the step without a result SHALL get an error result "Stopped by the user". Send SHALL be replaced by Stop for the whole turn.
 
 #### Scenario: Stop a running tool
 - **WHEN** the user presses Stop while a tool runs

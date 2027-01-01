@@ -100,6 +100,16 @@ pub fn message_file_name(title: &str, message: &Message, tz: &TimeZone, extensio
     names::name_with_ending(title, &format!(" - {role} {time}"), extension)
 }
 
+/// The tools the message calls. Arguments and results are only in the JSON.
+fn called_tools(message: &Message) -> impl Iterator<Item = &str> {
+    message.tool_calls().map(|call| call.name)
+}
+
+/// Results of tools have only their files to show.
+fn is_shown(message: &Message) -> bool {
+    message.role != Role::Tool || !message.attachments.is_empty()
+}
+
 fn role_name(role: Role) -> &'static str {
     match role {
         Role::User => "You",

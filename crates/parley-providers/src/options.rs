@@ -20,6 +20,7 @@ use parley_core::llm::{
 use serde_json::{Map, Value, json};
 
 use crate::preset::{PresetInfo, gemini_version, has_think_tags};
+use crate::tools::{call_parts, genai_tools, replace_made_up_ids, result_messages};
 
 /// Reasoning models can be silent for minutes.
 const READ_TIMEOUT: Duration = Duration::from_secs(300);
@@ -85,6 +86,13 @@ pub(crate) fn chat_options(
         && (effort.is_some() || !off_by_default);
     if preset.id == PresetId::Gemini && thinks {
         options = options.with_capture_reasoning_content(true);
+    }
+    if !request.tools.is_empty() {
+        options = options.with_capture_tool_calls(true);
+        if preset.id == PresetId::OpenRouter {
+            // Also its `reasoning_details`, which have to go back with the calls.
+            options = options.with_capture_reasoning_content(true);
+        }
     }
     let mut extra = Map::new();
     let genai_effort = match preset.id {
@@ -166,7 +174,7 @@ fn gemini_effort(effort: Option<ReasoningEffort>) -> GenaiEffort {
 }
 
 pub(crate) fn to_genai_request(
-    request: ChatRequest,
+    mut request: ChatRequest,
     capabilities: &Capabilities,
     preset: &PresetInfo,
 ) -> Result<GenaiRequest, ProviderError> {
@@ -180,21 +188,24 @@ pub(crate) fn to_genai_request(
         (None, system)
     };
 
+    if preset.id != PresetId::Gemini {
+        replace_made_up_ids(&mut request.messages);
+    }
+    let tools = genai_tools(request.tools)?;
     let mut messages = Vec::with_capacity(request.messages.len());
     for message in request.messages {
+        if message.role == Role::Tool {
+            messages.extend(result_messages(message.parts)?);
+            continue;
+        }
         let mut parts = Vec::new();
         for part in message.parts {
             match part {
                 Part::Text(text) if text.is_empty() => {}
-                Part::Text(text) if message.role == Role::User => add_text(&mut parts, text),
-                Part::Text(text) => parts.push(ContentPart::Text(text)),
+                Part::Text(text) => add_text(&mut parts, text),
                 Part::Attachment(attachment) => match file_text(&attachment) {
                     Some(text) => add_text(&mut parts, text),
-                    None => parts.push(ContentPart::Binary(Binary::from_base64(
-                        attachment.media_type,
-                        BASE64.encode(&**attachment.data.expose()),
-                        Some(attachment.file_name),
-                    ))),
+                    None => parts.push(binary(attachment)),
                 },
                 // Sent back only to the Gemini model that signed it; others
                 // reject or ignore earlier thinking.
@@ -207,6 +218,15 @@ pub(crate) fn to_genai_request(
                     parts.insert(0, ContentPart::ThoughtSignature(signature));
                 }
                 Part::Thinking { .. } => {}
+                Part::ToolUse {
+                    id,
+                    name,
+                    input,
+                    signatures,
+                } if message.role == Role::Assistant => {
+                    let model = &request.model;
+                    parts.extend(call_parts(preset, model, id, name, input, signatures));
+                }
                 _ => return Err(ErrorKind::Unsupported.into()),
             }
         }
@@ -221,11 +241,15 @@ pub(crate) fn to_genai_request(
                 GenaiMessage::user(MessageContent::from_parts(parts))
             }
             Role::Assistant => GenaiMessage::assistant(MessageContent::from_parts(parts)),
-            Role::Tool => return Err(ErrorKind::Unsupported.into()),
+            // Above.
+            Role::Tool => continue,
         });
     }
 
-    let genai = GenaiRequest::new(messages);
+    let mut genai = GenaiRequest::new(messages);
+    if !tools.is_empty() {
+        genai = genai.with_tools(tools);
+    }
     Ok(match system {
         Some(system) => genai.with_system(system),
         None => genai,
@@ -242,8 +266,14 @@ fn add_text(parts: &mut Vec<ContentPart>, text: String) {
     }
 }
 
+pub(crate) fn binary(attachment: ResolvedAttachment) -> ContentPart {
+    let data = BASE64.encode(&**attachment.data.expose());
+    let name = Some(attachment.file_name);
+    ContentPart::Binary(Binary::from_base64(attachment.media_type, data, name))
+}
+
 /// The content of a text file with its name; `None` for images and PDFs.
-fn file_text(attachment: &ResolvedAttachment) -> Option<String> {
+pub(crate) fn file_text(attachment: &ResolvedAttachment) -> Option<String> {
     if matches!(attachment.kind, AttachmentKind::Image | AttachmentKind::Pdf) {
         return None;
     }
@@ -272,6 +302,7 @@ pub(crate) fn attached(
 mod tests {
     use parley_core::Redacted;
     use parley_core::llm::{ChatMessage, Params};
+    use parley_core::tools::ToolSpec;
 
     use super::*;
     use crate::preset::{info, known_capabilities};
@@ -333,6 +364,32 @@ mod tests {
             assert_eq!(options.stream_header_timeout, Some(LOCAL_TIMEOUT));
             assert_eq!(options.stream_read_timeout, Some(LOCAL_TIMEOUT));
         }
+    }
+
+    #[test]
+    fn calls_are_captured_if_there_are_tools() {
+        let captured = |preset, tools: Vec<ToolSpec>| {
+            let request = ChatRequest {
+                tools,
+                ..request("m", Params::default())
+            };
+            let options = chat_options(&request, &Capabilities::default(), info(preset));
+            (
+                options.capture_tool_calls,
+                options.capture_reasoning_content,
+            )
+        };
+        let tool = || {
+            vec![ToolSpec {
+                name: "a".into(),
+                description: String::new(),
+                input_schema: json!({}),
+            }]
+        };
+        assert_eq!(captured(PresetId::OpenRouter, vec![]), (None, None));
+        let both = (Some(true), Some(true));
+        assert_eq!(captured(PresetId::OpenRouter, tool()), both);
+        assert_eq!(captured(PresetId::Groq, tool()), (Some(true), None));
     }
 
     #[test]
@@ -486,7 +543,7 @@ mod tests {
                 },
                 ChatMessage::text(Role::User, "Bye"),
             ],
-            params: Params::default(),
+            ..ChatRequest::default()
         }
     }
 

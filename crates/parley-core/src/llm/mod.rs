@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub use error::{
     BlockedPart, EndpointContext, ErrorKind, NetworkError, ProviderError, Quota, ResetHint,
@@ -19,6 +20,7 @@ use crate::Redacted;
 use crate::domain::AttachmentKind;
 pub use crate::domain::Role;
 use crate::settings::lenient;
+use crate::tools::ToolSpec;
 
 /// A provider API key; prints as `<redacted>`.
 pub type ApiKey = Redacted<String>;
@@ -30,16 +32,24 @@ pub type ApiKey = Redacted<String>;
 /// [`stream`](Self::stream) sends nothing until it is polled. The stream yields
 ///
 /// 1. [`ChatEvent::ThinkingDelta`] and [`ChatEvent::TextDelta`], never empty, in
-///    the order the provider sent them,
+///    the order the provider sent them, and between them one
+///    [`ChatEvent::ToolCallStart`] per tool call as soon as its name is known,
 /// 2. at most one [`ChatEvent::ThinkingSignature`],
-/// 3. at most one [`ChatEvent::Usage`],
-/// 4. [`ChatEvent::Done`],
+/// 3. one [`ChatEvent::ToolCall`] per tool call, each after its start,
+/// 4. at most one [`ChatEvent::Usage`],
+/// 5. [`ChatEvent::Done`],
 ///
 /// and ends after `Done` or after the first `Err`. An error may follow deltas:
 /// the text received so far stays valid. A reply stopped by a content filter
 /// ends with [`ErrorKind::Blocked`], not with a [`StopReason`]; a connection
 /// closed before the end of the reply with
 /// [`NetworkError::Closed`].
+///
+/// **Tool calls** come only if the request offers tools. Their ids are not empty
+/// and unique in the reply, not in the conversation. Arguments that are no JSON
+/// object are no error: see [`ChatEvent::ToolCall`]. In the next request every
+/// call must have its result in the message after it
+/// ([`build_request`](crate::chat::build_request) adds missing ones).
 ///
 /// **Cancellation:** dropping the stream closes the HTTP connection.
 ///
@@ -77,6 +87,9 @@ pub struct ChatRequest {
     pub system: Option<String>,
     pub messages: Vec<ChatMessage>,
     pub params: Params,
+    /// What the model may call; a name that [`ToolSpec::has_valid_name`] does not
+    /// accept fails with [`ErrorKind::Unsupported`].
+    pub tools: Vec<ToolSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -110,6 +123,24 @@ pub enum Part {
         model: Option<String>,
     },
     Attachment(ResolvedAttachment),
+    /// On assistant messages.
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+        /// From [`ChatEvent::ToolCall`], only for the model that made the call.
+        signatures: Vec<String>,
+    },
+    /// On tool messages, which have nothing else: one for each call of the
+    /// message before, in the same order.
+    ToolResult {
+        tool_use_id: String,
+        /// Of the tool.
+        name: String,
+        /// Texts and attachments.
+        content: Vec<Part>,
+        is_error: bool,
+    },
 }
 
 /// An attachment with its content loaded.
@@ -196,6 +227,22 @@ pub enum ChatEvent {
     ThinkingDelta(String),
     /// Opaque; store it with the message in [`Part::Thinking`].
     ThinkingSignature(String),
+    /// The model began to write a call; its arguments follow.
+    ToolCallStart {
+        id: String,
+        name: String,
+    },
+    /// A complete call.
+    ToolCall {
+        id: String,
+        name: String,
+        /// An object.
+        input: Value,
+        /// The arguments as they came if they are no JSON object.
+        invalid_input: Option<String>,
+        /// Opaque; to be stored with the call.
+        signatures: Vec<String>,
+    },
     Usage(Usage),
     /// The reply is complete.
     Done {
@@ -209,6 +256,8 @@ pub enum StopReason {
     EndTurn,
     MaxTokens,
     StopSequence,
+    /// The model waits for the results of its tool calls.
+    ToolUse,
     /// The model declined to answer.
     Refusal,
     /// The provider's own word for it.
@@ -225,7 +274,7 @@ pub struct Usage {
 }
 
 /// What a model accepts and returns. The default is a careful guess for an
-/// unknown model: text only, no reasoning control.
+/// unknown model: text and tools only, no reasoning control.
 #[expect(clippy::struct_excessive_bools, reason = "independent features")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -240,6 +289,8 @@ pub struct Capabilities {
     pub reasoning: BTreeSet<ReasoningEffort>,
     /// The model can return thinking text.
     pub thinking_output: bool,
+    /// Assumed if it is not known: then the provider's error tells.
+    pub tools: bool,
     pub max_output_tokens: Option<u32>,
     pub context_window: Option<u32>,
 }
@@ -261,6 +312,7 @@ impl Default for Capabilities {
             system_prompt: true,
             reasoning: BTreeSet::new(),
             thinking_output: false,
+            tools: true,
             max_output_tokens: None,
             context_window: None,
         }

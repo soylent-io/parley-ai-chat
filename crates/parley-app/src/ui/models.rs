@@ -197,8 +197,19 @@ pub fn free_only_checkbox<'a, M: 'a>(is_on: bool) -> Checkbox<'a, M> {
     checkbox(is_on).label("Free models only")
 }
 
+/// Whether the model of a chat with tools cannot use them.
+pub fn lacks_tools(models: &Models, target: Target<'_>) -> bool {
+    let model = target.model;
+    model.is_some_and(|model| !models.capabilities(target.endpoint, model).tools)
+}
+
 /// "Free models only", if there are any, and how current the list is.
-pub fn status<'a>(models: &Models, target: Option<Target<'_>>) -> Element<'a, Message> {
+/// `lacks_tools`: the chat has some that the model cannot use.
+pub fn status<'a>(
+    models: &Models,
+    target: Option<Target<'_>>,
+    lacks_tools: bool,
+) -> Element<'a, Message> {
     let has_free = target.is_some_and(|target| models.has_free(&target.endpoint.id));
     let free_only = has_free.then(|| {
         free_only_checkbox(models.free_only)
@@ -207,7 +218,8 @@ pub fn status<'a>(models: &Models, target: Option<Target<'_>>) -> Element<'a, Me
             .on_toggle(|on| Message::Models(models::Message::FreeOnly(on)))
     });
     let status = target.map(|target| models.status(target.endpoint, target.model));
-    row![free_only, muted(status.unwrap_or_default())]
+    let no_tools = lacks_tools.then(|| muted("No tools"));
+    row![free_only, no_tools, muted(status.unwrap_or_default())]
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)
         .boxed()

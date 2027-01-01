@@ -4506,6 +4506,7 @@ dependencies = [
  "parley-providers",
  "parley-typst",
  "raw-window-handle",
+ "serde_json",
  "sys-locale",
  "tempfile",
  "tokio",

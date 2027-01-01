@@ -19,7 +19,7 @@ use crate::ui::fonts;
 use crate::ui::icons::{self, icon_button, main_button};
 use crate::ui::map_events::{editor_without_shortcuts, keyed};
 use crate::ui::models as ui_models;
-use crate::ui::style::{STYLE, slot};
+use crate::ui::style::{STYLE, muted, slot};
 
 use super::attachments;
 
@@ -39,6 +39,7 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let readiness = open.readiness(settings);
     let is_replying = chat.is_replying(open.id);
+    let target = open.target(settings);
     let problem = match readiness {
         Readiness::NoEndpoint => Some("No provider set up"),
         Readiness::NoModel => Some("Choose a model below"),
@@ -83,9 +84,18 @@ pub fn view<'a>(
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)
     });
+    let lacks_tools = !chat.tools(open.id).is_empty()
+        && target.is_some_and(|target| ui_models::lacks_tools(models, target));
+    let no_tools = target
+        .filter(|_| lacks_tools)
+        .and_then(|target| target.model)
+        .map(|model| {
+            muted(format!(
+                "{model} does not support tools; tools are off for this chat."
+            ))
+        });
     let attach = enabled.then_some(Message::Chat(Action::PickFiles));
     let attach = icon_button(icons::ATTACH, "Attach files", attach);
-    let target = open.target(settings);
     let on_pick = |choice| Message::Chat(Action::Pick(choice));
     let tools = row![
         attach,
@@ -111,8 +121,9 @@ pub fn view<'a>(
     });
     column![
         slot(prompt, STYLE.spacing),
+        slot(no_tools, STYLE.spacing),
         bar,
-        container(ui_models::status(models, target))
+        container(ui_models::status(models, target, lacks_tools))
             .padding(iced::Padding::from([0.0, 2.0 * PADDING]).top(STYLE.spacing)),
     ]
     .boxed()

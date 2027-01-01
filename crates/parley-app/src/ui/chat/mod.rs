@@ -7,6 +7,7 @@ mod header;
 mod markdown;
 mod messages;
 mod thumbnail;
+mod tool_card;
 
 use iced::Widget;
 use iced::widget::{button, center, column, container, scrollable, sensor, stack, text};

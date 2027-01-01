@@ -11,7 +11,7 @@ pub struct EditPlan {
     /// The message after the edited one; it and those after it are deleted.
     pub delete_from: Option<MessageId>,
     /// Ask first: this many messages are deleted, more than the message's own
-    /// reply.
+    /// reply. Without tool messages, which are not shown as messages.
     pub confirm: Option<usize>,
 }
 
@@ -34,7 +34,7 @@ pub fn plan_edit<'a>(
             return None;
         }
         delete_from.get_or_insert(message.id);
-        deleted += 1;
+        deleted += usize::from(message.role != Role::Tool);
         has_question |= message.role == Role::User;
     }
     Some(EditPlan {
@@ -43,13 +43,17 @@ pub fn plan_edit<'a>(
     })
 }
 
-/// The first message of the reply at the end, which another one can replace.
-/// `None` if there is none or it still streams.
+/// The first message of the reply at the end, which another one can replace, or
+/// its last step if that failed: the steps before it stay. `None` if there is none
+/// or it still streams.
 pub fn plan_regenerate<'a>(
     messages: impl DoubleEndedIterator<Item = &'a Message>,
 ) -> Option<MessageId> {
     let mut first = None;
     for message in messages.rev() {
+        if first.is_none() && matches!(message.status, MessageStatus::Failed { .. }) {
+            return Some(message.id);
+        }
         if message.role == Role::User {
             return first;
         }
@@ -101,8 +105,8 @@ mod tests {
             reply(MessageStatus::Failed { error: "e".into() }),
         ];
         for (case, count, index, confirm) in [
-            ("first", 8, 0, Some(7)),
-            ("middle", 8, 2, Some(5)),
+            ("first", 8, 0, Some(6)),
+            ("middle", 8, 2, Some(4)),
             ("last", 8, 6, None),
             ("last, with a reply of several messages", 6, 2, None),
             ("last, without a reply", 7, 6, None),
@@ -162,6 +166,27 @@ mod tests {
             ("no reply", vec![user(), reply(Complete), user()], None),
             ("no question", vec![reply(Complete)], None),
             ("empty", vec![], None),
+            (
+                "two tool steps, stopped",
+                vec![
+                    user(),
+                    reply(Complete),
+                    message(Role::Tool, Complete),
+                    reply(Complete),
+                    message(Role::Tool, Complete),
+                ],
+                Some(1),
+            ),
+            (
+                "failed after a tool step",
+                vec![
+                    user(),
+                    reply(Complete),
+                    message(Role::Tool, Complete),
+                    reply(MessageStatus::Failed { error: "e".into() }),
+                ],
+                Some(3),
+            ),
             (
                 "several messages",
                 vec![

@@ -899,3 +899,47 @@ fn unreadable_parts_are_not_quoted_in_the_error() {
         "{error:?}"
     );
 }
+
+/// Each result updates the message, which keeps its place.
+#[test]
+fn tool_results_are_added_and_updated() {
+    let mut f = Fixture::new();
+    let session = f.session();
+    f.append(session, user("q", &[]));
+    f.append(session, reply());
+    let result = |id: &str| MessagePart::ToolResult {
+        tool_use_id: id.into(),
+        content: vec![],
+        is_error: false,
+        outcome: crate::domain::ToolOutcome::Ok,
+    };
+    let mut message = Message {
+        id: MessageId::generate(),
+        session_id: session,
+        role: Role::Tool,
+        parts: vec![result("1")],
+        attachments: vec![],
+        created_at: 5,
+        status: MessageStatus::Complete,
+        usage: Usage::default(),
+        model: None,
+    };
+    f.store.save_tool_results(&message).unwrap();
+    assert_eq!(f.store.list_messages(session).unwrap()[2], message);
+
+    let image = f.attach("image");
+    message.parts.push(result("2"));
+    message.attachments.push(image.id);
+    for _ in 0..2 {
+        f.store.save_tool_results(&message).unwrap();
+        let messages = f.store.list_messages(session).unwrap();
+        assert_eq!((messages.len(), &messages[2]), (3, &message));
+    }
+    let mut f = f.reopen();
+    assert!(f.file(&image).exists(), "it is in use");
+
+    f.store.delete_session(session).unwrap();
+    let error = f.store.save_tool_results(&message).unwrap_err();
+    assert!(matches!(error, StoreError::NotFound), "{error:?}");
+    assert_eq!(f.rows("messages"), 0);
+}

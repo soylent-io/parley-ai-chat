@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{SessionExport, attachment_name, without_urls};
 use crate::clock::UnixMillis;
-use crate::domain::{AttachmentId, Message, MessageStatus};
+use crate::domain::{AttachmentId, Message, MessagePart, MessageStatus, ResultContent};
 
 /// `paths` as for [`session_markdown`](super::session_markdown).
 pub fn session_json(export: &SessionExport, paths: &BTreeMap<AttachmentId, String>) -> String {
@@ -53,6 +53,28 @@ fn message(
             "path": paths.get(&file.id),
         })
     });
+    let calls = message.tool_calls().map(|call| {
+        json!({
+            "id": call.id,
+            "name": call.name,
+            "arguments": call.input,
+            "invalid_arguments": call.invalid_input,
+        })
+    });
+    let results = message.parts.iter().filter_map(|part| match part {
+        MessagePart::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+            outcome,
+        } => Some(json!({
+            "call_id": tool_use_id,
+            "outcome": outcome,
+            "is_error": is_error,
+            "content": content.iter().map(|c| result_content(export, c, paths)).collect::<Vec<_>>(),
+        })),
+        _ => None,
+    });
     json!({
         "role": message.role,
         "created_at": time(message.created_at),
@@ -63,7 +85,24 @@ fn message(
         "thinking": (!thinking.is_empty()).then_some(thinking),
         "usage": message.usage,
         "attachments": attachments.collect::<Vec<_>>(),
+        "tool_calls": calls.collect::<Vec<_>>(),
+        "tool_results": results.collect::<Vec<_>>(),
     })
+}
+
+fn result_content(
+    export: &SessionExport,
+    content: &ResultContent,
+    paths: &BTreeMap<AttachmentId, String>,
+) -> Value {
+    match content {
+        ResultContent::Text { text } => json!({"type": "text", "text": text}),
+        ResultContent::Attachment { id } => json!({
+            "type": "attachment",
+            "name": export.attachments.get(id).map(attachment_name),
+            "path": paths.get(id),
+        }),
+    }
 }
 
 /// RFC 3339 in UTC.
@@ -77,6 +116,37 @@ fn time(at: UnixMillis) -> String {
 mod tests {
     use super::*;
     use crate::export::samples;
+
+    #[test]
+    fn tool_calls_and_results() {
+        let mut export = samples::export(samples::tool_turn(), vec![]);
+        for part in &mut export.messages[1].parts {
+            if let MessagePart::ToolUse { signatures, .. } = part {
+                signatures.push("secret-signature".into());
+            }
+        }
+        let text = session_json(&export, &BTreeMap::new());
+        assert!(!text.contains("secret-signature"));
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            json["messages"][1]["tool_calls"],
+            json!([{
+                "id": "1",
+                "name": "files__read",
+                "arguments": {"path": "secret"},
+                "invalid_arguments": null,
+            }])
+        );
+        assert_eq!(
+            json["messages"][2]["tool_results"],
+            json!([{
+                "call_id": "1",
+                "outcome": "ok",
+                "is_error": false,
+                "content": [{"type": "text", "text": "secret"}],
+            }])
+        );
+    }
 
     #[test]
     fn whole_chat() {
@@ -128,6 +198,8 @@ mod tests {
                                 "path": null,
                             },
                         ],
+                        "tool_calls": [],
+                        "tool_results": [],
                     },
                     {
                         "role": "assistant",
@@ -139,6 +211,8 @@ mod tests {
                         "thinking": "Looks like a parser.",
                         "usage": { "input_tokens": 12, "output_tokens": null },
                         "attachments": [],
+                        "tool_calls": [],
+                        "tool_results": [],
                     },
                 ],
             })

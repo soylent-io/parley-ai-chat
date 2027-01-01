@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 
-use super::{SessionExport, attachment_name, ending, role_name};
+use super::{SessionExport, attachment_name, called_tools, ending, is_shown, role_name};
 use crate::domain::{Attachment, AttachmentId, AttachmentKind, Message, Role};
 
 /// `paths` are those of the attachments, relative to the file; one that is not
@@ -21,7 +21,7 @@ pub fn session_markdown(export: &SessionExport, paths: &BTreeMap<AttachmentId, S
         about = format!("{about} · {}", models.join(", "));
     }
     let mut sections = vec![format!("# {title}"), about];
-    for message in &export.messages {
+    for message in export.messages.iter().filter(|m| is_shown(m)) {
         let model = message.model.as_deref();
         let model = model.filter(|_| message.role == Role::Assistant);
         let time = export.time(message.created_at);
@@ -38,6 +38,7 @@ pub fn session_markdown(export: &SessionExport, paths: &BTreeMap<AttachmentId, S
             ));
         }
         sections.extend(text(message));
+        sections.extend(calls(message));
         let files = export.attachments_of(message);
         sections.extend(files.map(|file| link(file, paths.get(&file.id))));
         sections
@@ -53,8 +54,13 @@ pub fn message_markdown<'a>(
 ) -> String {
     let names = attachments.into_iter().map(attachment_name);
     let names = names.map(|name| format!("Attachment: {}", escaped(&name)));
-    let sections: Vec<_> = text(message).into_iter().chain(names).collect();
+    let sections = text(message).into_iter().chain(calls(message)).chain(names);
+    let sections: Vec<_> = sections.collect();
     sections.join("\n\n") + "\n"
+}
+
+fn calls(message: &Message) -> impl Iterator<Item = String> {
+    called_tools(message).map(|name| format!("_Tool call: {}_", escaped(&in_line(name))))
 }
 
 fn text(message: &Message) -> Option<String> {
@@ -168,6 +174,19 @@ mod tests {
     }
 
     #[test]
+    fn tool_calls_are_named() {
+        let export = samples::export(samples::tool_turn(), vec![]);
+        let text = session_markdown(&export, &BTreeMap::new());
+        let (_, text) = text.split_once("## Assistant").unwrap();
+        assert!(text.contains("_Tool call: files\\_\\_read_"), "{text}");
+        assert!(text.contains("It says hi."));
+        assert!(
+            !text.contains("## Tool") && !text.contains("secret"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn whole_chat() {
         let export = samples::chat();
         let ids = &export.messages[0].attachments;
@@ -232,6 +251,8 @@ _Failed: Cannot reach it. (timeout)_
             "What is *this*?\n\nAttachment: my shot.png\n\nAttachment: notes.txt\n"
         );
         assert_eq!(message_markdown(&export.messages[1], []), "A **parser**.\n");
+        let call = message_markdown(&samples::tool_turn()[1], []);
+        assert!(call.starts_with("_Tool call: files"), "{call}");
     }
 
     #[test]

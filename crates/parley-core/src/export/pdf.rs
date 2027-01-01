@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
 
-use super::{SessionExport, attachment_name, ending, role_name};
+use super::{SessionExport, attachment_name, called_tools, ending, is_shown, role_name};
 use crate::domain::{Attachment, AttachmentKind, Message, MessageId, Role};
 use crate::format;
 use crate::markdown::{code_language, is_allowed_link};
@@ -156,7 +156,10 @@ pub fn pdf_document(export: &SessionExport, scope: Scope, paper: Paper) -> PdfDo
     let messages = &export.messages;
     let mut entry = |message: &Message, is_prompt| entry(export, message, is_prompt, &mut images);
     let entries = match scope {
-        Scope::Session => messages.iter().map(|m| entry(m, false)).collect(),
+        Scope::Session => {
+            let messages = messages.iter().filter(|m| is_shown(m));
+            messages.map(|m| entry(m, false)).collect()
+        }
         Scope::Reply(id) => {
             let reply = messages.iter().position(|m| m.id == id);
             let before = &messages[..reply.unwrap_or(0)];
@@ -207,6 +210,11 @@ fn entry(
                 lines: text.trim_end().lines().map(plain).collect(),
             }),
         }
+    }
+    let calls = called_tools(message).map(|name| plain(&format!("Tool call: {name}")));
+    let calls: Vec<_> = calls.collect();
+    if !calls.is_empty() {
+        blocks.push(Block::Plain { lines: calls });
     }
     let model = message.model.clone();
     Entry {
@@ -1030,6 +1038,18 @@ mod tests {
         let document = pdf_document(&export, Scope::Session, Paper::A4);
         assert_eq!(document.images.len(), 1);
         assert_eq!(document.entries[0].blocks.len(), 2, "no text");
+    }
+
+    #[test]
+    fn tool_calls_are_named() {
+        let export = samples::export(samples::tool_turn(), vec![]);
+        let document = pdf_document(&export, Scope::Session, Paper::A4);
+        let [_, call, answer] = &document.entries[..] else {
+            panic!("{:?}", document.entries);
+        };
+        let lines = vec!["Tool call: files__read".into()];
+        assert_eq!(call.blocks, [Block::Plain { lines }]);
+        assert_eq!(answer.blocks.len(), 1);
     }
 
     #[test]

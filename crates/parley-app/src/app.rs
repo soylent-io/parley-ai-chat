@@ -77,6 +77,9 @@ pub enum Message {
     ThemeChanged(ThemePreference),
     KeepRunningChanged(bool),
     FontsChanged(FontSettings),
+    ToolCallLimitChanged(u32),
+    /// A second passed while the chat shows a running tool: draw the new time.
+    Tick,
     ResizeSidebar(Resize),
     Providers(providers::Message),
     Models(models::Message),
@@ -133,6 +136,33 @@ pub struct Placement {
 }
 
 impl Message {
+    /// Whether it may uncover or move the tool cards in the chat, so that a click
+    /// right after it was not meant for them.
+    fn may_move_cards(&self) -> bool {
+        if let Self::ChatEvent(event) = self {
+            return event.may_move_cards();
+        }
+        !matches!(
+            self,
+            Self::Chat(chat::Action::DecideCall(..))
+                | Self::Core(_)
+                // The first one of a save is handled with the others.
+                | Self::Downloads(downloads::Message::Progress(..))
+                | Self::GeometrySettled
+                | Self::MainUnused
+                // Follows each `WindowFocused`.
+                | Self::OsThemeDetected(_)
+                | Self::SessionChanged(_)
+                // The press that ends renaming may be for a card.
+                | Self::Sidebar(sidebar::Action::RenameClick | sidebar::Action::RenameSubmit)
+                | Self::SidebarEvent(_)
+                | Self::Tick
+                | Self::WindowFocused
+                | Self::WindowMoved(..)
+                | Self::WindowPlaced(..)
+        )
+    }
+
     /// The variant's name: payloads may hold text that must not be logged.
     fn name(&self) -> String {
         let mut text = format!("{self:?}");
@@ -470,7 +500,7 @@ impl App {
             tray: TrayState::Pending(deps.tray),
             in_flight: InFlight::default(),
             shutdown_hooks: deps.shutdown_hooks,
-            chat: Chat::new(deps.clock.clone()),
+            chat: Chat::new(deps.clock.clone(), deps.services.tools.clone()),
             math: MathWorker::new(deps.services.math.clone()),
             models: Models::new(deps.clock.clone(), deps.time_zone),
             downloads: Downloads::new(deps.clock.clone(), deps.time_zone, deps.downloads_dir),
@@ -601,6 +631,9 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Vec<Effect> {
+        if message.may_move_cards() {
+            self.chat.cards_moved();
+        }
         match message {
             Message::Core(event) => self.on_core_event(event),
             Message::ChatsOpened(result) => self.chats_opened(result),
@@ -661,12 +694,10 @@ impl App {
                 self.save(SaveScope::Settings);
                 self.detect_theme()
             }
-            Message::KeepRunningChanged(keep) => {
-                self.settings.keep_running = keep;
-                self.save(SaveScope::Settings);
-                vec![]
-            }
+            Message::KeepRunningChanged(keep) => self.change_keep_running(keep),
             Message::FontsChanged(fonts) => self.change_fonts(fonts),
+            Message::ToolCallLimitChanged(limit) => self.change_tool_call_limit(limit),
+            Message::Tick => vec![],
             Message::ResizeSidebar(resize) => self.resize_sidebar(resize),
             Message::Providers(message) => self.update_providers(message),
             Message::Models(message) => {
@@ -715,6 +746,18 @@ impl App {
         self.settings.fonts = fonts.clone();
         self.save(SaveScope::Settings);
         vec![Effect::ApplyFonts(fonts)]
+    }
+
+    fn change_keep_running(&mut self, keep: bool) -> Vec<Effect> {
+        self.settings.keep_running = keep;
+        self.save(SaveScope::Settings);
+        vec![]
+    }
+
+    fn change_tool_call_limit(&mut self, limit: u32) -> Vec<Effect> {
+        self.settings.tools.max_calls_per_turn = limit;
+        self.save(SaveScope::Settings);
+        vec![]
     }
 
     fn resize_sidebar(&mut self, resize: Resize) -> Vec<Effect> {
@@ -1104,6 +1147,9 @@ impl App {
     }
 
     fn update_downloads(&mut self, message: downloads::Message) -> Vec<Effect> {
+        if self.downloads.adds_notice(&message) {
+            self.chat.cards_moved();
+        }
         let before = self.settings.downloads.clone();
         let effects = self.downloads.update(message, &mut self.settings);
         if before != self.settings.downloads {
@@ -1322,7 +1368,7 @@ impl App {
         let scope = self.unsaved.map_or(scope, |unsaved| unsaved.max(scope));
         let command = match (scope, self.settings.window) {
             (SaveScope::Window, Some(window)) => Command::SaveWindow(window),
-            _ => Command::SaveSettings(self.settings.clone()),
+            _ => Command::SaveSettings(Box::new(self.settings.clone())),
         };
         self.save_error = None;
         let sent = self
@@ -1564,10 +1610,12 @@ impl App {
                 let listed = self.models.known(&step.endpoint().id, step.model());
                 let (services, store) = (self.services.clone(), store.clone());
                 let stream = chat::stream_reply(*step, listed, services, store);
-                let (task, handle) = Task::stream(stream).abortable();
-                let id = self.in_flight.insert(handle);
-                self.chat.streaming_as(session, id);
-                task
+                self.start_work(session, Task::stream(stream))
+            }
+            chat::Effect::RunTool(run) => {
+                let session = run.session;
+                let task = chat::run_tool(*run, self.services.tools.clone(), store.clone());
+                self.start_work(session, task)
             }
             chat::Effect::EndStream(id) => {
                 if let Some(handle) = self.in_flight.remove(id) {
@@ -1589,6 +1637,14 @@ impl App {
         }
     }
 
+    /// For the session's turn, which can abort it.
+    fn start_work(&mut self, session: SessionId, task: Task<Message>) -> Task<Message> {
+        let (task, handle) = task.abortable();
+        let id = self.in_flight.insert(handle);
+        self.chat.working_as(session, id);
+        task
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run_with(self.store.clone(), |store| worker::run(store.clone()))
@@ -1596,6 +1652,11 @@ impl App {
             window::close_requests().map(Message::CloseRequested),
             window::close_events().map(Message::WindowClosed),
             iced::event::listen_with(on_event),
+            if self.shows_time() {
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
+            } else {
+                Subscription::none()
+            },
             if self.sidebar_resizing {
                 self.main_events(on_resize_event)
             } else {
@@ -1609,6 +1670,11 @@ impl App {
                 Subscription::none()
             },
         ])
+    }
+
+    /// Something drawn changes with the time.
+    fn shows_time(&self) -> bool {
+        self.open_window(WindowKind::Main).is_some() && self.chat.shows_running_call()
     }
 
     fn main_events(&self, listener: Listener) -> Subscription<Message> {
@@ -2106,10 +2172,10 @@ mod tests {
         assert_eq!(app.theme(), Some(Theme::Dark));
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::SaveSettings(Settings {
+            Command::SaveSettings(Box::new(Settings {
                 theme: ThemePreference::Dark,
                 ..Settings::default()
-            })
+            }))
         );
         assert_eq!(
             app.update(Message::ThemeChanged(ThemePreference::System)),
@@ -2207,10 +2273,10 @@ mod tests {
         let mut rx = with_core(&mut app);
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::SaveSettings(Settings {
+            Command::SaveSettings(Box::new(Settings {
                 theme: ThemePreference::Dark,
                 ..Settings::default()
-            })
+            }))
         );
         assert_eq!(rx.try_recv().unwrap(), Command::Quit);
     }
@@ -3020,7 +3086,7 @@ mod tests {
         app.update(Message::Providers(providers::Message::ConfirmRemove));
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::SaveSettings(Settings::default())
+            Command::SaveSettings(Box::default())
         );
     }
 

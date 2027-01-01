@@ -102,6 +102,41 @@ impl Message {
         })
     }
 
+    pub fn tool_calls(&self) -> impl Iterator<Item = ToolCallRef<'_>> {
+        self.parts.iter().filter_map(|part| match part {
+            MessagePart::ToolUse {
+                id,
+                name,
+                input,
+                invalid_input,
+                ..
+            } => Some(ToolCallRef {
+                id,
+                name,
+                input,
+                invalid_input: invalid_input.as_deref(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// The result of this call of the message before.
+    pub fn tool_result(&self, call: &str) -> Option<ToolResultRef<'_>> {
+        self.parts.iter().find_map(|part| match part {
+            MessagePart::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                outcome,
+            } if tool_use_id == call => Some(ToolResultRef {
+                content,
+                is_error: *is_error,
+                outcome: *outcome,
+            }),
+            _ => None,
+        })
+    }
+
     fn joined(&self, text: fn(&MessagePart) -> Option<&String>) -> Cow<'_, str> {
         let mut texts = self.parts.iter().filter_map(text).filter(|t| !t.is_empty());
         let first = texts.next().map_or_default(String::as_str);
@@ -109,12 +144,29 @@ impl Message {
     }
 }
 
+/// See [`MessagePart::ToolUse`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolCallRef<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub input: &'a serde_json::Value,
+    pub invalid_input: Option<&'a str>,
+}
+
+/// See [`MessagePart::ToolResult`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolResultRef<'a> {
+    pub content: &'a [ResultContent],
+    pub is_error: bool,
+    pub outcome: ToolOutcome,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     User,
     Assistant,
-    /// Tool results; reserved for tool calling.
+    /// The results of the calls in the assistant message before it.
     Tool,
 }
 
@@ -131,21 +183,43 @@ pub enum MessagePart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
     },
-    /// Reserved for tool calling, on assistant messages.
+    /// On assistant messages.
     ToolUse {
+        /// Unique in the message only.
         id: String,
         name: String,
         input: serde_json::Value,
+        /// The arguments as they came if they are no JSON object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invalid_input: Option<String>,
+        /// Must go back unchanged to the model that made the call.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        signatures: Vec<String>,
     },
-    /// Reserved for tool calling, on tool messages.
+    /// On tool messages.
     ToolResult {
         tool_use_id: String,
         content: Vec<ResultContent>,
         is_error: bool,
+        #[serde(default)]
+        outcome: ToolOutcome,
     },
 }
 
-/// Part of a tool's result; reserved for tool calling.
+/// How a tool call ended, for display.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcome {
+    #[default]
+    Ok,
+    Error,
+    Denied,
+    Stopped,
+    NotRun,
+    LimitReached,
+}
+
+/// Part of a tool's result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResultContent {
@@ -286,6 +360,15 @@ mod tests {
                     id: "t1".into(),
                     name: "search".into(),
                     input: json!({"q": [1, "x", null]}),
+                    invalid_input: None,
+                    signatures: vec!["sig".into()],
+                },
+                MessagePart::ToolUse {
+                    id: "t2".into(),
+                    name: "search".into(),
+                    input: json!({}),
+                    invalid_input: Some("{\"q\":".into()),
+                    signatures: vec![],
                 },
             ],
             MessageStatus::Failed {
@@ -303,6 +386,7 @@ mod tests {
                     },
                 ],
                 is_error: true,
+                outcome: ToolOutcome::Denied,
             }],
             MessageStatus::Complete,
         ));
@@ -324,11 +408,14 @@ mod tests {
                 id: "1".into(),
                 name: "n".into(),
                 input: json!({}),
+                invalid_input: None,
+                signatures: vec![],
             },
             MessagePart::ToolResult {
                 tool_use_id: "1".into(),
                 content: vec![ResultContent::Text { text: "r".into() }],
                 is_error: false,
+                outcome: ToolOutcome::LimitReached,
             },
         ];
         assert_eq!(
@@ -341,7 +428,8 @@ mod tests {
                     "type": "tool_result",
                     "tool_use_id": "1",
                     "content": [{"type": "text", "text": "r"}],
-                    "is_error": false
+                    "is_error": false,
+                    "outcome": "limit_reached"
                 },
             ])
         );

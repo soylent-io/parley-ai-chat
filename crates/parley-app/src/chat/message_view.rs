@@ -1,14 +1,14 @@
 //! A message with what is needed to draw it.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::time::Duration;
 
 use iced::widget::markdown;
-use parley_core::domain::{Message, MessageStatus, Role};
+use parley_core::domain::{Message, MessageStatus, Role, ToolCallRef};
 use parley_core::math::{self, Converted};
 
-use super::HighlightCache;
 use super::math::Formula;
+use super::{CardPart, HighlightCache};
 
 pub struct MessageView {
     pub message: Message,
@@ -23,6 +23,10 @@ pub struct MessageView {
     pub thinking_open: bool,
     /// Known for replies of this run.
     pub thought_for: Option<Duration>,
+    /// What of the cards is open, by the id of the call.
+    open_cards: Vec<(String, CardPart)>,
+    /// The arguments of its calls as they are shown. Filled while drawing.
+    arguments: OnceCell<Vec<String>>,
 }
 
 impl MessageView {
@@ -35,6 +39,8 @@ impl MessageView {
             highlights: RefCell::default(),
             thinking_open: false,
             thought_for: None,
+            open_cards: vec![],
+            arguments: OnceCell::new(),
         };
         view.parse();
         view
@@ -43,6 +49,7 @@ impl MessageView {
     /// Takes over a newer state of the reply, whose text only grew.
     pub fn update(&mut self, message: &Message, thought_for: Option<Duration>) {
         self.message.clone_from(message);
+        self.arguments.take();
         self.thought_for = thought_for;
         self.parse();
     }
@@ -72,6 +79,34 @@ impl MessageView {
         });
         self.formulas = formulas.collect();
         self.open_formula = pending;
+    }
+
+    pub fn toggle_card(&mut self, call: String, part: CardPart) {
+        let card = (call, part);
+        match self.open_cards.iter().position(|open| *open == card) {
+            Some(index) => drop(self.open_cards.remove(index)),
+            None => self.open_cards.push(card),
+        }
+    }
+
+    pub fn is_card_open(&self, call: &str, part: CardPart) -> bool {
+        self.open_cards
+            .iter()
+            .any(|(id, p)| id == call && *p == part)
+    }
+
+    /// Of this call; formatted, unless they are invalid.
+    pub fn arguments(&self, call: &str) -> Option<&str> {
+        let calls = || self.message.tool_calls();
+        let index = calls().position(|c| c.id == call)?;
+        let shown = self.arguments.get_or_init(|| {
+            let shown = |call: ToolCallRef<'_>| match call.invalid_input {
+                Some(raw) => raw.to_owned(),
+                None => format!("{:#}", call.input),
+            };
+            calls().map(shown).collect()
+        });
+        shown.get(index).map(String::as_str)
     }
 
     pub fn is_streaming(&self) -> bool {

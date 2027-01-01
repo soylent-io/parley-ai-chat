@@ -10,6 +10,7 @@ mod highlight;
 mod math;
 mod message_view;
 mod scroll;
+mod tools;
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -26,7 +27,7 @@ use iced::widget::text_editor;
 use iced::{Task, window};
 use jiff::ZonedDateTime;
 use parley_core::attachment::{self, PendingAttachment};
-use parley_core::chat::{self, Batch, Target};
+use parley_core::chat::{self, Batch, Decision, Target, ToolLoop};
 use parley_core::clock::{Clock, UnixMillis};
 use parley_core::domain::{
     Attachment, AttachmentId, Message as ChatMessage, MessageId, MessageStatus, Role, Session,
@@ -39,6 +40,7 @@ use parley_core::settings::Settings;
 use parley_core::store::{
     BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
 };
+use parley_core::tools::{ToolRegistry, ToolSpec};
 
 use crate::app::Message;
 use crate::background::WorkId;
@@ -54,6 +56,8 @@ use math::FormulaKey;
 pub use math::{Answer, Formula, Formulas, MakeRenderer, MathWorker, Picture};
 pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
+use tools::Calling;
+pub use tools::{Card, CardPart, CardState, ToolResult, ToolRun, run_tool};
 
 /// How often a reply is saved while it streams.
 const SAVE_INTERVAL: Duration = Duration::from_secs(3);
@@ -78,6 +82,12 @@ pub enum Action {
     Stop,
     /// Replace the reply at the end, failed or not.
     Retry,
+    /// Go on after the tool calls at the end.
+    Continue,
+    /// For the call with this id in this reply.
+    DecideCall(MessageId, String, Decision),
+    /// Show or hide a part of the card of this call.
+    ToggleCard(MessageId, String, CardPart),
     /// Open the editor on this message.
     EditMessage(MessageId),
     EditorInput(text_editor::Action),
@@ -123,6 +133,8 @@ pub enum Event {
     Reply(SessionId, MessageId, Batch),
     /// The request could not be made; the text is for the user.
     ReplyFailed(SessionId, MessageId, String),
+    /// The call with this id in this reply ended.
+    ToolDone(SessionId, MessageId, String, Box<ToolResult>),
     /// [`SAVE_INTERVAL`] is over.
     SaveDue(SessionId, MessageId),
     /// The user chose these files.
@@ -151,6 +163,22 @@ pub enum Event {
     ContentResized(f32),
 }
 
+impl Event {
+    /// Whether it may uncover or move the cards although the user did nothing just
+    /// now. Others set the time themselves ([`Chat::cards_moved`]) or come while no
+    /// card asks. The sizes follow every change, whose message counts.
+    pub fn may_move_cards(&self) -> bool {
+        matches!(
+            self,
+            Self::Picked(..)
+                | Self::Pasted(..)
+                | Self::Attached(..)
+                | Self::Failed(..)
+                | Self::ImageLoaded(_, _, ImageSize::Thumbnail, None)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Load(u64, SessionId),
@@ -158,10 +186,14 @@ pub enum Effect {
     Start(SessionId, Box<NewTurn>, Option<Box<Check>>),
     /// Runs until it is aborted or its last batch ([`stream_reply`]).
     Stream(Box<Step>),
-    /// Forget the stream; closes the connection if it is still open.
+    /// Runs until it is aborted or done ([`run_tool`]).
+    RunTool(Box<ToolRun>),
+    /// Forget the stream or the call; cancels it if it still runs.
     EndStream(WorkId),
     SaveLater(SessionId, MessageId),
     Save(Box<ChatMessage>),
+    /// The message may be new.
+    SaveToolResults(Box<ChatMessage>),
     SaveSettings(SessionId, Box<SessionSettings>),
     /// Sends [`Message::SessionChanged`].
     Changed(SessionId),
@@ -224,7 +256,8 @@ pub struct Step {
     endpoint: Endpoint,
     model: String,
     settings: SessionSettings,
-    history: Vec<ChatMessage>,
+    tools: Arc<[ToolSpec]>,
+    history: Arc<Vec<ChatMessage>>,
 }
 
 impl Step {
@@ -257,7 +290,10 @@ struct ActiveReply {
     endpoint: Endpoint,
     model: String,
     settings: SessionSettings,
+    calls: ToolLoop,
     state: State,
+    /// Streams the reply or runs a tool. Set as soon as the effect is performed.
+    work: Option<WorkId>,
 }
 
 enum State {
@@ -270,15 +306,32 @@ enum State {
         stopped: bool,
     },
     Streaming(Streaming),
+    Calling(Calling),
 }
 
 struct Streaming {
     message: ChatMessage,
+    /// The messages before it.
+    history: Arc<Vec<ChatMessage>>,
+    /// Id and name of the calls that began.
+    announced: Vec<(String, String)>,
     thinking: ThinkingTime,
     /// [`Event::SaveDue`] is on its way.
     save_scheduled: bool,
-    /// Set as soon as the effect is performed.
-    work: Option<WorkId>,
+}
+
+impl Streaming {
+    /// The reply as it stays, with the effect that saves it.
+    fn end(
+        mut self,
+        status: MessageStatus,
+        now: UnixMillis,
+    ) -> (ChatMessage, ThinkingTime, Effect) {
+        self.message.status = status;
+        self.thinking.update(&self.message, true, now);
+        let save = Effect::Save(Box::new(self.message.clone()));
+        (self.message, self.thinking, save)
+    }
 }
 
 /// When the first thinking arrived, and how long it took until the answer.
@@ -488,6 +541,14 @@ impl OpenChat {
         }
     }
 
+    /// Shows results of tools.
+    fn put(&mut self, message: ChatMessage) {
+        match self.view_mut(message.id) {
+            Some(view) => view.message = message,
+            None => self.messages.push(MessageView::new(message)),
+        }
+    }
+
     /// Shows the newer state of a reply.
     fn show(&mut self, reply: &ChatMessage, thinking: ThinkingTime) -> Vec<Effect> {
         let Some(view) = self.view_mut(reply.id) else {
@@ -522,9 +583,12 @@ struct Draft {
 
 pub struct Chat {
     clock: Arc<dyn Clock>,
+    tools: Arc<dyn ToolRegistry>,
     open: Option<OpenChat>,
     /// At most one per session.
     replies: HashMap<SessionId, ActiveReply>,
+    /// When something last covered or moved the cards.
+    moved: UnixMillis,
     /// Of the other sessions.
     drafts: HashMap<SessionId, Draft>,
     /// Messages being edited, at most one per session.
@@ -546,11 +610,13 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new(clock: Arc<dyn Clock>) -> Self {
+    pub fn new(clock: Arc<dyn Clock>, tools: Arc<dyn ToolRegistry>) -> Self {
         Self {
             clock,
+            tools,
             open: None,
             replies: HashMap::new(),
+            moved: 0,
             drafts: HashMap::new(),
             editors: HashMap::new(),
             is_drop_target: false,
@@ -683,10 +749,12 @@ impl Chat {
                 has_changed = true;
             }
         }
-        // They have other heights than their sources had.
         if !has_changed {
-            vec![]
-        } else if open.highlighted.is_some() {
+            return vec![];
+        }
+        // They have other heights than their sources had.
+        self.moved = self.clock.now();
+        if open.highlighted.is_some() {
             vec![Effect::ScrollToMatch]
         } else {
             open.grown()
@@ -758,16 +826,16 @@ impl Chat {
         let open = self.open.take_if(|open| open.id == session);
         let chips = draft.or(open.map(|open| open.chips)).unwrap_or_default();
         let mut effects = Vec::from_iter(discard(&chips));
-        match self.replies.remove(&session).map(|reply| reply.state) {
-            Some(State::Streaming(streaming)) => {
-                effects.extend(streaming.work.map(Effect::EndStream));
-            }
+        if let Some(active) = self.replies.remove(&session) {
+            effects.extend(active.work.map(Effect::EndStream));
             // Perhaps not stored yet.
-            Some(State::Starting {
+            if let State::Starting {
                 sent: Some(Sent::New(unsent)),
                 ..
-            }) => effects.extend(discard(&unsent.chips)),
-            _ => {}
+            } = active.state
+            {
+                effects.extend(discard(&unsent.chips));
+            }
         }
         effects
     }
@@ -782,14 +850,10 @@ impl Chat {
         stopped.collect()
     }
 
-    /// Which task streams the session's reply.
-    pub fn streaming_as(&mut self, session: SessionId, id: WorkId) {
-        if let Some(ActiveReply {
-            state: State::Streaming(streaming),
-            ..
-        }) = self.replies.get_mut(&session)
-        {
-            streaming.work = Some(id);
+    /// Which task streams the session's reply or runs its tool.
+    pub fn working_as(&mut self, session: SessionId, id: WorkId) {
+        if let Some(active) = self.replies.get_mut(&session) {
+            active.work = Some(id);
         }
     }
 
@@ -805,6 +869,15 @@ impl Chat {
             }
             Action::Send => self.send(settings),
             Action::Retry => self.retry(settings),
+            Action::Continue => self.continue_turn(settings),
+            Action::DecideCall(reply, call, decision) => self.decide(reply, &call, decision),
+            Action::ToggleCard(message, call, part) => {
+                let Some(view) = open.view_mut(message) else {
+                    return vec![];
+                };
+                view.toggle_card(call, part);
+                vec![Effect::ScrollTo(open.scroll.hold())]
+            }
             Action::EditMessage(message) => self.edit_message(message),
             Action::EditorInput(action) => {
                 if let Some(editor) = self.editors.get_mut(&id) {
@@ -1019,6 +1092,8 @@ impl Chat {
             endpoint: target.endpoint.clone(),
             model,
             settings: resolved.clone(),
+            calls: ToolLoop::new(settings.tools.max_calls_per_turn),
+            work: None,
             state: State::Starting {
                 history: open.stored().cloned().collect(),
                 sent: turn.sent,
@@ -1059,6 +1134,9 @@ impl Chat {
                 } else {
                     vec![]
                 }
+            }
+            Event::ToolDone(session, reply, call, result) => {
+                self.tool_done(session, reply, &call, *result)
             }
             Event::SaveDue(session, reply) => match self.streaming(session, reply) {
                 Some(streaming) => {
@@ -1132,6 +1210,7 @@ impl Chat {
             Event::Scrolled(position) => {
                 let open = self.open.as_mut();
                 if open.is_some_and(|open| open.scroll.moved(position)) {
+                    self.cards_moved();
                     // Then the end also stays in view when the window is resized.
                     vec![Effect::ScrollToEnd]
                 } else {
@@ -1167,13 +1246,15 @@ impl Chat {
             }
         };
         let active = self.replies.get(&open.id);
-        if let Some(ActiveReply {
-            state: State::Starting { history, .. },
-            ..
-        }) = active
-        {
+        match active.map(|active| &active.state) {
             // The store may not have the turn yet; `started` adds its messages.
-            messages.clone_from(history);
+            Some(State::Starting { history, .. }) => messages.clone_from(history),
+            Some(State::Calling(calling)) => {
+                messages.clone_from(&calling.history);
+                let results = &calling.results;
+                messages.extend((!results.parts.is_empty()).then(|| results.clone()));
+            }
+            Some(State::Streaming(_)) | None => {}
         }
         for message in &mut messages {
             if active.is_none() && message.status == MessageStatus::Streaming {
@@ -1192,6 +1273,7 @@ impl Chat {
         }
         open.settings = Some(session.settings);
         open.load_failed = false;
+        self.moved = self.clock.now();
         let mut effects = open.add_files(attachments);
         let end = open.follow();
         effects.extend(open.show_match().unwrap_or(end));
@@ -1219,9 +1301,10 @@ impl Chat {
         history.extend(begun.user.clone());
         active.state = State::Streaming(Streaming {
             message: begun.reply.clone(),
+            history: Arc::new(history),
+            announced: Vec::new(),
             thinking: ThinkingTime::default(),
             save_scheduled: false,
-            work: None,
         });
         let mut effects = Vec::new();
         if let Some(open) = self.open_as(session) {
@@ -1239,25 +1322,29 @@ impl Chat {
         if stopped {
             effects.extend(self.finish(session, MessageStatus::Stopped));
         } else {
-            effects.extend(self.start_step(session, history));
+            effects.extend(self.start_step(session));
             effects.push(Effect::Changed(session));
         }
         effects
     }
 
     /// Sends one request of the session's turn.
-    fn start_step(&self, session: SessionId, history: Vec<ChatMessage>) -> Option<Effect> {
-        let active = self.replies.get(&session)?;
+    fn start_step(&mut self, session: SessionId) -> Option<Effect> {
+        let tools = self.tools.tools(session);
+        let tools: Arc<[_]> = tools.iter().map(|tool| tool.spec.clone()).collect();
+        let active = self.replies.get_mut(&session)?;
         let State::Streaming(streaming) = &active.state else {
             return None;
         };
+        active.calls.step_started(tools.clone());
         Some(Effect::Stream(Box::new(Step {
             session,
             reply: streaming.message.id,
             endpoint: active.endpoint.clone(),
             model: active.model.clone(),
             settings: active.settings.clone(),
-            history,
+            tools,
+            history: streaming.history.clone(),
         })))
     }
 
@@ -1311,6 +1398,9 @@ impl Chat {
         let mut done = false;
         for event in batch.events {
             done |= matches!(event, ChatEvent::Done { .. });
+            if let ChatEvent::ToolCallStart { id, name } = &event {
+                streaming.announced.push((id.clone(), name.clone()));
+            }
             chat::apply(&mut streaming.message, event);
         }
         if let Some(error) = batch.error {
@@ -1336,37 +1426,93 @@ impl Chat {
     /// The provider's reply is complete. Without tool calls that is the end of
     /// the turn; with them it goes on with another [`Self::start_step`].
     fn step_ended(&mut self, session: SessionId) -> Vec<Effect> {
-        self.finish(session, MessageStatus::Complete)
+        let tools = self.tools.tools(session);
+        let Some(active) = self.replies.get_mut(&session) else {
+            return vec![];
+        };
+        let State::Streaming(streaming) = &active.state else {
+            return vec![];
+        };
+        let Some(progress) = active.calls.step_ended(&streaming.message, &tools) else {
+            return self.finish(session, MessageStatus::Complete);
+        };
+        let Some(ActiveReply {
+            state: State::Streaming(streaming),
+            work,
+            endpoint,
+            model,
+            settings,
+            calls,
+        }) = self.replies.remove(&session)
+        else {
+            return vec![];
+        };
+        let now = self.clock.now();
+        let history = streaming.history.clone();
+        let (reply, thinking, save) = streaming.end(MessageStatus::Complete, now);
+        let mut effects = Vec::from_iter(work.map(Effect::EndStream));
+        effects.push(save);
+        let mut history = Arc::unwrap_or_clone(history);
+        history.push(reply.clone());
+        let active = ActiveReply {
+            endpoint,
+            model,
+            settings,
+            calls,
+            state: State::Calling(Calling::new(&reply, history, now)),
+            work: None,
+        };
+        self.replies.insert(session, active);
+        if let Some(open) = self.open_as(session) {
+            effects.extend(open.show(&reply, thinking));
+        }
+        effects.extend(self.progressed(session, progress, vec![]));
+        effects
     }
 
     /// Ends the turn, however it went. A turn whose messages are not stored yet
     /// is only forgotten.
     fn finish(&mut self, session: SessionId, status: MessageStatus) -> Vec<Effect> {
-        let Some(ActiveReply {
-            state: State::Streaming(streaming),
-            ..
-        }) = self.replies.remove(&session)
-        else {
+        let Some(mut active) = self.replies.remove(&session) else {
             return vec![];
         };
-        let Streaming {
-            mut message,
-            mut thinking,
-            work,
-            ..
-        } = streaming;
-        message.status = status;
-        thinking.update(&message, true, self.clock.now());
-        let mut effects: Vec<_> = work.map(Effect::EndStream).into_iter().collect();
-        effects.push(Effect::Save(Box::new(message.clone())));
+        let now = self.clock.now();
+        let mut effects = Vec::from_iter(active.work.map(Effect::EndStream));
+        let (reply, results) = match active.state {
+            State::Starting { .. } => return vec![],
+            State::Streaming(streaming) => {
+                let (reply, thinking, save) = streaming.end(status, now);
+                effects.push(save);
+                let stopped = if reply.status == MessageStatus::Stopped {
+                    chat::stopped_results(&reply)
+                } else {
+                    vec![]
+                };
+                let results = (!stopped.is_empty()).then(|| tools::results(session, stopped, now));
+                (Some((reply, thinking)), results)
+            }
+            State::Calling(mut calling) => {
+                calling.results.parts.extend(active.calls.stop());
+                (None, Some(calling.results))
+            }
+        };
+        if let Some(results) = &results {
+            effects.push(Effect::SaveToolResults(Box::new(results.clone())));
+        }
         let Some(open) = self.open_as(session) else {
             return effects;
         };
-        if open.settings.is_some() {
-            effects.extend(open.show(&message, thinking));
-        } else {
+        if open.settings.is_none() {
             // What is being loaded is behind.
             effects.extend(self.load());
+            return effects;
+        }
+        if let Some((reply, thinking)) = reply {
+            effects.extend(open.show(&reply, thinking));
+        }
+        if let Some(results) = results {
+            open.put(results);
+            effects.extend(open.grown());
         }
         effects
     }
@@ -1432,6 +1578,7 @@ pub fn perform(
             after(SAVE_INTERVAL, move || Event::SaveDue(session, reply))
         }
         Effect::Save(message) => save(*message, store),
+        Effect::SaveToolResults(message) => save_tool_results(*message, store),
         Effect::SaveSettings(session, new) => {
             Task::future(store.update_session_settings(session, *new))
                 .then(move |result| saved(result, session, "the chat's settings"))
@@ -1491,6 +1638,7 @@ pub fn perform(
         Effect::Stream(_)
         | Effect::RenderFormulas(_)
         | Effect::StopFormulas
+        | Effect::RunTool(_)
         | Effect::EndStream(_)
         | Effect::AskResend { .. }
         | Effect::PickFiles(_) => Task::none(),
@@ -1533,6 +1681,15 @@ fn save(message: ChatMessage, store: &Store) -> Task<Message> {
     })
 }
 
+fn save_tool_results(message: ChatMessage, store: &Store) -> Task<Message> {
+    let session = message.session_id;
+    Task::future(store.save_tool_results(message)).then(move |result| match result {
+        // Its last activity changed.
+        Ok(()) => Task::done(Message::SessionChanged(session)),
+        result => saved(result, session, "the result of a tool"),
+    })
+}
+
 fn saved(result: Result<(), StoreError>, session: SessionId, what: &str) -> Task<Message> {
     match result {
         // The session was deleted.
@@ -1559,6 +1716,7 @@ pub fn stream_reply(
         endpoint,
         model,
         settings,
+        tools,
         history,
     } = step;
     let events = async move {
@@ -1567,8 +1725,14 @@ pub fn stream_reply(
         let loaded = attachment::load(&store, &*protocol, &model, &history).await;
         let loaded = loaded.map_err(|error| format!("Could not load the attachments: {error}"))?;
         let capabilities = protocol.capabilities(&model);
-        let request =
-            chat::build_request(&model, &settings, &capabilities, &history, &loaded.parts);
+        let request = chat::build_request(
+            &model,
+            &settings,
+            &capabilities,
+            &tools,
+            &history,
+            &loaded.parts,
+        );
         // The files are large, and the request has what it needs.
         drop(loaded.parts);
         Ok((loaded.notice, protocol.stream(request)))

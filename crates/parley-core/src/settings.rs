@@ -2,6 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::io::{self, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +48,11 @@ pub struct Settings {
     )]
     pub downloads: DownloadSettings,
     #[serde(
+        deserialize_with = "lenient",
+        skip_serializing_if = "ToolSettings::is_default"
+    )]
+    pub tools: ToolSettings,
+    #[serde(
         deserialize_with = "endpoint::lenient_list",
         skip_serializing_if = "Vec::is_empty"
     )]
@@ -64,6 +70,7 @@ impl Default for Settings {
             default_endpoint: None,
             new_session: Params::default(),
             downloads: DownloadSettings::default(),
+            tools: ToolSettings::default(),
             endpoints: Vec::new(),
         }
     }
@@ -83,6 +90,34 @@ pub struct FontSettings {
 impl FontSettings {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolSettings {
+    /// The user is asked before a turn goes on with more.
+    #[serde(deserialize_with = "lenient_calls")]
+    pub max_calls_per_turn: u32,
+}
+
+impl ToolSettings {
+    pub const CALLS: RangeInclusive<u32> = 1..=200;
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes a reference"
+    )]
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for ToolSettings {
+    fn default() -> Self {
+        Self {
+            max_calls_per_turn: 25,
+        }
     }
 }
 
@@ -174,6 +209,15 @@ where
 /// [`lenient`] for a switch that is on by default.
 fn lenient_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(lenient::<_, Option<bool>>(d)?.unwrap_or(true))
+}
+
+fn lenient_calls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let calls = lenient::<_, Option<i64>>(d)?;
+    let (min, max) = ToolSettings::CALLS.into_inner();
+    let default = ToolSettings::default().max_calls_per_turn;
+    Ok(calls.map_or(default, |calls| {
+        u32::try_from(calls.max(0)).unwrap_or(max).clamp(min, max)
+    }))
 }
 
 impl std::fmt::Display for ThemePreference {
@@ -728,6 +772,28 @@ mod tests {
         assert_eq!(downloads.mode, SaveMode::Ask);
         assert_eq!(downloads.folder, None);
         assert_eq!(downloads.last_folder, Some("/b".into()));
+    }
+
+    #[test]
+    fn tool_call_limit_round_trips_and_is_clamped() {
+        let (_dir, store) = store();
+        let mut settings = Settings::default();
+        settings.tools.max_calls_per_turn = 7;
+        store.save(&settings).unwrap();
+        assert_eq!(store.load(), settings);
+        for (value, expected) in [
+            ("0", 1),
+            ("-5", 1),
+            ("1", 1),
+            ("200", 200),
+            ("201", 200),
+            ("99999999999", 200),
+            ("\"x\"", 25),
+        ] {
+            let text = format!("[tools]\nmax_calls_per_turn = {value}\n");
+            let settings: Settings = toml::from_str(&text).unwrap();
+            assert_eq!(settings.tools.max_calls_per_turn, expected, "{value}");
+        }
     }
 
     #[cfg(target_os = "linux")]

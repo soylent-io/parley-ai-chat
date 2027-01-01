@@ -3,23 +3,20 @@
 
 mod coalesce;
 mod edit;
+mod request;
 mod title;
+mod tool_loop;
 
-use std::collections::BTreeMap;
-
-use crate::domain::{
-    self, AttachmentId, Message, MessagePart, MessageStatus, Role, SessionSettings,
-};
+use crate::domain::{self, Message, MessagePart, MessageStatus, SessionSettings};
 use crate::endpoint::{Endpoint, EndpointId};
-use crate::llm::{
-    Capabilities, ChatEvent, ChatMessage, ChatRequest, EndpointContext, Part, ProviderError,
-    effective_params,
-};
+use crate::llm::{ChatEvent, EndpointContext, ProviderError};
 use crate::settings::Settings;
 
 pub use coalesce::{Batch, coalesce};
 pub use edit::{EditPlan, plan_edit, plan_regenerate};
+pub use request::build_request;
 pub use title::derive_title;
+pub use tool_loop::{Decision, Next, Progress, ToolCall, ToolLoop, can_continue, stopped_results};
 
 /// What a session sends its messages to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,52 +70,6 @@ pub fn new_session_settings(settings: &Settings) -> SessionSettings {
     }
 }
 
-/// The request for the next reply to `history`. `attachments` has what is sent for
-/// each attachment, before the text of its message. Replies without text (failed,
-/// or stopped before any arrived) are left out; a partial text is what the user
-/// saw, so it is included. Thinking is passed on unchanged: the protocol decides
-/// whether to send it. Of the parameters only those the model supports are sent.
-pub fn build_request<'a>(
-    model: &str,
-    session: &SessionSettings,
-    capabilities: &Capabilities,
-    history: impl IntoIterator<Item = &'a Message>,
-    attachments: &BTreeMap<AttachmentId, Part>,
-) -> ChatRequest {
-    let messages = history
-        .into_iter()
-        .filter(|message| message.role != Role::Assistant || !message.text().trim().is_empty())
-        .map(|message| ChatMessage {
-            role: message.role,
-            parts: message
-                .attachments
-                .iter()
-                .filter_map(|id| attachments.get(id).cloned())
-                .chain(message.parts.iter().filter_map(|p| part(p, message)))
-                .collect(),
-        });
-    ChatRequest {
-        model: model.to_owned(),
-        system: session.system_prompt.clone(),
-        messages: messages.collect(),
-        params: effective_params(&session.params, capabilities),
-    }
-}
-
-fn part(part: &MessagePart, message: &Message) -> Option<Part> {
-    match part {
-        MessagePart::Text { text } => Some(Part::Text(text.clone())),
-        MessagePart::Thinking { text, signature } => Some(Part::Thinking {
-            text: text.clone(),
-            signature: signature.clone(),
-            redacted: false,
-            model: message.model.clone(),
-        }),
-        // Not produced yet.
-        MessagePart::ToolUse { .. } | MessagePart::ToolResult { .. } => None,
-    }
-}
-
 /// Adds what an event brings to the reply. [`ChatEvent::Done`] changes nothing:
 /// the caller decides what the end of a step means.
 pub fn apply(reply: &mut Message, event: ChatEvent) {
@@ -158,7 +109,21 @@ pub fn apply(reply: &mut Message, event: ChatEvent) {
                 output_tokens: usage.output_tokens.map(u64::from),
             };
         }
-        ChatEvent::Done { .. } => {}
+        ChatEvent::ToolCall {
+            id,
+            name,
+            input,
+            invalid_input,
+            signatures,
+        } => parts.push(MessagePart::ToolUse {
+            id,
+            name,
+            input,
+            invalid_input,
+            signatures,
+        }),
+        // Stored once it is complete.
+        ChatEvent::ToolCallStart { .. } | ChatEvent::Done { .. } => {}
     }
 }
 
@@ -185,10 +150,17 @@ pub fn split_error(error: &str) -> (&str, Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+
     use super::*;
-    use crate::domain::{MessageId, SessionId};
+    use crate::domain::{AttachmentId, MessageId, Role, SessionId};
     use crate::endpoint::{PresetId, Protocol};
-    use crate::llm::{ErrorKind, Params, ReasoningEffort, StopReason, Usage};
+    use crate::llm::{
+        Capabilities, ChatMessage, ChatRequest, ErrorKind, Params, Part, ReasoningEffort,
+        StopReason, Usage,
+    };
 
     fn endpoint(id: &str, model: Option<&str>) -> Endpoint {
         Endpoint {
@@ -276,7 +248,7 @@ mod tests {
             reasoning: [ReasoningEffort::Low].into(),
             ..Capabilities::default()
         };
-        let request = build_request("m", &settings, &capabilities, [], &BTreeMap::new());
+        let request = build_request("m", &settings, &capabilities, &[], &[], &BTreeMap::new());
         let expected = Params {
             reasoning: Some(ReasoningEffort::Low),
             ..Params::default()
@@ -369,6 +341,7 @@ mod tests {
                     "m-1",
                     &settings,
                     &Capabilities::default(),
+                    &[],
                     &history,
                     &BTreeMap::new()
                 ),
@@ -377,6 +350,7 @@ mod tests {
                     system: Some("Be brief.".into()),
                     messages,
                     params: Params::default(),
+                    tools: vec![],
                 },
                 "{case}"
             );
@@ -392,7 +366,7 @@ mod tests {
         // The second is unknown.
         let parts = [(ids[2], part("c")), (ids[0], part("a"))].into();
         let (settings, capabilities) = <(SessionSettings, Capabilities)>::default();
-        let request = build_request("m", &settings, &capabilities, [&question], &parts);
+        let request = build_request("m", &settings, &capabilities, &[], &[question], &parts);
         assert_eq!(
             request.messages[0].parts,
             [part("a"), part("c"), part("hi")]
@@ -430,6 +404,32 @@ mod tests {
         assert_eq!(reply.usage.input_tokens, Some(3));
         assert_eq!(reply.usage.output_tokens, Some(2));
         assert_eq!(reply.status, MessageStatus::Streaming);
+    }
+
+    #[test]
+    fn only_complete_calls_are_stored() {
+        let start = ChatEvent::ToolCallStart {
+            id: "1".into(),
+            name: "find".into(),
+        };
+        let call = ChatEvent::ToolCall {
+            id: "1".into(),
+            name: "find".into(),
+            input: json!({"q": 1}),
+            invalid_input: None,
+            signatures: vec!["s".into()],
+        };
+        let started = reply_from([ChatEvent::TextDelta("a".into()), start.clone()]);
+        assert_eq!(started.parts, [text("a")]);
+        let reply = reply_from([ChatEvent::TextDelta("a".into()), start, call]);
+        let stored = MessagePart::ToolUse {
+            id: "1".into(),
+            name: "find".into(),
+            input: json!({"q": 1}),
+            invalid_input: None,
+            signatures: vec!["s".into()],
+        };
+        assert_eq!(reply.parts, [text("a"), stored]);
     }
 
     #[test]

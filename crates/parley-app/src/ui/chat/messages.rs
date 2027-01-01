@@ -14,6 +14,7 @@ use parley_core::settings::Settings;
 use super::attachments;
 use super::composer::{self, Keys};
 use super::markdown::{self, ReplyStyle};
+use super::tool_card;
 use super::{LINE_HEIGHT, MAX_WIDTH};
 use crate::app::Message;
 use crate::chat::{
@@ -44,32 +45,34 @@ pub fn view<'a>(
     let can_retry = chat.can_retry(open, settings);
     let can_edit = !chat.is_replying(open.id);
     let editor = chat.editor(open);
-    let last = open.messages.len().saturating_sub(1);
+    let can_continue = chat.can_continue(open, settings);
     let is_reply = |view: &MessageView| view.message.role == Role::Assistant;
     let last_reply = open.messages.iter().rposition(is_reply);
+    let tools = chat.tools(open.id);
     let messages = open.messages.iter().enumerate();
     let style = ReplyStyle::new(theme);
     // Keyed: widgets with state do not pass it on to another message.
-    let messages = keyed_column(messages.map(|(index, view)| {
+    let messages = keyed_column(messages.filter_map(move |(index, view)| {
         let element = match view.message.role {
             Role::Assistant => {
-                let can_retry = can_retry && index == last;
-                reply(
-                    view,
-                    last_reply == Some(index),
-                    can_retry,
-                    &style,
-                    &chat.formulas,
-                )
+                let is_last = last_reply == Some(index);
+                let can = Can {
+                    retry: can_retry && is_last,
+                    go_on: can_continue && is_last,
+                };
+                let cards = chat.cards(open, index, &tools).into_iter();
+                let cards = cards.map(|card| tool_card::view(open, view, card));
+                reply(view, cards.collect(), is_last, can, &style, &chat.formulas)
             }
             Role::User => match editor.filter(|editor| editor.message == view.message.id) {
                 Some(editor) => edited(open, editor, chat.can_save(open, editor, settings)),
                 None => user(open, view, can_edit),
             },
-            Role::Tool => user(open, view, false),
+            // On the cards.
+            Role::Tool => return None,
         };
         let is_match = open.is_highlighted(view.message.id);
-        (view.message.id, framed(element, is_match))
+        Some((view.message.id, framed(element, is_match)))
     }))
     .spacing(STYLE.padding - 2.0 * FRAME)
     .width(Length::Fill.max(MAX_WIDTH + 2.0 * FRAME));
@@ -166,11 +169,19 @@ fn edited<'a>(open: &'a OpenChat, editor: &'a Editor, can_save: bool) -> Element
     .boxed()
 }
 
+/// What a reply offers besides its text.
+#[derive(Clone, Copy)]
+struct Can {
+    retry: bool,
+    go_on: bool,
+}
+
 /// Its actions show while the mouse is over it, those of the last one always.
 fn reply<'a>(
     view: &'a MessageView,
+    cards: Vec<Element<'a, Message>>,
     is_last: bool,
-    can_retry: bool,
+    can: Can,
     style: &ReplyStyle,
     formulas: &'a Formulas,
 ) -> Element<'a, Message> {
@@ -184,7 +195,13 @@ fn reply<'a>(
             markdown::view(view, style, formulas)
         }
     });
-    let retry = can_retry.then(|| {
+    let has_cards = !cards.is_empty();
+    let cards = has_cards.then(|| Column::with_children(cards).spacing(STYLE.spacing / 2.0));
+    let go_on = can.go_on.then(|| {
+        let button = small_button("Continue").style(secondary);
+        button.on_press(Message::Chat(Action::Continue))
+    });
+    let retry = can.retry.then(|| {
         let retry = Message::Chat(Action::Retry);
         if view.has_failed() {
             let button = small_button("Retry").style(secondary);
@@ -208,7 +225,7 @@ fn reply<'a>(
             |action| save(action, &view.message),
         )
     });
-    let actions = row![has_text.then(|| copy_button(view)), retry, more]
+    let actions = row![go_on, has_text.then(|| copy_button(view)), retry, more]
         .height(icons::BUTTON)
         .align_y(Alignment::Center);
     let (shown, on_hover) = if is_last {
@@ -224,7 +241,8 @@ fn reply<'a>(
     .height(icons::BUTTON)
     .spacing(STYLE.spacing)
     .align_y(Alignment::Center);
-    let message = column![thinking(view), content, status(view, has_text), footer]
+    let status = status(view, has_text || has_cards);
+    let message = column![thinking(view), content, cards, status, footer]
         .spacing(STYLE.spacing)
         .width(Length::Fill);
     // Also for the last one, so that it keeps its state when another follows.
@@ -260,7 +278,7 @@ fn thinking_label(is_streaming: bool, thought_for: Option<Duration>) -> String {
 }
 
 /// What there is to say besides the text.
-fn status(view: &MessageView, has_text: bool) -> Option<Element<'_, Message>> {
+fn status(view: &MessageView, has_content: bool) -> Option<Element<'_, Message>> {
     let line = match &view.message.status {
         MessageStatus::Failed { error } => {
             let (sentence, details) = split_error(error);
@@ -275,8 +293,8 @@ fn status(view: &MessageView, has_text: bool) -> Option<Element<'_, Message>> {
             );
         }
         MessageStatus::Stopped => "Stopped",
-        MessageStatus::Streaming if view.message.parts.is_empty() => "…",
-        MessageStatus::Complete if !has_text => "The model sent no text.",
+        MessageStatus::Streaming if view.message.parts.is_empty() && !has_content => "…",
+        MessageStatus::Complete if !has_content => "The model sent no text.",
         MessageStatus::Streaming | MessageStatus::Complete => return None,
     };
     Some(muted(line).boxed())

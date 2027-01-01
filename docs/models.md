@@ -4,6 +4,7 @@ Each chat shows its provider and model in the message bar. Changes are saved wit
 
 - **Provider:** choosing another one selects its default model.
 - **Model:** type to filter the list, Enter or a click chooses. For a model that is not in the list, type its id and choose **Use “id”**. "Not listed by …" marks such a model; it is used all the same.
+- **Tools** marks models that can call tools, see [tools.md](tools.md).
 - **Free models only** hides models that cost money. It appears if the provider lists free ones.
 
 ## Parameters
