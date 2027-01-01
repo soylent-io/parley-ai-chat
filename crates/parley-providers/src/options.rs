@@ -229,6 +229,10 @@ pub(crate) fn to_genai_request(
                 Part::Text(text) if text.is_empty() => {}
                 // Rejected, though Claude may write such a block.
                 Part::Text(text) if is_anthropic && text.trim().is_empty() => {}
+                // Claude gets its reply back unchanged.
+                Part::Text(text) if is_anthropic && message.role == Role::Assistant => {
+                    parts.push(ContentPart::Text(text));
+                }
                 Part::Text(text) => add_text(&mut parts, text),
                 Part::Attachment(attachment) => match file_text(&attachment) {
                     Some(text) => add_text(&mut parts, text),

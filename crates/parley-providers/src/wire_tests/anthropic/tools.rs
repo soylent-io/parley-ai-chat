@@ -151,11 +151,14 @@ async fn request_with_results() {
 /// A complete turn and the first step of another, both with thinking.
 fn running_turn() -> ChatRequest {
     let signed = |signature| thinking_part(MODEL, block("", signature));
+    let image = attached(AttachmentKind::Image, "a.png", "image/png", b"abc");
     let mut request = second_turn(MODEL, vec![block("One.", "s1")]);
     request.messages.extend([
         ChatMessage {
             role: Role::Assistant,
             parts: vec![
+                Part::Text("a".into()),
+                Part::Text("b".into()),
                 signed("s2"),
                 call("toolu_1", "find", None),
                 signed("s3"),
@@ -165,7 +168,7 @@ fn running_turn() -> ChatRequest {
         ChatMessage {
             role: Role::Tool,
             parts: ["toolu_1", "toolu_2"]
-                .map(|id| result(id, "find", vec![Part::Text("r".into())], false))
+                .map(|id| result(id, "find", vec![image.clone()], false))
                 .to_vec(),
         },
     ]);
@@ -185,9 +188,9 @@ fn types(body: &Value) -> Vec<String> {
     types.collect()
 }
 
-/// Anthropic combines the two messages of the assistant.
+/// Anthropic combines the three messages of the assistant.
 #[tokio::test]
-async fn thinking_keeps_its_place_between_calls() {
+async fn thinking_keeps_its_place() {
     let body = body(running_turn()).await;
     assert_eq!(
         types(&body),
@@ -195,12 +198,15 @@ async fn thinking_keeps_its_place_between_calls() {
             "text",
             "thinking text",
             "text",
+            "text text",
             "thinking tool_use",
             "thinking tool_use",
             "tool_result tool_result",
+            "text image",
+            "text image",
         ]
     );
-    let step = &body["messages"][4];
+    let step = &body["messages"][5];
     assert_eq!(step["role"], "assistant");
     assert_eq!(step["content"][0]["signature"], "s3");
     assert_eq!(step["content"][1]["id"], "toolu_2");
@@ -222,14 +228,14 @@ async fn rejected_thinking_of_the_running_turn_goes_last() {
     let requests = anthropic.requests().await;
     let sent: Vec<_> = requests
         .iter()
-        .map(|request| types(&request.body_json().unwrap())[1..5].join(", "))
+        .map(|request| types(&request.body_json().unwrap())[1..6].join(", "))
         .collect();
     assert_eq!(
         sent,
         [
-            "thinking text, text, thinking tool_use, thinking tool_use",
-            "text, text, thinking tool_use, thinking tool_use",
-            "text, text, tool_use, tool_use",
+            "thinking text, text, text text, thinking tool_use, thinking tool_use",
+            "text, text, text text, thinking tool_use, thinking tool_use",
+            "text, text, text text, tool_use, tool_use",
         ]
     );
 }
