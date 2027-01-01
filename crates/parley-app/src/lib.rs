@@ -19,6 +19,7 @@ mod testing;
 pub mod theme;
 pub mod tray;
 pub mod ui;
+pub mod updates;
 mod window_icon;
 
 use std::process::ExitCode;
@@ -35,6 +36,7 @@ use parley_platform::single_instance::{self, Instance, InstanceKey, Request};
 use crate::app::{App, Deps, Message};
 use crate::background::ShutdownHooks;
 use crate::services::Services;
+use crate::updates::releases::Releases;
 
 pub fn run() -> ExitCode {
     let launch = LaunchOptions::from_env();
@@ -92,6 +94,7 @@ pub fn run() -> ExitCode {
             .inspect_err(|e| tracing::warn!(error = %e, "single-instance listener failed"))
             .ok()
     });
+    let updater = updater(&dirs, &launch, instance.is_some());
     let services = Services::system();
     let shutdown_hooks = shutdown_hooks(&services);
     let os_events = Arc::new(Mutex::new(Some(rx)));
@@ -107,6 +110,7 @@ pub fn run() -> ExitCode {
                 settings: settings.clone(),
                 background: launch.background,
                 services: services.clone(),
+                updater: Some(updater.clone()),
                 shutdown_hooks: shutdown_hooks.clone(),
                 instance: instance.clone(),
                 tray: tray_factory(tx.clone()),
@@ -144,6 +148,15 @@ pub fn run() -> ExitCode {
     };
     logging::flush();
     code
+}
+
+/// Removes what an earlier update left, unless another instance may be updating.
+fn updater(dirs: &AppDirs, launch: &LaunchOptions, is_primary: bool) -> Arc<Releases> {
+    let updater = Releases::new(dirs, launch.update_url.clone());
+    if is_primary && launch.profile_dir.is_none() {
+        updater.clean();
+    }
+    Arc::new(updater)
 }
 
 /// What Quit waits for.

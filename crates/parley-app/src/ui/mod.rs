@@ -17,6 +17,7 @@ mod selectable;
 pub mod settings;
 pub mod sidebar;
 pub mod style;
+pub mod updates;
 
 use iced::Widget;
 use std::any::Any;
@@ -24,7 +25,7 @@ use std::any::Any;
 use iced::Rectangle;
 use iced::advanced::widget::operation::{Focusable, Outcome, focusable, scope};
 use iced::advanced::widget::{Operation, operate};
-use iced::widget::{Id, Stack, container, row};
+use iced::widget::{Id, Stack, column, container, row};
 use iced::{Element, Length, Task, Theme};
 use parley_core::os::Os;
 use parley_core::settings::Settings;
@@ -35,12 +36,12 @@ use crate::downloads::Downloads;
 use crate::models::Models;
 use crate::servers::{Question, Servers};
 use crate::sidebar::Sidebar;
+use crate::updates::Updates;
 use confirm::Confirm;
 #[cfg(test)]
 pub use models::{ENDPOINT_ID, ENDPOINT_WIDTH};
 
-/// Full app name: main window title, About window.
-pub const APP_NAME: &str = "Parley - AI Chat";
+pub use parley_core::dirs::{APP as SHORT_NAME, APP_NAME};
 
 /// Settings and About are in it, not in the window.
 pub const HAS_APP_MENU: bool = matches!(Os::current(), Os::MacOs);
@@ -51,9 +52,6 @@ pub fn menu_name() -> &'static str {
     APP_NAME.split(' ').next().unwrap_or(APP_NAME)
 }
 
-/// Short name where space is tight.
-pub const SHORT_NAME: &str = "parley";
-
 /// What the main window shows.
 pub struct MainView<'a> {
     pub sidebar: &'a Sidebar,
@@ -62,6 +60,7 @@ pub struct MainView<'a> {
     pub sidebar_resizing: bool,
     pub chat: &'a Chat,
     pub downloads: &'a Downloads,
+    pub updates: &'a Updates,
     /// Colours the Markdown.
     pub theme: Theme,
     /// Covers everything else.
@@ -75,7 +74,7 @@ pub struct MainView<'a> {
 
 pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let notices = downloads::notices(view.downloads);
-    let pane = chat::view(view, notices);
+    let pane = column![updates::banner(view.updates), chat::view(view, notices)];
     let width = view.sidebar_width;
     let window = row![
         sidebar::view(view.sidebar, width, &view.theme),
