@@ -5,10 +5,11 @@ use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use futures::StreamExt;
-use futures::channel::mpsc::{UnboundedSender, unbounded};
-use futures::stream::BoxStream;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::stream::{self, BoxStream};
 use iced::widget::svg::Handle;
 use parley_core::math::DisplayFormula;
 use parley_typst::math::{FormulaStyle, MathError, MathRenderer, RenderedFormula};
@@ -18,8 +19,10 @@ use crate::ui::style::STYLE;
 const MAX_ENTRIES: usize = 256;
 /// Of SVG text.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
-/// Answers that arrive together are shown together.
-const MAX_ANSWERS: usize = 32;
+/// Answers of this time are shown together: each time, all messages are laid out.
+const COLLECT_TIME: Duration = Duration::from_millis(50);
+/// After this time without formulas, fonts and caches are freed.
+const REST_AFTER: Duration = Duration::from_secs(5);
 
 /// Red, green and blue.
 pub type Rgb = [u8; 3];
@@ -51,6 +54,16 @@ impl From<RenderedFormula> for Picture {
     }
 }
 
+/// The size of a picture, or why there is none.
+pub type Known = Result<(u32, u32), MathError>;
+
+fn known(result: &Result<Picture, MathError>) -> Known {
+    result
+        .as_ref()
+        .map(|picture| picture.size)
+        .map_err(|error| *error)
+}
+
 pub type Answer = (FormulaKey, Result<Picture, MathError>);
 
 /// A displayed formula of a message.
@@ -60,9 +73,9 @@ pub struct Formula {
     /// As it is in the reply.
     pub raw: String,
     /// The size of its picture, which may no longer be kept, or why there is none.
-    pub known: Option<Result<(u32, u32), MathError>>,
-    /// The colour it was last asked for.
-    asked: Option<Rgb>,
+    pub known: Option<Known>,
+    /// Asked for, to know its size before it is in view.
+    asked: bool,
 }
 
 impl Formula {
@@ -71,12 +84,17 @@ impl Formula {
             source: formula.source.into(),
             raw: formula.raw,
             known: None,
-            asked: None,
+            asked: false,
         }
     }
 
     pub fn is(&self, formula: &DisplayFormula) -> bool {
-        *self.source == formula.source && self.raw == formula.raw
+        self.raw == formula.raw
+    }
+
+    fn key(&self, color: Rgb) -> FormulaKey {
+        let source = self.source.clone();
+        FormulaKey { source, color }
     }
 }
 
@@ -159,17 +177,15 @@ impl Formulas {
     /// In the colour of the theme, or in the last one's until it is there.
     pub fn picture(&self, formula: &Formula) -> Option<&Picture> {
         let colors = [Some(self.color), self.last_color];
-        colors.into_iter().flatten().find_map(|color| {
-            let source = formula.source.clone();
-            self.cache.get(&FormulaKey { source, color })?.as_ref().ok()
-        })
+        let mut colors = colors.into_iter().flatten();
+        colors.find_map(|color| self.cache.get(&formula.key(color))?.as_ref().ok())
     }
 
     pub fn color(&self) -> Rgb {
         self.color
     }
 
-    /// Those of these formulas that were not asked for in this colour.
+    /// Those of these formulas that were never asked for.
     pub fn ahead<'a>(
         &mut self,
         formulas: impl Iterator<Item = &'a mut Formula>,
@@ -180,15 +196,13 @@ impl Formulas {
         }
         let mut wanted = Vec::new();
         for formula in formulas {
-            if formula.asked == Some(color) {
+            if std::mem::replace(&mut formula.asked, true) {
                 continue;
             }
-            formula.asked = Some(color);
-            let source = formula.source.clone();
-            let key = FormulaKey { source, color };
+            let key = formula.key(color);
             if let Some(result) = self.cache.get(&key) {
-                formula.known = Some(result.as_ref().map(|p| p.size).map_err(|e| *e));
-            } else if !matches!(formula.known, Some(Err(_))) && !self.pending.contains_key(&key) {
+                formula.known = Some(known(result));
+            } else if !self.pending.contains_key(&key) {
                 self.pending.insert(key.clone(), false);
                 wanted.push(key);
             }
@@ -198,10 +212,7 @@ impl Formulas {
 
     /// The formula is or will soon be in view. Returns what to ask for first.
     pub fn shown(&mut self, formula: &Formula) -> Option<FormulaKey> {
-        let key = FormulaKey {
-            source: formula.source.clone(),
-            color: self.color,
-        };
+        let key = formula.key(self.color);
         let is_there = self.cache.touch(&key) || matches!(formula.known, Some(Err(_)));
         if is_there || self.pending.insert(key.clone(), true) == Some(true) {
             return None;
@@ -210,18 +221,14 @@ impl Formulas {
     }
 
     /// Returns what is known now of the formulas with these sources.
-    pub fn rendered(
-        &mut self,
-        answers: Vec<Answer>,
-    ) -> HashMap<Arc<str>, Result<(u32, u32), MathError>> {
-        let mut known = HashMap::new();
+    pub fn rendered(&mut self, answers: Vec<Answer>) -> HashMap<Arc<str>, Known> {
+        let mut sizes = HashMap::new();
         for (key, result) in answers {
-            let size = result.as_ref().map(|p| p.size).map_err(|e| *e);
-            known.insert(key.source.clone(), size);
+            sizes.insert(key.source.clone(), known(&result));
             let is_shown = self.pending.remove(&key) == Some(true);
             self.cache.insert((key, result), is_shown);
         }
-        known
+        sizes
     }
 
     /// All that were asked for are there.
@@ -263,9 +270,9 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for the next job; `None` once closed. `idle` runs before it waits.
-    fn next(&self, idle: impl FnOnce()) -> Option<Job> {
-        let mut idle = Some(idle);
+    /// Waits for the next job; `None` once closed. `rest` runs if that takes long.
+    fn next(&self, rest: impl FnOnce()) -> Option<Job> {
+        let mut rest = Some(rest);
         let mut queue = self.queue();
         loop {
             if queue.is_closed {
@@ -274,13 +281,21 @@ impl Shared {
             if let Some(job) = queue.jobs.pop_front() {
                 return Some(job);
             }
-            if let Some(idle) = idle.take() {
-                drop(queue);
-                idle();
-                queue = self.queue();
-            } else {
+            if rest.is_none() {
                 let waited = self.changed.wait(queue);
                 queue = waited.unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            let waited = self.changed.wait_timeout(queue, REST_AFTER);
+            let (waiting, time) = waited.unwrap_or_else(PoisonError::into_inner);
+            queue = waiting;
+            if time.timed_out()
+                && queue.jobs.is_empty()
+                && let Some(rest) = rest.take()
+            {
+                drop(queue);
+                rest();
+                queue = self.queue();
             }
         }
     }
@@ -303,10 +318,6 @@ impl MathWorker {
         }
     }
 
-    pub fn is_running(&self) -> bool {
-        self.is_running
-    }
-
     /// Typesets these before all others, the first one first.
     pub fn render(&mut self, keys: Vec<FormulaKey>) -> BoxStream<'static, Vec<Answer>> {
         self.start();
@@ -324,7 +335,7 @@ impl MathWorker {
                 let _ = answer.unbounded_send((key, Err(MathError::Typesetting)));
             }
         }
-        answers.ready_chunks(MAX_ANSWERS).boxed()
+        stream::unfold(answers, collected).boxed()
     }
 
     /// Forgets what is waiting.
@@ -355,9 +366,30 @@ impl Drop for MathWorker {
     }
 }
 
+async fn collected(
+    mut answers: UnboundedReceiver<Answer>,
+) -> Option<(Vec<Answer>, UnboundedReceiver<Answer>)> {
+    let mut together = vec![answers.next().await?];
+    let _ = tokio::time::timeout(COLLECT_TIME, async {
+        while let Some(answer) = answers.next().await {
+            together.push(answer);
+        }
+    })
+    .await;
+    Some((together, answers))
+}
+
 fn work(make: &MakeRenderer, shared: &Shared) {
-    let mut renderer = None;
-    while let Some(Job { key, answer }) = shared.next(parley_typst::forget) {
+    let mut renderer: Option<Box<dyn MathRenderer>> = None;
+    loop {
+        let job = shared.next(|| {
+            if let Some(renderer) = &mut renderer {
+                renderer.rest();
+            }
+        });
+        let Some(Job { key, answer }) = job else {
+            return;
+        };
         let style = style(key.color);
         let result = catch_unwind(AssertUnwindSafe(|| {
             let renderer = renderer.get_or_insert_with(|| make());
@@ -471,12 +503,14 @@ mod tests {
         assert_eq!(formulas.ahead(again.iter_mut(), BLACK), []);
         assert_eq!(again[0].known, Some(Ok((8, 4))));
 
-        // Another colour does not help the second one.
+        // In another colour only those in view are needed, and it does not help the
+        // second one.
         let white = FormulaKey {
             color: WHITE,
             ..key("a")
         };
-        assert_eq!(formulas.ahead(shown.iter_mut(), WHITE), [white]);
+        assert_eq!(formulas.ahead(shown.iter_mut(), WHITE), []);
+        assert_eq!(formulas.shown(&shown[0]), Some(white));
         assert!(formulas.picture(&shown[0]).is_some(), "the black one");
         assert_eq!(formulas.shown(&shown[1]), None);
     }
@@ -521,7 +555,7 @@ mod tests {
             let _ = wait.lock().unwrap().recv();
             Box::new(Recorder(recorded.clone()))
         }));
-        assert!(!worker.is_running());
+        assert!(!worker.is_running);
         let first = worker.render(vec![key("panic")]);
         while !worker.shared.queue().jobs.is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;

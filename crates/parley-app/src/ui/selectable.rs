@@ -159,6 +159,7 @@ struct TextState {
     picture: Option<PictureState>,
 }
 
+#[derive(Default)]
 struct PictureState {
     /// What is copied.
     text: String,
@@ -333,10 +334,6 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
             let sizes = (limits.bounds(), self.size, self.line_height);
             let hint_factor = renderer.hint_factor();
             let spans = self.spans();
-            if state.picture.take().is_some() {
-                state.selected = None;
-                state.id = next_id();
-            }
             let has_changed = state.spans != spans;
             if has_changed {
                 // Text that only grows, as while streaming, keeps its selection.
@@ -545,7 +542,8 @@ impl Meta for Picture<'_> {}
 
 impl<Message> Widget<Message, Theme, Renderer> for Picture<'_> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<TextState>()
+        // Not that of a text, so neither gets the state of the other.
+        tree::Tag::of::<PictureState>()
     }
 
     fn state(&self) -> tree::State {
@@ -561,17 +559,15 @@ impl<Message> Widget<Message, Theme, Renderer> for Picture<'_> {
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, _limits: &layout::Limits) {
         let state = tree.state.downcast_mut::<TextState>();
-        if state.picture.as_ref().is_none_or(|p| p.text != self.text) {
+        state.role = Role::Block;
+        let picture = state.picture.get_or_insert_default();
+        if picture.text != self.text {
+            self.text.clone_into(&mut picture.text);
             state.selected = None;
             state.id = next_id();
-            state.spans.clear();
         }
-        state.role = Role::Block;
-        state.picture = Some(PictureState {
-            text: self.text.to_owned(),
-            size: self.size,
-            line_height: self.line_height,
-        });
+        picture.size = self.size;
+        picture.line_height = self.line_height;
         tree.size = self.size;
     }
 

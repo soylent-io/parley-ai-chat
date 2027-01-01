@@ -365,15 +365,14 @@ impl Builder {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
-            Event::Text(text) | Event::Html(text) => match &mut self.top().kind {
-                Kind::Block(Block::Code { .. }) => {
-                    let text = self.restored(&text);
-                    if let Kind::Block(Block::Code { text: code, .. }) = &mut self.top().kind {
-                        code.push_str(&text);
-                    }
+            Event::Text(text) | Event::Html(text) => {
+                let restored = self.restored(&text);
+                if let Kind::Block(Block::Code { text: code, .. }) = &mut self.top().kind {
+                    code.push_str(&restored);
+                } else {
+                    self.text(&text);
                 }
-                _ => self.text(&text),
-            },
+            }
             Event::Code(text) => self.inline(Inline::Code {
                 text: breakable(&self.restored(&text)),
             }),

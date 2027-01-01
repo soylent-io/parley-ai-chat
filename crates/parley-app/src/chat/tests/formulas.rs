@@ -69,6 +69,12 @@ impl Fixture {
         self.app.chat().formulas.picture(self.formulas()[index])
     }
 
+    /// This formula of the last message comes into view.
+    fn formula_shown(&mut self, index: usize) {
+        let message = self.last().message.id;
+        self.send(Message::ChatEvent(Event::FormulaShown(message, index)));
+    }
+
     async fn all_known(&mut self) {
         self.until(|f| f.formulas().iter().all(|formula| formula.known.is_some()))
             .await;
@@ -163,6 +169,7 @@ async fn formulas_follow_the_theme() {
     f.take_effects();
     f.send(Message::ThemeChanged(ThemePreference::Dark));
     assert_eq!(f.picture(0).cloned(), light, "until the other is there");
+    f.formula_shown(0);
     f.until(|f| f.picture(0).cloned() != light).await;
     let text = Theme::Dark.palette().background.base.text.into_rgba8();
     let [red, green, blue, _] = text;
@@ -201,6 +208,9 @@ async fn shown_formulas_are_asked_for_again() {
     assert_eq!(messages.iter().filter(|m| shown(m)).count(), 1);
     let again = screen.show(&f.app, f.window, None, outside, []);
     assert!(!again.iter().any(shown));
+    f.send(Message::ThemeChanged(ThemePreference::Dark));
+    let dark = screen.show(&f.app, f.window, None, outside, []);
+    assert!(dark.iter().any(shown));
 
     f.app.chat_mut().formulas = Formulas::default();
     f.math.take();
@@ -222,6 +232,7 @@ async fn another_chat_forgets_what_is_waiting() {
     f.all_known().await;
     f.take_effects();
     f.send(Message::ThemeChanged(ThemePreference::Dark));
+    f.formula_shown(0);
     let wanted = f.take_effects();
     assert!(matches!(&wanted[..], [Effect::RenderFormulas(keys)] if keys.len() == 1));
     f.next_session().await;

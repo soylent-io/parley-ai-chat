@@ -26,7 +26,7 @@ use crate::ui::icons::{self, icon_button, icon_button_with};
 use crate::ui::map_events::editor_without_shortcuts;
 use crate::ui::menu::menu;
 use crate::ui::selectable;
-use crate::ui::style::{STYLE, muted, secondary, small_button};
+use crate::ui::style::{STYLE, muted, secondary, small_button, weak_box};
 
 /// Leaves room beside the user's messages, so the sides differ.
 const USER_INDENT: f32 = 60.0;
@@ -106,12 +106,7 @@ fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Elemen
     let bubble = has_text.then(|| {
         container(body(text))
             .padding([10.0, 16.0])
-            .style(|theme: &Theme| {
-                let weak = theme.palette().background.weak;
-                container::background(weak.color)
-                    .color(weak.text)
-                    .border(border::rounded(18))
-            })
+            .style(|theme| weak_box(theme, 18))
     });
     let files = attachments::sent(open, &view.message.attachments);
     let edit = can_edit.then(|| {

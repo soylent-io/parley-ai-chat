@@ -14,8 +14,6 @@ pub struct MessageView {
     pub message: Message,
     /// The parsed Markdown of a reply; the user's text is shown as typed.
     pub content: markdown::Content,
-    /// While it streams: the Markdown `content` has.
-    parsed: String,
     /// The displayed ones. In `content` they are images.
     pub formulas: Vec<Formula>,
     /// The source so far of one at the end.
@@ -32,7 +30,6 @@ impl MessageView {
         let mut view = Self {
             message,
             content: markdown::Content::new(),
-            parsed: String::new(),
             formulas: Vec::new(),
             open_formula: None,
             highlights: RefCell::default(),
@@ -61,18 +58,12 @@ impl MessageView {
             formulas,
             pending,
         } = math::to_markdown(&text, !is_streaming);
-        if is_streaming && let Some(new) = markdown.strip_prefix(&self.parsed) {
+        if is_streaming && let Some(new) = markdown.strip_prefix(self.content.raw()) {
             self.content.push_str(new);
-            self.parsed.push_str(new);
         } else {
             // iced loses some text when it arrives in pieces, for example a link
             // reference at the start.
             self.content = markdown::Content::parse(&markdown);
-            self.parsed = if is_streaming {
-                markdown.into_owned()
-            } else {
-                String::new()
-            };
         }
         let mut old = std::mem::take(&mut self.formulas).into_iter();
         let formulas = formulas.into_iter().map(|formula| {

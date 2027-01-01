@@ -159,7 +159,7 @@ pub struct RenderedFormula {
 
 /// Draws a formula. Takes milliseconds, the first time longer. Run it in
 /// [`crate::run`] or on a thread with [`crate::STACK_SIZE`].
-pub fn render_svg(
+fn render_svg(
     formula: &CheckedFormula,
     style: FormulaStyle,
     fonts: &Arc<Fonts>,
@@ -204,6 +204,9 @@ fn whole(size: f64) -> Option<u32> {
 pub trait MathRenderer: Send {
     /// `latex` is without delimiters.
     fn render(&mut self, latex: &str, style: FormulaStyle) -> Result<RenderedFormula, MathError>;
+
+    /// Frees what only makes the next formulas faster.
+    fn rest(&mut self) {}
 }
 
 /// The real one.
@@ -242,6 +245,12 @@ impl MathRenderer for Typesetter {
                 .get_or_insert_with(|| Arc::new(Fonts::with_system()))
         };
         render_svg(&formula, style, fonts)
+    }
+
+    fn rest(&mut self) {
+        // Their files can be large.
+        self.all = None;
+        crate::forget();
     }
 }
 

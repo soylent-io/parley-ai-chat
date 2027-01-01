@@ -7,7 +7,7 @@ use iced::Widget;
 use iced::advanced::text::{Highlighter, Span};
 use iced::theme::palette::Seed;
 use iced::widget::markdown::{self, Bullet, HeadingLevel, Settings, Text, Uri, Viewer};
-use iced::widget::{button, checkbox, column, container, row, scrollable, space, stack, text};
+use iced::widget::{button, checkbox, column, container, row, space, stack, text};
 use iced::{Alignment, Code, Color, Element, Length, Pixels, Theme, border};
 use parley_core::domain::{MessageId, SessionId};
 use parley_core::math::formula_index;
@@ -18,7 +18,7 @@ use crate::chat::{Action, CodeTheme, Formula, Formulas, HighlightCache, MessageV
 use crate::downloads::{Subject, save_message};
 use crate::ui::fonts;
 use crate::ui::selectable::{self, Role};
-use crate::ui::style::{STYLE, link_color, thin_bar};
+use crate::ui::style::{STYLE, link_color, scrolled_sideways, weak_box};
 
 /// Relative to the text around it.
 pub const CODE_SIZE: f32 = 0.92;
@@ -279,12 +279,7 @@ impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
         }
         container(alt)
             .padding(settings.spacing.0)
-            .style(|theme: &Theme| {
-                let weak = theme.palette().background.weak;
-                container::background(weak.color)
-                    .color(weak.text)
-                    .border(border::rounded(4))
-            })
+            .style(|theme| weak_box(theme, 4))
             .boxed()
     }
 
@@ -305,11 +300,8 @@ impl<'a> Viewer<'a, Message> for ReplyViewer<'a> {
                 .font(settings.code_block_font)
                 .boxed()
         });
-        let bar = scrollable::Scrollbar::new().width(6).scroller_width(6);
-        let code_lines = scrollable(container(column(lines)).padding(settings.code_block_size))
-            .direction(scrollable::Direction::Horizontal(bar))
-            .style(thin_bar)
-            .width(Length::Fill);
+        let lines = container(column(lines)).padding(settings.code_block_size);
+        let code_lines = scrolled_sideways(lines).width(Length::Fill);
         let (background, color) = (self.code_theme.background(), self.code_theme.text());
         let action = |label| {
             button(text(label).size(STYLE.small_text_size))

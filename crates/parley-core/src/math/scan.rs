@@ -3,11 +3,13 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 /// An inline formula may be open for so many bytes until its start is taken for text,
 /// while the rest is on its way. Or a price would hold back the rest of its line.
 pub(super) const MAX_HELD: usize = 64;
+/// The same for `\(`, which is hardly ever anything else.
+const MAX_HELD_PARENTHESIS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Formula<'a> {
@@ -84,6 +86,10 @@ pub(super) struct Container {
     pub is_quote: bool,
 }
 
+pub(super) fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |end| end + 1)
+}
+
 fn has(ranges: &[Range<usize>], at: usize) -> Option<&Range<usize>> {
     let after = ranges.partition_point(|range| range.end <= at);
     ranges.get(after).filter(|range| range.start <= at)
@@ -111,12 +117,9 @@ impl Structure {
                     ends.push(range.start);
                     continue;
                 }
-                Event::End(_) => {
+                Event::End(tag) => {
                     let end = ends.pop().unwrap_or(range.start);
-                    if matches!(
-                        event,
-                        Event::End(pulldown_cmark::TagEnd::Link | pulldown_cmark::TagEnd::Image)
-                    ) {
+                    if matches!(tag, TagEnd::Link | TagEnd::Image) {
                         structure.opaque.push(end..range.end);
                     }
                 }
@@ -318,14 +321,13 @@ impl<'a> Scanner<'a> {
 
     /// Behind a backtick in the line that has no second one yet.
     fn is_after_backtick(&self, at: usize) -> bool {
-        let line = self.text[..at].rfind('\n').map_or(0, |end| end + 1);
+        let line = line_start(self.text, at);
         let backtick = self.text[line..at].rfind('`');
         backtick.is_some_and(|backtick| has(&self.structure.code, line + backtick).is_none())
     }
 
-    /// The next place from `from` that is not escaped and where `is_end` holds for the
-    /// rest. `None` in code or at `limit`.
-    fn find(&self, from: usize, limit: usize, is_end: impl Fn(&str) -> bool) -> Option<usize> {
+    /// The next place from `from` that is not escaped and where `close` is. `None` in code or at `limit`.
+    fn find(&self, from: usize, limit: usize, close: &str) -> Option<usize> {
         let mut at = from;
         while at < limit {
             let rest = &self.text[at..limit];
@@ -335,7 +337,7 @@ impl<'a> Scanner<'a> {
                 debug_assert!(code.start >= from);
                 return None;
             }
-            if is_end(rest) && has(&self.structure.opaque, at).is_none() {
+            if rest.starts_with(close) && has(&self.structure.opaque, at).is_none() {
                 return Some(at);
             }
             let mut characters = rest.chars();
@@ -359,14 +361,13 @@ impl<'a> Scanner<'a> {
         if is_dollar && text[from..].starts_with(char::is_whitespace) {
             return Found::NotOne;
         }
-        let close = self.find(from, limit, |rest| {
-            if is_dollar {
-                rest.starts_with('$')
-            } else {
-                rest.starts_with(r"\)")
-            }
-        });
-        let is_open = !self.is_complete && line_end.is_none() && text.len() - start <= MAX_HELD;
+        let close = self.find(from, limit, if is_dollar { "$" } else { r"\)" });
+        let max_held = if is_dollar {
+            MAX_HELD
+        } else {
+            MAX_HELD_PARENTHESIS
+        };
+        let is_open = !self.is_complete && line_end.is_none() && text.len() - start <= max_held;
         let Some(close) = close else {
             return if is_open {
                 Found::Open(from)
@@ -398,14 +399,7 @@ impl<'a> Scanner<'a> {
         let blank = blank_line(text, from);
         let limit = blank.unwrap_or(text.len());
         let is_dollar = open == "$$";
-        let close = self.find(from, limit, |rest| {
-            if is_dollar {
-                // Three belong to something else.
-                rest.starts_with("$$")
-            } else {
-                rest.starts_with(r"\]")
-            }
-        });
+        let close = self.find(from, limit, if is_dollar { "$$" } else { r"\]" });
         let Some(close) = close else {
             let goes_on = blank.is_none() && !self.has_code(from..limit);
             return if goes_on {

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use super::scan::{Formula, Held, Scan, Segment, Structure, may_have_formulas, scan};
+use super::scan::{Formula, Held, Scan, Segment, Structure, line_start, may_have_formulas, scan};
 use super::unicode::approximate;
 
 const SCHEME: &str = "parley-math:";
@@ -85,10 +85,6 @@ struct Writer<'a> {
     formulas: Vec<DisplayFormula>,
     /// The prefix of its lines, if a displayed formula was the last.
     after_display: Option<String>,
-}
-
-fn line_start(text: &str, at: usize) -> usize {
-    text[..at].rfind('\n').map_or(0, |end| end + 1)
 }
 
 /// How long the mark of a quote or list item is, with the spaces after it.
@@ -218,8 +214,7 @@ impl Writer<'_> {
 
     fn unclosed(&mut self, formula: &Formula<'_>) {
         let prefix = self.start_paragraph(formula.range.start);
-        let longest = formula.source.split(|c| c != '`').map(str::len).max();
-        let fence = "`".repeat(longest.unwrap_or(0).max(2) + 1);
+        let fence = fence(&formula.source, 3);
         self.markdown.push_str(&fence);
         for line in formula.source.lines() {
             self.new_line(&prefix);
@@ -254,12 +249,10 @@ impl Writer<'_> {
         } else {
             '*'
         };
+        self.markdown.push(mark);
         // A mark between a letter and a sign is none.
         if is_word(before) && !text.starts_with(char::is_alphanumeric) {
-            self.markdown.push(mark);
             self.markdown.push(JOINER);
-        } else {
-            self.markdown.push(mark);
         }
         self.escaped(&text);
         if is_word(after) && !text.ends_with(char::is_alphanumeric) {
@@ -281,10 +274,15 @@ impl Writer<'_> {
 /// A character without a width that counts as a letter.
 pub const JOINER: char = '\u{2060}';
 
+/// More backticks than the code has in a row.
+fn fence(code: &str, min: usize) -> String {
+    let longest = code.split(|c| c != '`').map(str::len).max();
+    "`".repeat(min.max(longest.unwrap_or(0) + 1))
+}
+
 /// As inline code.
 fn code(source: &str, is_in_table: bool) -> String {
-    let longest = source.split(|c| c != '`').map(str::len).max();
-    let fence = "`".repeat(longest.unwrap_or(0) + 1);
+    let fence = fence(source, 1);
     let space = if source.starts_with('`') || source.ends_with('`') {
         " "
     } else {

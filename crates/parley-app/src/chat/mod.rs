@@ -145,7 +145,6 @@ pub enum Event {
     FormulasRendered(Vec<Answer>),
     /// This formula of the message is or will soon be in view.
     FormulaShown(MessageId, usize),
-    FormulaHidden,
     /// The message list has this height.
     ListResized(f32),
     /// All messages together have this height.
@@ -685,10 +684,12 @@ impl Chat {
             }
         }
         // They have other heights than their sources had.
-        match has_changed {
-            true if open.highlighted.is_some() => vec![Effect::ScrollToMatch],
-            true => open.grown(),
-            false => vec![],
+        if !has_changed {
+            vec![]
+        } else if open.highlighted.is_some() {
+            vec![Effect::ScrollToMatch]
+        } else {
+            open.grown()
         }
     }
 
@@ -1115,7 +1116,6 @@ impl Chat {
                 let wanted = wanted.map(|key| Effect::RenderFormulas(vec![key]));
                 wanted.into_iter().collect()
             }
-            Event::FormulaHidden => vec![],
             Event::SelectedBeyond(by) => vec![Effect::ScrollBy(by)],
             Event::ListResized(height) => {
                 if let Some(open) = &mut self.open {

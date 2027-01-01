@@ -1,8 +1,8 @@
 //! A displayed formula: its picture, or its source until there is one.
 
 use iced::Widget;
-use iced::widget::{column, container, hover, row, scrollable, sensor, space, text};
-use iced::{Alignment, Element, Font, Length, Theme, border};
+use iced::widget::{container, hover, row, sensor, space, text};
+use iced::{Alignment, Element, Font, Length, Padding};
 use parley_core::domain::MessageId;
 use parley_typst::math::MathError;
 
@@ -12,13 +12,12 @@ use crate::app::Message;
 use crate::chat::{Action, Event, Formula, Formulas};
 use crate::ui::icons::{self, icon_button_with, with_hint};
 use crate::ui::selectable;
-use crate::ui::style::{STYLE, thin_bar};
+use crate::ui::style::{SIDE_SCROLLBAR, STYLE, scrolled_sideways, weak_box};
 
 /// Formulas are typeset before they can be seen, if the user does not scroll too fast.
 const ANTICIPATE: f32 = 600.0;
 /// Above and below the picture: room for the scroll bar.
-const MARGIN: f32 = 7.0;
-const SCROLL_BAR: f32 = 6.0;
+const MARGIN: f32 = SIDE_SCROLLBAR + 1.0;
 
 /// The formula with this number in the message.
 pub fn view<'a>(
@@ -27,7 +26,9 @@ pub fn view<'a>(
     formula: &'a Formula,
     formulas: &Formulas,
 ) -> Element<'a, Message> {
-    let content = match (formulas.picture(formula), formula.known) {
+    let picture = formulas.picture(formula);
+    let has_picture = picture.is_some();
+    let content = match (picture, formula.known) {
         (Some(picture), _) => {
             let picture = selectable::Picture::new(
                 picture.svg.clone(),
@@ -52,10 +53,9 @@ pub fn view<'a>(
     let copy = container(copy).align_right(Length::Fill);
     let content = hover(container(content).width(Length::Fill), copy);
     sensor(content)
-        .key((message, index, formulas.color()))
+        // `on_show` is sent once for each.
+        .key((message, index, formulas.color(), has_picture))
         .on_show(move |_| Message::ChatEvent(Event::FormulaShown(message, index)))
-        // Else `on_show` is sent only once.
-        .on_hide(Message::ChatEvent(Event::FormulaHidden))
         .anticipate(ANTICIPATE)
         .boxed()
 }
@@ -73,13 +73,7 @@ fn code(latex: &str) -> selectable::Text<'_, Message> {
 
 /// Scrolls if it is too wide. The button beside it has the same room on both sides.
 fn centered<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
-    let bar = scrollable::Scrollbar::new()
-        .width(SCROLL_BAR)
-        .scroller_width(SCROLL_BAR);
-    let content = scrollable(content)
-        .direction(scrollable::Direction::Horizontal(bar))
-        .style(thin_bar);
-    container(content)
+    container(scrolled_sideways(content))
         .center_x(Length::Fill)
         .padding([0.0, icons::BUTTON])
         .boxed()
@@ -99,14 +93,9 @@ fn failed(source: &str, error: MathError) -> Element<'_, Message> {
     let source = source
         .padding([4.0, 8.0])
         .width(Length::Fill)
-        .style(|theme: &Theme| {
-            let weak = theme.palette().background.weak;
-            container::background(weak.color)
-                .color(weak.text)
-                .border(border::rounded(4))
-        });
-    column![source]
-        .padding(iced::Padding::ZERO.right(icons::BUTTON))
+        .style(|theme| weak_box(theme, 4));
+    container(source)
+        .padding(Padding::ZERO.right(icons::BUTTON))
         .boxed()
 }
 

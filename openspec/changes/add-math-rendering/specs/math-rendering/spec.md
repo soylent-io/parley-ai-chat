@@ -95,7 +95,7 @@ Typeset formulas SHALL use the current theme's text colour and SHALL be re-rende
 - **THEN** the formula is shown with light glyphs on the dark background
 
 ### Requirement: Math memory bound
-Rendered formulas SHALL be cached by source, colour, size and kind, with a least-recently-used limit on entries and total size, so memory stays bounded however many formulas a chat contains. The typesetting engine and its fonts MUST NOT be loaded until the first display formula is shown.
+Rendered formulas SHALL be cached by source and colour, with a least-recently-used limit on entries and total size, so memory stays bounded however many formulas a chat contains. The typesetting engine and its fonts MUST NOT be loaded until the first display formula is shown.
 
 #### Scenario: Chat without math
 - **WHEN** the user opens a chat without display formulas

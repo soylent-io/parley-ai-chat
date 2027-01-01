@@ -13,7 +13,7 @@ use std::thread;
 pub const STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// Frees what Typst remembers of earlier documents.
-pub fn forget() {
+fn forget() {
     typst::comemo::evict(0);
 }
 

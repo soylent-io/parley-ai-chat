@@ -31,7 +31,7 @@ enum Command {
     /// Belongs to what follows.
     Prefix(&'static str),
     /// A function, as in `\sin x`.
-    Name(&'static str),
+    Name,
     Space,
     /// Has no meaning in plain text.
     Nothing,
@@ -197,34 +197,9 @@ fn command(name: &str) -> Option<Command> {
         "because" => Operator("∵"),
         "bmod" => Operator("mod"),
 
-        "sin" => Name("sin"),
-        "cos" => Name("cos"),
-        "tan" => Name("tan"),
-        "cot" => Name("cot"),
-        "sec" => Name("sec"),
-        "csc" => Name("csc"),
-        "arcsin" => Name("arcsin"),
-        "arccos" => Name("arccos"),
-        "arctan" => Name("arctan"),
-        "sinh" => Name("sinh"),
-        "cosh" => Name("cosh"),
-        "tanh" => Name("tanh"),
-        "log" => Name("log"),
-        "ln" => Name("ln"),
-        "lg" => Name("lg"),
-        "exp" => Name("exp"),
-        "lim" => Name("lim"),
-        "max" => Name("max"),
-        "min" => Name("min"),
-        "sup" => Name("sup"),
-        "inf" => Name("inf"),
-        "arg" => Name("arg"),
-        "det" => Name("det"),
-        "dim" => Name("dim"),
-        "ker" => Name("ker"),
-        "deg" => Name("deg"),
-        "gcd" => Name("gcd"),
-        "Pr" => Name("Pr"),
+        "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan" | "sinh"
+        | "cosh" | "tanh" | "log" | "ln" | "lg" | "exp" | "lim" | "max" | "min" | "sup" | "inf"
+        | "arg" | "det" | "dim" | "ker" | "deg" | "gcd" | "Pr" => Name,
 
         "," | ":" | ";" | " " | ">" | "quad" | "qquad" | "space" => Space,
         "!" | "displaystyle" | "textstyle" | "limits" | "nolimits" => Nothing,
@@ -276,15 +251,14 @@ fn is_mark(c: char) -> bool {
 /// A number or a letter, perhaps with marks and scripts: needs no parentheses.
 fn is_single(text: &str) -> bool {
     let is_number = text.chars().all(|c| c.is_ascii_digit() || c == '.');
-    let mut base = text.chars().filter(|c| !is_script(*c) && !is_mark(*c));
-    let (first, second, third) = (base.next(), base.next(), base.next());
-    let is_letter = first.is_some_and(|c| !c.is_ascii_punctuation() && c != ' ');
-    is_number || (is_letter && second.is_none()) || is_differential(first, second, third)
-}
-
-/// "dx"
-fn is_differential(first: Option<char>, second: Option<char>, third: Option<char>) -> bool {
-    matches!(first, Some('d' | '∂')) && second.is_some_and(char::is_alphabetic) && third.is_none()
+    let base = text.chars().filter(|c| !is_script(*c) && !is_mark(*c));
+    is_number
+        || match *base.collect::<Vec<_>>() {
+            [c] => !c.is_ascii_punctuation() && c != ' ',
+            // "dx"
+            ['d' | '∂', c] => c.is_alphabetic(),
+            _ => false,
+        }
 }
 
 /// Has no operator, so it can be above a fraction's line as it is.
@@ -527,7 +501,7 @@ impl<'a> Parser<'a> {
                 line.push(prefix);
                 line.after_prefix = true;
             }
-            Command::Name(name) => {
+            Command::Name => {
                 line.space |= line.ends_with_word();
                 line.push(name);
                 line.after_name = true;

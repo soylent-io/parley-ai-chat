@@ -49,9 +49,9 @@ SVG over `typst-render` raster: one SVG per (formula, colour, size) serves every
 
 ### `parley-typst`
 The crate exists. New in `math`:
-- `render_svg(&CheckedFormula, &FormulaStyle, &Arc<Fonts>) -> Result<RenderedFormula, MathError>`: compiles the bundled `formula.typ` with `{src, display, size, color}` from `/formula.json` on a page of the formula's size without a fill, and returns the SVG and its size (1 pt ↦ 1 logical px). Width and height are rounded up to multiples of 4, so they are whole at every scale factor in steps of 25 %.
+- `render_svg(&CheckedFormula, FormulaStyle, &Arc<Fonts>) -> Result<RenderedFormula, MathError>`: compiles the bundled `formula.typ` with `{src, display, size, color}` from `/formula.json` on a page of the formula's size without a fill, and returns the SVG and its size (1 pt ↦ 1 logical px). Width and height are rounded up to multiples of 4, so they are whole at every scale factor in steps of 25 %. A picture of more than 2 million square pixels, which iced could only draw with tens of MB, is refused.
 - `MathRenderer`, the trait the app uses, and `Typesetter`, its implementation: checks, renders, and searches the system's fonts only for a formula with characters the embedded ones lack.
-- `Worker`-side helpers stay in the app; `run`'s stack size is shared, as deep formulas recurse.
+- `MathRenderer::rest` frees Typst's caches and the system fonts. `STACK_SIZE` is for the app's worker thread: deep formulas recurse.
 No model text becomes Typst source except the checked formula through `eval`, as in change 10.
 
 ### Detection (`parley-core::math::scan`, pure)
@@ -67,7 +67,7 @@ No model text becomes Typst source except the checked formula through `eval`, as
 `to_markdown(text, is_complete) -> Converted { markdown, formulas, pending }` converts the whole text each time; that takes well under a millisecond for usual replies, and nothing at all without a delimiter. Instead of an incremental `MathStream` with its own state, the message view pushes only what is new if the Markdown before it is unchanged, and else parses it again. A finished reply is always parsed as a whole, as today, so it never depends on the pieces.
 - **Display math** becomes `![formula](parley-math:<n>)` alone in its paragraph, with the prefix of the quotes and list items it is in. Inside a heading, a table or emphasis it is treated as inline math.
 - **Inline math** becomes its Unicode approximation, escaped and in italics, or its source as inline code.
-- **Hold-back**: text from an unresolved opener on is not emitted. For a display formula it is shown below the reply as a muted source preview. For an inline one it is held until the line ends or 64 bytes came, so prices do not stall the text.
+- **Hold-back**: text from an unresolved opener on is not emitted. For a display formula it is shown below the reply as a muted source preview. For an inline one it is held until the line ends or 64 bytes came (256 after `\(`), so prices do not stall the text.
 - Property test: for texts without an inline formula longer than that or one in emphasis, every prefix gives Markdown that the longer text's Markdown starts with.
 - The raw text is unchanged: Copy, Save as Markdown and the exports keep the LaTeX.
 
@@ -85,12 +85,12 @@ Token-based converter over a small LaTeX subset; any unknown command or environm
 ### Display view and worker
 - **View**: `Viewer::image` shows `parley-math:<n>` as the formula, anything else as before. A formula is a centred picture in a horizontal `scrollable`, with a "Copy LaTeX" icon button beside it while the mouse is over it (as the buttons of messages). Before it is rendered: the source, muted. On error: the source in code style with a "!" and a tooltip with the reason.
 - **Picture** (`selectable::Picture`): draws the SVG on whole physical pixels. It takes part in selecting as one unit and is copied as its source with delimiters, so a selection across formulas pastes as Markdown. Inline formulas are copied as they are shown.
-- **Cache** (`Formulas` in `Chat`): key = source, kind, text colour; the text size is constant. Value = handle and size, or the error (also cached). LRU with 256 entries and 4 MB of SVG.
-- **When**: after each update, the formulas of the open chat not yet asked for in this colour are requested, the last message first, while the main window is open. Those that come near the viewport (`sensor`) are requested again if they were evicted, before all others. Only these count as used: a formula rendered ahead enters the LRU at its old end, so a long chat does not evict what is seen.
+- **Cache** (`Formulas` in `Chat`): key = source and text colour; the text size is constant, and only displayed formulas are typeset. Value = handle and size, or the error (also cached). LRU with 256 entries and 4 MB of SVG.
+- **When**: after each update, the formulas of the open chat never asked for are requested, so their sizes are known, the last message first, while the main window is open. Those that come near the viewport (`sensor`) are requested again if they were evicted or have another colour, before all others. Only these count as used: a formula rendered ahead enters the LRU at its old end, so a long chat does not evict what is seen.
 - **Size**: each formula in a message remembers its size, so one that was evicted leaves its space and nothing moves.
 - **Theme change**: the old colour's picture stays until the new one is there.
 - **Scrolling**: while the view follows the end, it stays at the end when formulas arrive; a match of a search that is being shown is scrolled to again.
-- **Worker**: one thread, started with the first formula, with the stack `parley-typst` needs. Jobs come through a queue, the newest first; results return through the `Task` that asked (no `Subscription` needed). Each job is in `catch_unwind`. Typst's caches are trimmed when the queue is empty. Only the kind of an error is logged.
+- **Worker**: one thread, started with the first formula, with the stack `parley-typst` needs. Jobs come through a queue, the newest first, which another chat empties; results return through the `Task` that asked (no `Subscription` needed). Each job is in `catch_unwind`. Answers of 50 ms are shown together, as each time all messages are laid out. After 5 s without a job the renderer rests. Only the kind of an error is logged.
 
 ### PDF uses the same detection
 `export::pdf` used pulldown-cmark's `ENABLE_MATH` with rules of its own on top. It now takes the formulas out with `math::scan` and leaves a placeholder (a noncharacter with the formula's number) for each. Checks and fallback are unchanged.
