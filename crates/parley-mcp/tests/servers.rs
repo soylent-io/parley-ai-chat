@@ -294,16 +294,22 @@ async fn errors_name_the_problem() {
 async fn secrets_reach_the_server_but_not_the_log() {
     let mut server = stdio(&[]);
     if let Transport::Stdio { env, .. } = &mut server.transport {
-        *env = vec![EnvVar {
-            name: "ECHO_TOKEN".into(),
-            value: None,
-        }];
+        *env = ["ECHO_TOKEN", "ECHO_WORD"]
+            .map(|name| EnvVar {
+                name: name.into(),
+                value: None,
+            })
+            .to_vec();
     }
     let server = approved(server);
-    let (mcp, _events) = mcp(&server, &[("ECHO_TOKEN", "sk-123")]);
+    let (mcp, _events) = mcp(
+        &server,
+        &[("ECHO_TOKEN", "sk-123"), ("ECHO_WORD", "arguments")],
+    );
     mcp.prepare(&ToolOverrides::default()).await;
     let value = call(&mcp, "env", json!({"name": "ECHO_TOKEN"})).await;
     assert_eq!(text(value), "sk-123");
+    assert_eq!(call(&mcp, "refuse", json!({})).await, failed("bad ***"));
     until("output", || mcp.output(&server.id) == ["started with ***"]).await;
     mcp.shutdown().await;
 }

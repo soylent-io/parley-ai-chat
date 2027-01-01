@@ -79,7 +79,7 @@ pub enum ServerStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pending {
     pub server: McpServer,
-    /// Who waits is in the settings, not a chat.
+    /// The user just asked for it there; else a chat waits.
     pub in_settings: bool,
 }
 
@@ -320,7 +320,7 @@ impl Mcp {
         let waiting = state.entries.iter().filter(|e| !e.waiters.is_empty());
         let pending = waiting.map(|entry| Pending {
             server: entry.server.clone(),
-            in_settings: entry.waiters.iter().all(|waiter| waiter.in_settings),
+            in_settings: entry.waiters.iter().any(|waiter| waiter.in_settings),
         });
         pending.collect()
     }

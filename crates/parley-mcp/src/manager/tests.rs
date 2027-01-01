@@ -400,7 +400,8 @@ async fn refused_and_abandoned_questions() {
     assert!(mcp.pending()[0].in_settings);
     let removed = ask();
     settle().await;
-    assert!(!mcp.pending()[0].in_settings);
+    // The chat's window may be closed.
+    assert!(mcp.pending()[0].in_settings);
     mcp.configure(&[]);
     let error = "The server was removed";
     assert_eq!(removed.await.unwrap(), Err(error.into()));

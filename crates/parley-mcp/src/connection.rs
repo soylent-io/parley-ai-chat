@@ -21,7 +21,9 @@ use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _, NotificationContext, Peer,
     PeerRequestOptions, RunningService, RunningServiceCancellationToken, ServiceError,
 };
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::streamable_http_client::{
+    StreamableHttpClientTransportConfig, StreamableHttpError,
+};
 use rmcp::transport::{IntoTransport, StreamableHttpClientTransport};
 use rmcp::{ClientHandler, RoleClient};
 use serde_json::{Map, Value};
@@ -520,7 +522,10 @@ impl Call for Caller {
                 "The server gave an answer that Parley does not understand.",
             )),
             // What the server says about the call.
-            Err(ServiceError::McpError(error)) => Err(ToolError::Failed(short(&error.message))),
+            Err(ServiceError::McpError(error)) => {
+                let text = short(&self.secrets.redact(&error.message));
+                Err(ToolError::Failed(text))
+            }
             Err(error) => Err(self.failed(server, &error)),
         }
     }
@@ -610,13 +615,27 @@ fn reason(error: &ClientInitializeError) -> String {
     }
 }
 
-/// What is at the bottom of it.
-fn root(error: &dyn Error) -> String {
+/// What is at the bottom of it, without the URL: that may have a key.
+fn root(error: &(dyn Error + 'static)) -> String {
     let mut error = error;
-    while let Some(source) = error.source() {
+    loop {
+        // It does not name this one as its source.
+        let http = error.downcast_ref::<StreamableHttpError<reqwest::Error>>();
+        if let Some(StreamableHttpError::Client(client)) = http {
+            error = client;
+        }
+        let Some(source) = error.source() else {
+            break;
+        };
         error = source;
     }
-    error.to_string()
+    let url = error
+        .downcast_ref::<reqwest::Error>()
+        .and_then(reqwest::Error::url);
+    match url {
+        Some(url) => error.to_string().replace(&format!(" for url ({url})"), ""),
+        None => error.to_string(),
+    }
 }
 
 fn short(text: &str) -> String {
@@ -628,6 +647,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn errors_do_not_have_the_url() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let refused = client.get("http://127.0.0.1:1/mcp?key=abc").send().await;
+        let refused = refused.unwrap_err();
+        assert!(refused.to_string().contains("abc"));
+        let text = root(&StreamableHttpError::Client(refused));
+        assert!(text.contains("refused"), "{text}");
+
+        let web = wiremock::MockServer::start().await;
+        let answer = client.get(format!("{}/?key=abc", web.uri())).send().await;
+        let status = answer.unwrap().error_for_status().unwrap_err();
+        assert!(status.to_string().contains("abc"));
+        let text = root(&StreamableHttpError::Client(status));
+        assert!(text.contains("404") && !text.contains("abc"), "{text}");
+    }
 
     #[test]
     fn schemas_are_objects_with_properties() {
