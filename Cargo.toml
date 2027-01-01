@@ -26,7 +26,7 @@ dark-light = "3"
 directories = "6"
 futures = "0.3"
 # Exact: patch releases change behaviour Parley relies on (docs/providers.md).
-genai = "=0.7.6"
+genai = "=0.7.7"
 getrandom = "0.4"
 httpdate = "1"
 # Our fork, which follows iced's master.
