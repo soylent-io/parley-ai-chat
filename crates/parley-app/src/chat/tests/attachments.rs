@@ -179,12 +179,15 @@ async fn enter_waits_for_pasted_text() {
 
 #[test]
 fn pasted_bytes_are_not_logged() {
-    let image = Source::Image("a.png".into(), Redacted::new(vec![123, 45]));
+    let bytes = vec![123, 45];
+    // As a whole: a random session id may contain "123".
+    let logged = format!("{bytes:?}");
+    let image = Source::Image("a.png".into(), Redacted::new(bytes));
     let message = Message::ChatEvent(Event::Pasted(
         SessionId::generate(),
         Pasted::Attachments(vec![image]),
     ));
-    assert!(!format!("{message:?}").contains("123"));
+    assert!(!format!("{message:?}").contains(&logged));
 }
 
 #[tokio::test]

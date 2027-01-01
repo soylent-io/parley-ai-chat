@@ -760,6 +760,21 @@ impl Chat {
         self.replies.contains_key(&session)
     }
 
+    /// A turn is under way in some chat. It may wait for the user to allow a call.
+    pub fn is_working(&self) -> bool {
+        !self.replies.is_empty()
+    }
+
+    /// Something was written and not sent in some chat; it is kept only in memory.
+    pub fn has_unsent(&self) -> bool {
+        let is_composing = self.open.as_ref().is_some_and(|open| {
+            has_text(&open.composer) || !open.chips.is_empty() || open.pastes > 0
+        });
+        is_composing
+            || !self.editors.is_empty()
+            || self.drafts.values().any(|draft| !draft.unsent.is_empty())
+    }
+
     /// A turn can begin.
     fn can_start(&self, open: &OpenChat, settings: &Settings) -> bool {
         !self.is_replying(open.id) && open.readiness(settings) == Readiness::Ready

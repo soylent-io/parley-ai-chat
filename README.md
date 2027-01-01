@@ -15,6 +15,7 @@ A small, native AI chat app for macOS, Windows and Linux, built with Rust and [i
 - Tool calls that ask before they run (see [docs/tools.md](docs/tools.md))
 - Tools, resources and prompts from MCP servers, local or over HTTP (see [docs/mcp.md](docs/mcp.md))
 - Edit and regenerate, search
+- Signed updates from inside the app (see [docs/updates.md](docs/updates.md))
 - API keys stored in the OS keychain; chats stay on this computer (see [docs/data.md](docs/data.md))
 
 ## Install

@@ -16,9 +16,23 @@ Settings, chats and logs live in your user data folders, API keys in the system 
 
 1. Download `parley_<version>_macos_arm64.dmg` (Apple silicon) or `…_macos_x86_64.dmg` (Intel).
 2. Open the `.dmg` and drag **Parley - AI Chat** onto **Applications**.
-3. Start it from Applications or Launchpad.
+3. Start it from Applications or Launchpad. From then on it [updates itself](updates.md).
 
-**Unsigned build (`-unsigned.dmg`):** macOS blocks the first launch ("cannot be opened because Apple cannot check it for malicious software"). In Finder, right-click (or Control-click) the app in Applications, choose **Open**, then **Open** again. On macOS 15 and later, if there is no Open button: try to open the app once, then go to **System Settings → Privacy & Security**, click **Open Anyway** next to the message about Parley, and confirm. This is needed only once.
+**Unsigned build (`-unsigned.dmg`, only for release candidates):** macOS blocks the first launch ("cannot be opened because Apple cannot check it for malicious software"). In Finder, right-click (or Control-click) the app in Applications, choose **Open**, then **Open** again. On macOS 15 and later, if there is no Open button: try to open the app once, then go to **System Settings → Privacy & Security**, click **Open Anyway** next to the message about Parley, and confirm. This is needed only once.
+
+**Check the signature (optional):** files without `-unsigned` are signed and notarized by Apple, and so is the app, which also starts offline. In Terminal:
+
+```bash
+spctl -a -vv "/Applications/Parley - AI Chat.app"
+```
+
+It prints `accepted`, `source=Notarized Developer ID` and, at the end of the `origin` line, the developer's Team ID in brackets. An unsigned build is `rejected`.
+
+```bash
+codesign -dv "/Applications/Parley - AI Chat.app"
+```
+
+It shows the same Team ID as `TeamIdentifier`; an unsigned build has `Signature=adhoc`. The Team ID is the same in every version.
 
 **API keys after switching builds:** macOS binds a saved API key to the signature of the build that saved it. After switching from an unsigned build to a signed one (or between unsigned builds) macOS may ask for access to the key: allow it, or enter the key again in the app's settings.
 
@@ -30,7 +44,7 @@ Settings, chats and logs live in your user data folders, API keys in the system 
 2. Run it. It installs for your user only, to `%LOCALAPPDATA%\Programs\Parley`, and needs no administrator rights.
 3. Start **Parley - AI Chat** from the Start menu.
 
-A newer `.msi` replaces the installed version; Installed apps keeps one entry. Before updating or uninstalling, quit Parley from its tray menu: closing the window leaves it running.
+Parley [updates itself](updates.md). A newer `.msi` also replaces the installed version; Installed apps keeps one entry. Before running an `.msi` yourself or uninstalling, quit Parley from its tray menu: closing the window leaves it running.
 
 **Unsigned build (`-unsigned.msi`):** Microsoft Defender SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
 
@@ -53,5 +67,7 @@ sudo dnf install ./parley_<version>_linux_x86_64.rpm
 The package installs `/usr/bin/parley`, the desktop entry (**Parley - AI Chat** in the application launcher), icons and AppStream metadata, and pulls in the runtime libraries.
 
 Remove it with `sudo apt remove parley` or `sudo dnf remove parley`.
+
+Parley tells you about [new versions](updates.md); install them the same way.
 
 Packages are not signed yet; they will be once there is a package repository.

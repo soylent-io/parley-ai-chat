@@ -28,6 +28,7 @@ pub mod store;
 pub mod test_env;
 pub mod text;
 pub mod tools;
+pub mod version;
 pub mod worker;
 
 pub use redacted::Redacted;

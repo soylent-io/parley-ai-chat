@@ -25,6 +25,7 @@ use parley_core::worker::{self, AppState, Command, SaveScope};
 use parley_platform::display;
 use parley_platform::single_instance::InstanceHandle;
 use parley_platform::tray::{Recorder, Tray, TrayEvent, Unavailable};
+use parley_update::install::AfterQuit;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::background::{InFlight, ShutdownHooks};
@@ -40,6 +41,7 @@ use crate::sidebar::{self, Sidebar};
 use crate::tray::{self, MenuAction};
 use crate::ui::confirm::{Choice, Confirm, DialogKey};
 use crate::ui::settings::WindowSection;
+use crate::updates::{self, Hold, Next, Updater, Updates};
 use crate::{geometry, theme, ui};
 
 /// How long Quit waits for the core worker and the shutdown hooks before exiting anyway.
@@ -107,6 +109,7 @@ pub enum Message {
     SessionChanged(SessionId),
     Chat(chat::Action),
     Downloads(downloads::Message),
+    Updates(updates::Message),
     /// Files are dragged into, dropped on or dragged out of this window.
     Drag(window::Id, chat::Action),
     ChatEvent(chat::Event),
@@ -162,6 +165,8 @@ impl Message {
                 | Self::Sidebar(sidebar::Action::RenameClick | sidebar::Action::RenameSubmit)
                 | Self::SidebarEvent(_)
                 | Self::Tick
+                // `App::update` compares the banner.
+                | Self::Updates(_)
                 | Self::WindowFocused
                 | Self::WindowMoved(..)
                 | Self::WindowPlaced(..)
@@ -198,6 +203,8 @@ pub enum Effect {
     ReturnFocus,
     StartQuitTimer,
     RunShutdownHooks,
+    /// Right before the process ends.
+    StartAfterQuit(AfterQuit),
     /// End the process.
     Exit,
     /// macOS: allow the pending `applicationShouldTerminate:`.
@@ -219,6 +226,7 @@ pub enum Effect {
     Models(models::Effect),
     Chat(chat::Effect),
     Downloads(downloads::Effect),
+    Updates(updates::Effect),
 }
 
 impl Effect {
@@ -408,6 +416,8 @@ pub struct Deps {
     pub time_zone: fn() -> TimeZone,
     /// Keychain, network and browser.
     pub services: Services,
+    /// `None`: the app does not update itself.
+    pub updater: Option<Arc<dyn Updater>>,
 }
 
 impl Deps {
@@ -432,6 +442,7 @@ impl Deps {
             clock: Arc::new(SystemClock),
             time_zone: TimeZone::system,
             services: Services::in_memory(),
+            updater: None,
         }
     }
 }
@@ -488,6 +499,9 @@ pub struct App {
     servers: Servers,
     models: Models,
     downloads: Downloads,
+    updates: Updates,
+    /// An update starts the new version with it.
+    after_quit: Option<AfterQuit>,
     services: Services,
 }
 
@@ -527,6 +541,8 @@ impl App {
             math: MathWorker::new(deps.services.math.clone()),
             models: Models::new(deps.clock.clone(), deps.time_zone),
             downloads: Downloads::new(deps.clock.clone(), deps.time_zone, deps.downloads_dir),
+            updates: Updates::new(deps.updater, deps.clock.clone()),
+            after_quit: None,
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
             sidebar_resizing: false,
             sidebar_grab: None,
@@ -590,6 +606,10 @@ impl App {
         &self.downloads
     }
 
+    pub fn updates(&self) -> &Updates {
+        &self.updates
+    }
+
     /// `None` lets iced follow the system theme.
     pub fn theme(&self) -> Option<Theme> {
         theme::resolve(self.settings.theme, self.os_theme.clone())
@@ -609,7 +629,12 @@ impl App {
         tracing::debug!(message = %message.name(), "update");
         let main = self.open_window(WindowKind::Main);
         let places = Place::ALL.map(|place| (place, self.shown_in(place)));
+        let banner = self.updates.layout();
         let mut effects = self.handle(message);
+        effects.extend(self.proceed_with_update());
+        if self.updates.layout() != banner {
+            self.chat.cards_moved();
+        }
         self.show_question(&mut effects);
         if main.is_none() && self.open_window(WindowKind::Main).is_some() {
             effects.extend(self.show_chat(Chat::shown));
@@ -772,6 +797,7 @@ impl App {
             }
             Message::NewChats(pick) => self.change_new_chats(pick),
             Message::Downloads(message) => self.update_downloads(message),
+            Message::Updates(message) => self.update_updates(message),
             Message::Quit => self.quit(),
             Message::QuitTimedOut => self.quit_timed_out(),
             Message::ShutdownHooksDone => self.quit_step_done(|pending| pending.hooks = false),
@@ -1247,6 +1273,55 @@ impl App {
         effects.into_iter().map(Effect::Downloads).collect()
     }
 
+    fn update_updates(&mut self, message: updates::Message) -> Vec<Effect> {
+        if self.lifecycle != Lifecycle::Running {
+            return vec![];
+        }
+        let of = |settings: &Settings| (settings.auto_update_check, settings.skipped_version);
+        let before = of(&self.settings);
+        let effects = self.updates.update(message, &mut self.settings);
+        if before != of(&self.settings) {
+            self.save(SaveScope::Settings);
+        }
+        effects.into_iter().map(Effect::Updates).collect()
+    }
+
+    /// What a restart now would cost the user. Whatever else it would cut off or lose
+    /// has to be added here.
+    fn restart_hold(&self) -> Option<Hold> {
+        if self.chat.is_working() {
+            Some(Hold::Reply)
+        } else if self.downloads.is_saving() {
+            Some(Hold::Save)
+        } else if self.chat.has_unsent()
+            || self.sidebar.renaming().is_some()
+            || self.providers.form.is_some()
+            || self.servers.is_editing()
+        {
+            Some(Hold::Unsent)
+        } else {
+            None
+        }
+    }
+
+    /// An update may have waited for what just ended.
+    fn proceed_with_update(&mut self) -> Vec<Effect> {
+        if self.lifecycle != Lifecycle::Running {
+            return vec![];
+        }
+        let hold = self.updates.is_waiting().then(|| self.restart_hold());
+        match self.updates.proceed(hold.flatten()) {
+            Some(Next::Install(kind, file)) => {
+                vec![Effect::Updates(updates::Effect::Install(kind, file))]
+            }
+            Some(Next::Restart(after_quit)) => {
+                self.after_quit = Some(after_quit);
+                self.shut_down()
+            }
+            None => vec![],
+        }
+    }
+
     fn is_main(&self, id: window::Id) -> bool {
         self.windows.kind_of(id) == Some(WindowKind::Main)
     }
@@ -1434,6 +1509,7 @@ impl App {
         self.windows.set(kind, WindowState::Closed);
         if kind == WindowKind::Settings {
             self.servers.settings_closed();
+            self.updates.settings_closed();
         }
         match kind {
             WindowKind::Main => {}
@@ -1476,7 +1552,13 @@ impl App {
         }
     }
 
+    /// The user quits: also an app that restarts for an update stays closed then.
     fn quit(&mut self) -> Vec<Effect> {
+        self.after_quit = None;
+        self.shut_down()
+    }
+
+    fn shut_down(&mut self) -> Vec<Effect> {
         if self.lifecycle != Lifecycle::Running {
             return vec![];
         }
@@ -1487,6 +1569,7 @@ impl App {
         self.providers.stop();
         self.servers.stop();
         self.downloads.cancel_all();
+        self.updates.stop();
         if let Some(instance) = &self.instance {
             instance.release();
         }
@@ -1546,11 +1629,13 @@ impl App {
 
     fn finish_quit(&mut self) -> Vec<Effect> {
         self.lifecycle = Lifecycle::Done;
-        if self.terminate_pending {
-            vec![Effect::ReplyTerminate]
+        let start = self.after_quit.take().map(Effect::StartAfterQuit);
+        let end = if self.terminate_pending {
+            Effect::ReplyTerminate
         } else {
-            vec![Effect::Exit]
-        }
+            Effect::Exit
+        };
+        start.into_iter().chain([end]).collect()
     }
 
     fn read_geometry(&self, id: window::Id) -> Task<Message> {
@@ -1602,14 +1687,7 @@ impl App {
                 ui::fonts::apply(&fonts);
                 Task::none()
             }
-            Effect::DetectTheme => Task::perform(
-                async {
-                    tokio::task::spawn_blocking(theme::detect)
-                        .await
-                        .unwrap_or(Theme::Light)
-                },
-                Message::OsThemeDetected,
-            ),
+            Effect::DetectTheme => Task::perform(detect_theme(), Message::OsThemeDetected),
             Effect::ReturnFocus => {
                 parley_platform::focus::restore_frontmost_app();
                 Task::none()
@@ -1620,6 +1698,10 @@ impl App {
             Effect::RunShutdownHooks => Task::perform(self.shutdown_hooks.clone().run(), |()| {
                 Message::ShutdownHooksDone
             }),
+            Effect::StartAfterQuit(after_quit) => {
+                updates::start(&after_quit);
+                Task::none()
+            }
             // Not `iced::exit`: leaving the event loop waits without limit for
             // blocking calls, which may hang.
             Effect::Exit => {
@@ -1658,6 +1740,7 @@ impl App {
             },
             Effect::Chat(effect) => self.perform_chat(effect),
             Effect::Downloads(effect) => self.perform_download(effect),
+            Effect::Updates(effect) => self.perform_update(effect),
             Effect::CreateTray => Task::done(Message::CreateTray),
             Effect::Models(effect) => {
                 models::perform(effect, self.chats.store(), &self.services).map(Message::Models)
@@ -1678,6 +1761,11 @@ impl App {
                 task
             }
         }))
+    }
+
+    fn perform_update(&mut self, effect: updates::Effect) -> Task<Message> {
+        let task = self.updates.perform(effect, &self.services);
+        task.map(Message::Updates)
     }
 
     fn perform_download(&self, effect: downloads::Effect) -> Task<Message> {
@@ -1756,6 +1844,9 @@ impl App {
             window::close_requests().map(Message::CloseRequested),
             window::close_events().map(Message::WindowClosed),
             iced::event::listen_with(on_event),
+            self.updates
+                .subscription(&self.settings)
+                .map(Message::Updates),
             if self.shows_time() {
                 iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
             } else {
@@ -1833,7 +1924,7 @@ impl App {
 
     fn main_view(&self) -> Element<'_, Message> {
         if let Chats::Failed(error) = &self.chats {
-            return ui::chats_error::view(error, &self.database);
+            return ui::chats_error::view(error, &self.database, &self.updates);
         }
         ui::main_window(&ui::MainView {
             sidebar: &self.sidebar,
@@ -1841,6 +1932,7 @@ impl App {
             sidebar_resizing: self.sidebar_resizing,
             chat: &self.chat,
             downloads: &self.downloads,
+            updates: &self.updates,
             theme: self.theme().unwrap_or(Theme::Light),
             dialog: self.dialog.as_ref(),
             question: self.question_in(WindowKind::Main),
@@ -1862,6 +1954,7 @@ impl App {
             question: self.question_in(WindowKind::Settings),
             models: &self.models,
             downloads: &self.downloads,
+            updates: &self.updates,
             log_dir: &self.log_dir,
             save_error: self.save_error.as_deref(),
             window_section: self.window_section(),
@@ -1947,6 +2040,12 @@ pub(crate) fn on_event(
             .map(|shortcut| Message::Shortcut(id, shortcut)),
         _ => None,
     }
+}
+
+async fn detect_theme() -> Theme {
+    tokio::task::spawn_blocking(theme::detect)
+        .await
+        .unwrap_or(Theme::Light)
 }
 
 /// While a dialog is open.
@@ -2350,6 +2449,57 @@ mod tests {
                 assert_eq!(app.update(first.clone()), []);
                 assert_eq!(app.update(second.clone()), [exit]);
             }
+        }
+    }
+
+    /// An app whose update is installed.
+    fn updated() -> (App, tempfile::TempDir, UnboundedReceiver<Command>) {
+        use crate::updates::tests::{FakeUpdater, after_quit, checked};
+        use parley_update::install::Installed;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Deps {
+            updater: Some(Arc::new(FakeUpdater::default())),
+            ..deps(&dir)
+        });
+        let rx = with_core(&mut app);
+        for message in [
+            checked("99.1.0"),
+            updates::Message::Install,
+            updates::Message::Downloaded(1, Ok("file".into())),
+        ] {
+            app.update(Message::Updates(message));
+        }
+        let installed = updates::Message::Installed(Ok(Installed::Quit(after_quit())));
+        assert_eq!(
+            app.update(Message::Updates(installed)),
+            [Effect::StartQuitTimer],
+            "data is saved first"
+        );
+        (app, dir, rx)
+    }
+
+    #[test]
+    fn an_update_starts_as_the_last_step_of_quitting() {
+        let (mut app, _dir, mut rx) = updated();
+        assert_eq!(rx.try_recv().unwrap(), Command::Quit);
+        assert_eq!(
+            app.update(Message::Core(worker::Event::Stopped)),
+            [
+                Effect::StartAfterQuit(crate::updates::tests::after_quit()),
+                Effect::Exit
+            ]
+        );
+    }
+
+    #[test]
+    fn an_app_the_user_quits_stays_closed() {
+        for (quit, last) in [
+            (Message::TerminateRequested, Effect::ReplyTerminate),
+            (Message::Quit, Effect::Exit),
+        ] {
+            let (mut app, _dir, _rx) = updated();
+            assert_eq!(app.update(quit), []);
+            assert_eq!(app.update(Message::Core(worker::Event::Stopped)), [last]);
         }
     }
 

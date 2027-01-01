@@ -286,6 +286,11 @@ impl Downloads {
         vec![]
     }
 
+    pub fn is_saving(&self) -> bool {
+        let mut jobs = self.jobs.values();
+        jobs.any(|status| matches!(status, Status::Running { .. }))
+    }
+
     /// What is not being written yet is given up.
     pub fn cancel_all(&self) {
         for status in self.jobs.values() {
