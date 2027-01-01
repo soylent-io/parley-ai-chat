@@ -311,9 +311,18 @@ impl McpServer {
 
     /// Where the user can sign in to it: its URL.
     pub fn sign_in_url(&self) -> Option<&str> {
+        self.sign_in_client().map(|(url, _)| url)
+    }
+
+    /// The same, with what the user entered for it.
+    pub fn sign_in_client(&self) -> Option<(&str, &OAuthClient)> {
         match &self.transport {
-            Transport::Http { url, headers, .. } => headers.is_empty().then_some(url),
-            Transport::Stdio { .. } => None,
+            Transport::Http {
+                url,
+                headers,
+                client,
+            } if headers.is_empty() => Some((url, client)),
+            _ => None,
         }
     }
 }

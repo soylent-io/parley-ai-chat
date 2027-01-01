@@ -1,7 +1,7 @@
 //! MCP servers in a chat.
 
 use parley_core::mcp::{McpServer, OAuthClient, Transport};
-use parley_core::tools::ToolError;
+use parley_core::tools::{SignInWanted, ToolError};
 use parley_mcp::ServerStatus;
 use serde_json::{Value, json};
 
@@ -240,7 +240,7 @@ impl Fixture {
     /// The next call of "find" does not run.
     fn wants_sign_in(&self, server: &McpServer) {
         let (server, name) = (server.id.clone(), server.name.clone());
-        let error = ToolError::SignInRequired { server, name };
+        let error = ToolError::SignInRequired(SignInWanted { server, name });
         self.tools.answer("find", Err(error));
     }
 

@@ -9,7 +9,7 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use parley_core::Redacted;
 use parley_core::endpoint::PresetId;
 use parley_core::llm::{ApiKey, ErrorKind};
-use parley_platform::loopback::Loopback;
+use parley_platform::loopback::{CALLBACK_PATH, Loopback, NOT_FOUND_PAGE, SIGNED_IN_PAGE};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -19,11 +19,6 @@ use crate::{Shared, http};
 const AUTH_URL: &str = "https://openrouter.ai/auth";
 const KEYS_URL: &str = "https://openrouter.ai/api/v1/auth/keys";
 const TIMEOUT: Duration = Duration::from_mins(5);
-const CALLBACK_PATH: &str = "/callback";
-const DONE_PAGE: &str = "<!DOCTYPE html><meta charset=\"utf-8\"><title>Parley</title>\
-    <p>Signed in. You can close this tab and return to Parley.</p>";
-
-const NOT_FOUND_PAGE: &str = "Not found";
 const DECLINED_PAGE: &str = "<!DOCTYPE html><meta charset=\"utf-8\"><title>Parley</title>\
     <p>The sign-in was not completed. Return to Parley to cancel it or to open the page again.</p>";
 
@@ -87,7 +82,7 @@ impl SignIn {
         let state = self.state;
         let callback = self
             .loopback
-            .wait_for(DONE_PAGE, |target| parse_callback(target, &state));
+            .wait_for(SIGNED_IN_PAGE, |target| parse_callback(target, &state));
         let code = tokio::time::timeout(self.timeout, callback)
             .await
             .map_err(|_| SignInError::TimedOut)?;

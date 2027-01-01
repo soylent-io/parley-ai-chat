@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use parley_core::domain::SessionId;
 use parley_core::mcp::{McpServer, OAuthClient, ServerId, ToolOverrides, Transport};
-use parley_core::tools::{ToolContent, ToolError, ToolOutput, ToolRegistry as _};
+use parley_core::tools::{SignInWanted, ToolContent, ToolError, ToolOutput, ToolRegistry as _};
 use parley_core::{Redacted, require_env};
 use parley_mcp::{Mcp, SearchPath, SecretSource, Secrets, ServerStatus, SignIn, UNSAFE_LOG_TARGET};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -304,7 +304,7 @@ async fn approve(servers: &Servers, sign_in: SignIn) -> (Result<(), String>, Str
         ],
     );
     let callback = callback.unwrap();
-    let (result, (_, page)) = tokio::join!(sign_in.finish(), get(callback.as_str()));
+    let (result, (_, page)) = tokio::join!(Box::pin(sign_in.finish()), get(callback.as_str()));
     (result, page)
 }
 
@@ -312,10 +312,7 @@ async fn signed_in(servers: &Servers, server: &McpServer, keychain: &Arc<Keychai
     let mcp = start(server, keychain);
     let sign_in = mcp.sign_in(&server.id).await.unwrap();
     assert_eq!(approve(servers, sign_in).await.0, Ok(()));
-    until("running", || {
-        mcp.status(&server.id) == ServerStatus::Running
-    })
-    .await;
+    until_running(&mcp, server).await;
     mcp
 }
 
@@ -325,6 +322,13 @@ async fn until(what: &str, mut is_so: impl FnMut() -> bool) {
         assert!(start.elapsed() < LIMIT, "{what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+async fn until_running(mcp: &Mcp, server: &McpServer) {
+    until("running", || {
+        mcp.status(&server.id) == ServerStatus::Running
+    })
+    .await;
 }
 
 async fn echo(mcp: &Mcp) -> Result<ToolOutput, ToolError> {
@@ -342,10 +346,10 @@ fn is_hi(output: &Result<ToolOutput, ToolError>) -> bool {
 }
 
 fn sign_in_required(server: &McpServer) -> Result<ToolOutput, ToolError> {
-    Err(ToolError::SignInRequired {
+    Err(ToolError::SignInRequired(SignInWanted {
         server: server.id.clone(),
         name: "Echo".into(),
-    })
+    }))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -378,10 +382,7 @@ async fn signing_in_makes_the_server_work() {
     assert_eq!((result, forged.0), (Ok(()), 404));
     assert!(page.contains("Signed in"), "{page}");
     assert!(mcp.is_signed_in(&server.id));
-    until("running", || {
-        mcp.status(&server.id) == ServerStatus::Running
-    })
-    .await;
+    until_running(&mcp, &server).await;
     assert!(is_hi(&echo(&mcp).await));
 
     let registration: Value = servers.requests("/register").await[0].body_json().unwrap();
@@ -431,7 +432,7 @@ async fn refused_sign_ins() {
             "{}?{answer}&state={}",
             asked["redirect_uri"], asked["state"]
         );
-        let (result, (_, page)) = tokio::join!(sign_in.finish(), get(&callback));
+        let (result, (_, page)) = tokio::join!(Box::pin(sign_in.finish()), get(&callback));
         let error = result.unwrap_err();
         assert!(error.starts_with(expected), "{error}");
         assert!(page.contains("failed"), "{page}");
@@ -497,13 +498,12 @@ async fn clients_registered_by_hand() {
     assert!(!sign_in.url().contains("hush"));
     assert_eq!(approve(&servers, sign_in).await.0, Ok(()));
 
+    until_running(&mcp, &server).await;
+
     // The secret is used for refreshing and revoking, too.
     servers.rules().valid.clear();
     mcp.restart(&server.id).await.unwrap();
-    until("running", || {
-        mcp.status(&server.id) == ServerStatus::Running
-    })
-    .await;
+    until_running(&mcp, &server).await;
     mcp.sign_out(&server.id).await.unwrap();
     until_revoked(&servers).await;
     let (tokens, revoked) = (

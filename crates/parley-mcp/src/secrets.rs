@@ -41,25 +41,29 @@ impl Secrets {
 
     /// `text` with each value replaced by `***`.
     pub fn redact(&self, text: &str) -> String {
-        let values = self.0.expose().values().map(|value| value.trim());
-        let parts = values.flat_map(|value| {
-            // `Bearer abc`: the server may print only the last part.
-            let last = value.split_whitespace().nth(1);
-            // Output is read by lines. Short ones, such as `}`, are in any text.
-            let lines = value.lines().map(str::trim).filter(|l| l.len() >= MIN_LINE);
-            [Some(value), last].into_iter().flatten().chain(lines)
-        });
-        let mut values: Vec<&str> = parts.filter(|value| !value.is_empty()).collect();
-        // A longer one may contain a shorter one.
-        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
-        values.into_iter().fold(text.to_owned(), |text, value| {
-            if text.contains(value) {
-                text.replace(value, "***")
-            } else {
-                text
-            }
-        })
+        redacted(text, self.0.expose().values().map(String::as_str))
     }
+}
+
+/// `text` with each value replaced by `***`.
+pub(crate) fn redacted<'a>(text: &str, values: impl IntoIterator<Item = &'a str>) -> String {
+    let parts = values.into_iter().map(str::trim).flat_map(|value| {
+        // `Bearer abc`: the server may print only the last part.
+        let last = value.split_whitespace().nth(1);
+        // Output is read by lines. Short ones, such as `}`, are in any text.
+        let lines = value.lines().map(str::trim).filter(|l| l.len() >= MIN_LINE);
+        [Some(value), last].into_iter().flatten().chain(lines)
+    });
+    let mut values: Vec<&str> = parts.filter(|value| !value.is_empty()).collect();
+    // A longer one may contain a shorter one.
+    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    values.into_iter().fold(text.to_owned(), |text, value| {
+        if text.contains(value) {
+            text.replace(value, "***")
+        } else {
+            text
+        }
+    })
 }
 
 /// Where they are kept.

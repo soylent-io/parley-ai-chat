@@ -1,20 +1,25 @@
 //! The tokens of the sign-ins: one item in the keychain for each server.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use parley_core::Redacted;
-use parley_core::mcp::{McpServer, ServerId, Transport};
+use parley_core::mcp::{McpServer, ServerId};
 use rmcp::transport::auth::{
-    AuthError, CredentialRefreshGuard, CredentialStore, StoredCredentials,
+    AuthError, AuthorizationMetadata, CredentialRefreshGuard, CredentialStore, StoredCredentials,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::Instant;
 
-use crate::secrets::{SecretSource, Secrets};
+use crate::secrets::{SecretSource, redacted};
 
 /// Of values to hide. Tokens change about once per hour.
 const MAX_HIDDEN: usize = 64;
+/// How long what was found out about the authorization server is used again, such as for
+/// the connection right after the sign-in.
+const METADATA_TIME: Duration = Duration::from_mins(10);
 const IS_OVER: &str = "The sign-in was replaced or ended";
 
 /// What a sign-in gave.
@@ -42,11 +47,10 @@ pub(crate) struct Revocation {
 impl Item {
     /// Whether the server is still the one the user signed in to, as the same client.
     fn is_for(&self, server: &McpServer) -> bool {
-        let Transport::Http { client, .. } = &server.transport else {
-            return false;
-        };
-        let is_client = |id: &String| *id == self.credentials.client_id;
-        server.sign_in_url() == Some(&self.url) && client.id.as_ref().is_none_or(is_client)
+        server.sign_in_client().is_some_and(|(url, client)| {
+            let is_client = |id: &String| *id == self.credentials.client_id;
+            url == self.url && client.id.as_ref().is_none_or(is_client)
+        })
     }
 
     /// The refresh token, else the access token, with its name.
@@ -93,13 +97,20 @@ impl SignIns {
         &*self.source
     }
 
+    /// Whether there are tokens for the server, as far as that was read. Cheap.
+    pub fn is_signed_in(&self, id: &ServerId) -> bool {
+        lock(&self.slots)
+            .get(id)
+            .is_some_and(|slot| slot.is_signed_in())
+    }
+
     pub fn slot(&self, id: &ServerId) -> Arc<Slot> {
         let mut slots = lock(&self.slots);
         let slot = slots.entry(id.clone()).or_insert_with(|| {
             Arc::new(Slot {
                 id: id.clone(),
                 source: self.source.clone(),
-                stored: Arc::default(),
+                stored: tokio::sync::Mutex::default(),
                 refresh: Arc::default(),
                 known: Mutex::default(),
             })
@@ -117,7 +128,7 @@ pub(crate) struct Slot {
     id: ServerId,
     source: Arc<dyn SecretSource>,
     /// Locked while the keychain is used, so that changes get there in their order.
-    stored: Arc<tokio::sync::Mutex<Stored>>,
+    stored: tokio::sync::Mutex<Stored>,
     /// Held during a refresh.
     refresh: Arc<tokio::sync::Mutex<()>>,
     known: Mutex<Known>,
@@ -129,34 +140,45 @@ struct Stored {
     item: Option<Item>,
     /// Counts sign-ins and sign-outs; a [`Handle`] is for one of them.
     version: u64,
+    /// For this version, and when it was found.
+    metadata: Option<(AuthorizationMetadata, Instant)>,
+}
+
+impl Stored {
+    fn change(&mut self, item: Option<Item>) {
+        *self = Self {
+            is_loaded: true,
+            item,
+            version: self.version + 1,
+            metadata: None,
+        };
+    }
 }
 
 /// To be read while drawing.
 #[derive(Default)]
 struct Known {
-    is_signed_in: Option<bool>,
+    is_signed_in: bool,
     /// Of this run: a server may repeat an older token.
     hidden: VecDeque<String>,
 }
 
 impl Slot {
-    /// `None`: not read yet.
-    pub fn is_signed_in(&self) -> Option<bool> {
+    pub fn is_signed_in(&self) -> bool {
         lock(&self.known).is_signed_in
     }
 
     /// `text` without the tokens.
     pub fn redact(&self, text: &str) -> String {
-        let hidden = lock(&self.known).hidden.clone();
-        let named = hidden.into_iter().enumerate();
-        let named: BTreeMap<_, _> = named.map(|(i, value)| (i.to_string(), value)).collect();
-        Secrets::new(named).redact(text)
+        let known = lock(&self.known);
+        redacted(text, known.hidden.iter().map(String::as_str))
     }
 
     fn note(&self, item: Option<&Item>) {
+        let values = item.map_or_default(Item::values);
         let mut known = lock(&self.known);
-        known.is_signed_in = Some(item.is_some());
-        for value in item.map_or_default(Item::values) {
+        known.is_signed_in = item.is_some();
+        for value in values {
             if !known.hidden.contains(&value) {
                 known.hidden.push_back(value);
             }
@@ -166,13 +188,7 @@ impl Slot {
         }
     }
 
-    /// The sign-in to `server`, and the store for what uses it. The error is for the
-    /// user.
-    pub async fn open(
-        self: &Arc<Self>,
-        server: &McpServer,
-    ) -> Result<(Option<Item>, Handle), String> {
-        let mut stored = self.stored.lock().await;
+    async fn load(&self, stored: &mut Stored) -> Result<(), String> {
         if !stored.is_loaded {
             let text = self.source.load_sign_in(&self.id).await?;
             // One that cannot be read is of no use.
@@ -180,10 +196,25 @@ impl Slot {
             stored.is_loaded = true;
             self.note(stored.item.as_ref());
         }
-        if stored.item.take_if(|item| !item.is_for(server)).is_some() {
-            stored.version += 1;
+        Ok(())
+    }
+
+    /// The sign-in to `server`, and the store for what uses it. The error is for the
+    /// user.
+    pub async fn open(
+        self: &Arc<Self>,
+        server: &McpServer,
+    ) -> Result<(Option<Item>, Handle), String> {
+        let mut stored = self.stored.lock().await;
+        self.load(&mut stored).await?;
+        if stored
+            .item
+            .as_ref()
+            .is_some_and(|item| !item.is_for(server))
+        {
+            stored.change(None);
             self.note(None);
-            if let Err(error) = self.source.save_sign_in(&self.id, None).await {
+            if let Err(error) = self.save(None).await {
                 tracing::warn!(target: "mcp", server = %self.id, %error, "cannot delete old tokens");
             }
         }
@@ -199,19 +230,25 @@ impl Slot {
         let slot = self.clone();
         finished(async move {
             let mut stored = slot.stored.lock().await;
-            if !stored.is_loaded {
-                // To be revoked; it is deleted in any case.
-                let text = slot.source.load_sign_in(&slot.id).await.unwrap_or_default();
-                stored.item = text.and_then(|text| serde_json::from_str(text.expose()).ok());
-                stored.is_loaded = true;
-            }
-            stored.version += 1;
+            // To be revoked; it is deleted in any case.
+            let _ = slot.load(&mut stored).await;
             let item = stored.item.take();
+            stored.change(None);
             slot.note(None);
-            slot.source.save_sign_in(&slot.id, None).await?;
+            slot.save(None).await?;
             Ok(item)
         })
         .await
+    }
+
+    /// If that sign-in is not over.
+    async fn current(&self, version: u64) -> Result<tokio::sync::MutexGuard<'_, Stored>, String> {
+        let stored = self.stored.lock().await;
+        if stored.version == version {
+            Ok(stored)
+        } else {
+            Err(IS_OVER.into())
+        }
     }
 
     async fn save(&self, item: Option<&Item>) -> Result<(), String> {
@@ -239,20 +276,31 @@ pub(crate) struct Handle {
 
 impl Handle {
     /// The user signed in again. On errors, which are for the user, all stays as it was.
-    pub async fn replace(&self, item: Item) -> Result<(), String> {
+    pub async fn replace(&self, item: Item, metadata: AuthorizationMetadata) -> Result<(), String> {
         let Self { slot, version } = self.clone();
         finished(async move {
-            let mut stored = slot.stored.lock().await;
-            if stored.version != version {
-                return Err(IS_OVER.into());
-            }
+            let mut stored = slot.current(version).await?;
             slot.save(Some(&item)).await?;
-            stored.version += 1;
-            stored.item = Some(item);
+            stored.change(Some(item));
+            stored.metadata = Some((metadata, Instant::now()));
             slot.note(stored.item.as_ref());
             Ok(())
         })
         .await
+    }
+
+    /// What was found out lately about the authorization server.
+    pub async fn metadata(&self) -> Option<AuthorizationMetadata> {
+        let stored = self.slot.current(self.version).await.ok()?;
+        let known = stored.metadata.as_ref();
+        let known = known.filter(|(_, at)| at.elapsed() < METADATA_TIME);
+        known.map(|(metadata, _)| metadata.clone())
+    }
+
+    pub async fn keep_metadata(&self, metadata: AuthorizationMetadata) {
+        if let Ok(mut stored) = self.slot.current(self.version).await {
+            stored.metadata = Some((metadata, Instant::now()));
+        }
     }
 
     /// Changes the item, here and then in the keychain, unless `change` refuses.
@@ -262,10 +310,7 @@ impl Handle {
     ) -> Result<(), String> {
         let Self { slot, version } = self.clone();
         finished(async move {
-            let mut stored = slot.stored.lock().await;
-            if stored.version != version {
-                return Err(IS_OVER.into());
-            }
+            let mut stored = slot.current(version).await?;
             if !change(&mut stored.item) {
                 return Ok(());
             }
@@ -279,9 +324,8 @@ impl Handle {
 #[async_trait::async_trait]
 impl CredentialStore for Handle {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        let stored = self.slot.stored.lock().await;
-        let item = stored.item.as_ref();
-        let item = item.filter(|_| stored.version == self.version);
+        let stored = self.slot.current(self.version).await.ok();
+        let item = stored.as_ref().and_then(|stored| stored.item.as_ref());
         Ok(item.map(|item| item.credentials.clone()))
     }
 

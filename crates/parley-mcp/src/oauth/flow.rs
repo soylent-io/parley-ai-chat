@@ -1,30 +1,23 @@
 //! A sign-in in the browser.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
-use parley_core::mcp::{McpServer, Transport};
-use parley_platform::loopback::{Browser, Loopback};
+use parley_core::mcp::McpServer;
+use parley_platform::loopback::{Browser, CALLBACK_PATH, Loopback, NOT_FOUND_PAGE};
 use rmcp::transport::auth::{
-    AuthError, AuthorizationManager, CredentialStore, InMemoryCredentialStore, OAuthClientConfig,
+    AuthError, AuthorizationManager, AuthorizationMetadata, CredentialStore,
+    InMemoryCredentialStore, OAuthClientConfig,
 };
 use url::Url;
 
-use super::{Challenge, Item, Revocation, manager, revocation, words};
+use super::{Challenge, Item, manager, revocation, words};
 use crate::connection::{root, short};
-use crate::secrets::Secrets;
+use crate::secrets::redacted;
 
 const TIMEOUT: Duration = Duration::from_mins(5);
-const CALLBACK_PATH: &str = "/callback";
 /// Of a Client ID Metadata Document that describes Parley; none is hosted yet.
 const CLIENT_METADATA_URL: Option<&str> = None;
 const ENTER_ID: &str = "Enter a client ID in the server's settings.";
-
-pub(crate) const DONE_PAGE: &str = "<!DOCTYPE html><meta charset=\"utf-8\"><title>Parley</title>\
-    <p>Signed in. You can close this tab and return to Parley.</p>";
-pub(crate) const FAILED_PAGE: &str = "<!DOCTYPE html><meta charset=\"utf-8\"><title>Parley</title>\
-    <p>The sign-in failed. Parley says why.</p>";
-const NOT_FOUND_PAGE: &str = "Not found";
 
 /// Waits for the browser. Errors are for the user.
 pub(crate) struct Flow {
@@ -37,7 +30,12 @@ pub(crate) struct Flow {
     pub url: String,
     state: String,
     secret: Option<String>,
-    revocation: Option<Revocation>,
+    metadata: AuthorizationMetadata,
+}
+
+pub(crate) struct Granted {
+    pub item: Item,
+    pub metadata: AuthorizationMetadata,
 }
 
 /// What the browser brought.
@@ -59,13 +57,11 @@ impl Flow {
         challenge: &Challenge,
         granted: Vec<String>,
     ) -> Result<Self, String> {
-        let (Some(server_url), Transport::Http { client, .. }) =
-            (server.sign_in_url(), &server.transport)
-        else {
-            return Err("This server has no sign-in".into());
-        };
-        let hidden = Hidden::new([secret.clone()]);
-        let discovery = |error: AuthError| hidden.failed("Cannot find out how to sign in", &error);
+        let signs_in = server.sign_in_client();
+        let (server_url, client) = signs_in.ok_or("This server has no sign-in")?;
+        let hidden = secret.clone();
+        let failed = |step, error| failed(step, &error, hidden.as_deref());
+        let discovery = |error: AuthError| failed("Cannot find out how to sign in", error);
         let loopback = Loopback::bind().await;
         let loopback = loopback.map_err(|error| format!("Cannot wait for the browser: {error}"))?;
         let redirect = format!("http://127.0.0.1:{}{CALLBACK_PATH}", loopback.port());
@@ -73,13 +69,12 @@ impl Flow {
         let mut manager = manager(server_url).await.map_err(discovery)?;
         let found = manager.resolve_metadata_from_challenge(challenge.header.as_deref());
         let metadata = found.await.map_err(discovery)?.metadata;
-        let revocation = revocation(&metadata);
         let supports_document = metadata
             .additional_fields
             .get("client_id_metadata_document_supported")
             .is_some_and(|value| value == true);
         let can_register = metadata.registration_endpoint.is_some();
-        manager.set_metadata(metadata);
+        manager.set_metadata(metadata.clone());
 
         let mut scopes = words(client.scopes.as_deref());
         if scopes.is_empty() {
@@ -104,7 +99,7 @@ impl Flow {
         } else if can_register {
             let registered = manager.register_client("Parley", &redirect, &scopes).await;
             let registered = registered.map_err(|error| {
-                let text = hidden.failed("Cannot register Parley", &error);
+                let text = failed("Cannot register Parley", error);
                 format!("{text}\n{ENTER_ID}")
             })?;
             registered.client_secret
@@ -116,7 +111,7 @@ impl Flow {
         let store = InMemoryCredentialStore::new();
         manager.set_credential_store(store.clone());
         let url = manager.get_authorization_url(&scopes).await;
-        let url = url.map_err(|error| hidden.failed("Cannot start the sign-in", &error))?;
+        let url = url.map_err(|error| failed("Cannot start the sign-in", error))?;
         let parsed = Url::parse(&url).ok();
         // The server chose it, and it is opened outside of Parley.
         let parsed = parsed.filter(|url| matches!(url.scheme(), "http" | "https"));
@@ -130,63 +125,52 @@ impl Flow {
             url,
             state,
             secret,
-            revocation,
+            metadata,
         })
     }
 
-    /// Waits for the browser and gets the tokens. The browser still waits for its page
-    /// then. Dropping the future cancels the sign-in.
-    pub async fn finish(self) -> Result<(Item, Browser), String> {
-        let state = self.state;
-        let callback = self.loopback.wait_to_answer(|target| parse(target, &state));
+    /// Waits for the browser, which then waits for its page, and gets the tokens.
+    /// Dropping the future cancels the sign-in.
+    pub async fn finish(self) -> Result<(Result<Granted, String>, Browser), String> {
+        let callback = self
+            .loopback
+            .wait_to_answer(|target| parse(target, &self.state));
         let callback = tokio::time::timeout(TIMEOUT, callback).await;
         let (callback, browser) = callback.map_err(|_| "The sign-in timed out")?;
-        let tokens = async {
+        let granted = async {
             let (code, issuer) = match callback {
                 Callback::Code { code, issuer } => (code, issuer),
                 Callback::Declined(why) => return Err(format!("The sign-in was declined: {why}")),
             };
-            let exchanged =
-                self.manager
-                    .exchange_code_for_token_with_issuer(&code, &state, issuer.as_deref());
-            let exchanged = exchanged.await;
-            let hidden = Hidden::new([self.secret.clone(), Some(code), Some(state.clone())]);
-            exchanged.map_err(|error| hidden.failed("The sign-in was not accepted", &error))?;
+            let exchanged = self.manager.exchange_code_for_token_with_issuer(
+                &code,
+                &self.state,
+                issuer.as_deref(),
+            );
+            exchanged.await.map_err(|error| {
+                let hidden = [Some(&code), Some(&self.state), self.secret.as_ref()];
+                let hidden = hidden.into_iter().flatten().map(String::as_str);
+                failed("The sign-in was not accepted", &error, hidden)
+            })?;
             let stored = self.store.load().await.ok().flatten();
-            stored.ok_or_else(|| "The authorization server sent no token".into())
-        };
-        match tokens.await {
-            Ok(credentials) => {
-                let item = Item {
+            let credentials = stored.ok_or("The authorization server sent no token")?;
+            Ok(Granted {
+                item: Item {
                     url: self.server_url,
                     client_secret: self.secret,
-                    revocation: self.revocation,
+                    revocation: revocation(&self.metadata),
                     credentials,
-                };
-                Ok((item, browser))
-            }
-            Err(error) => {
-                browser.answer(FAILED_PAGE).await;
-                Err(error)
-            }
-        }
+                },
+                metadata: self.metadata,
+            })
+        };
+        Ok((granted.await, browser))
     }
 }
 
-/// What servers may repeat in their errors.
-struct Hidden(Secrets);
-
-impl Hidden {
-    fn new<const N: usize>(values: [Option<String>; N]) -> Self {
-        let values = values.into_iter().flatten().enumerate();
-        let values: BTreeMap<_, _> = values.map(|(i, value)| (i.to_string(), value)).collect();
-        Self(Secrets::new(values))
-    }
-
-    /// `step`: what could not be done.
-    fn failed(&self, step: &str, error: &AuthError) -> String {
-        format!("{step}: {}", short(&self.0.redact(&root(error))))
-    }
+/// `step`: what could not be done. `hidden`: what servers may repeat in their errors.
+fn failed<'a>(step: &str, error: &AuthError, hidden: impl IntoIterator<Item = &'a str>) -> String {
+    format!("{step}: {}", short(&redacted(&root(error), hidden)))
 }
 
 fn parameter(url: &Url, name: &str) -> Option<String> {

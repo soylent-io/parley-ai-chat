@@ -12,6 +12,12 @@ use tokio::task::JoinSet;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REQUEST: usize = 16 * 1024;
 
+/// Where browsers bring what a sign-in gave.
+pub const CALLBACK_PATH: &str = "/callback";
+pub const SIGNED_IN_PAGE: &str = "<!DOCTYPE html><meta charset=\"utf-8\"><title>Parley</title>\
+    <p>Signed in. You can close this tab and return to Parley.</p>";
+pub const NOT_FOUND_PAGE: &str = "Not found";
+
 pub struct Loopback {
     v4: TcpListener,
     /// Browsers may resolve `localhost` to `::1`.

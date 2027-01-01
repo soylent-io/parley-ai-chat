@@ -11,7 +11,7 @@ use parley_core::text::{shortened, visible, visible_line};
 use parley_core::tools::Approval;
 use parley_mcp::ServerStatus;
 
-use super::{STYLE, action, confirm_removal, labeled, line, section};
+use super::{STYLE, action, browser_wait, confirm_removal, labeled, line, section};
 use crate::app;
 use crate::servers::form::{Form, FormMessage, Kind, Row as FormRow};
 use crate::servers::import::{Import, ImportMessage};
@@ -71,6 +71,7 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
     let id = || server.id.clone();
     let mcp = servers.mcp();
     let status = mcp.status(&server.id);
+    let is_signed_in = mcp.is_signed_in(&server.id);
     let cache = mcp.cache(&server.id);
     let kind = match server.transport {
         Transport::Stdio { .. } => "Local",
@@ -78,7 +79,7 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
     };
     let state = status_text(server, &status);
     let count = cache.as_ref().map(|cache| tool_count(cache.tools.len()));
-    let signed_in = mcp.is_signed_in(&server.id).then(|| "Signed in".to_owned());
+    let signed_in = is_signed_in.then(|| "Signed in".to_owned());
     let parts = [
         Some(kind.to_owned()),
         Some(state.to_owned()),
@@ -133,7 +134,7 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
             .is_signing_in(&server.id)
             .then(|| sign_in_view(servers, server)),
         last_output,
-        actions(servers, server, is_checking, shown),
+        actions(servers, server, &status, is_signed_in, is_checking, shown),
         below,
     ]
     .spacing(STYLE.spacing / 2.0)
@@ -143,21 +144,8 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
 /// While the browser is open.
 fn sign_in_view<'a>(servers: &'a Servers, server: &McpServer) -> Element<'a, Message> {
     let cancel = Message::CancelSignIn(server.id.clone(), None);
-    let address = servers.sign_in_page(&server.id).map(|url| {
-        column![
-            small("If no browser opens, visit this address:"),
-            small(visible(url)),
-            action("Copy", Message::CopySignInPage(server.id.clone())),
-        ]
-        .spacing(STYLE.spacing / 2.0)
-    });
-    let waiting = line([
-        body("Waiting for the browser…").boxed(),
-        action("Cancel sign-in", cancel).boxed(),
-    ]);
-    column![waiting, address]
-        .spacing(STYLE.spacing / 2.0)
-        .boxed()
+    let copy = Message::CopySignInPage(server.id.clone());
+    browser_wait(servers.sign_in_page(&server.id), copy, cancel)
 }
 
 fn failure<'a>(error: &str) -> text::Text<'a> {
@@ -167,6 +155,8 @@ fn failure<'a>(error: &str) -> text::Text<'a> {
 fn actions<'a>(
     servers: &Servers,
     server: &McpServer,
+    status: &ServerStatus,
+    is_signed_in: bool,
     is_checking: bool,
     shown: Option<Details>,
 ) -> Element<'a, Message> {
@@ -185,9 +175,7 @@ fn actions<'a>(
             .on_press(Message::Show(id(), details))
             .boxed()
     };
-    let mcp = servers.mcp();
-    let is_signed_in = mcp.is_signed_in(&server.id);
-    let wants_sign_in = match mcp.status(&server.id) {
+    let wants_sign_in = match status {
         ServerStatus::SignInRequired | ServerStatus::SignedOut => true,
         _ => has_client(server) && !is_signed_in,
     };
@@ -216,7 +204,8 @@ fn actions<'a>(
 
 /// The user entered something for the sign-in, so there is one.
 fn has_client(server: &McpServer) -> bool {
-    matches!(&server.transport, Transport::Http { client, .. } if !client.is_default())
+    let client = server.sign_in_client();
+    client.is_some_and(|(_, client)| !client.is_default())
 }
 
 fn tools_view<'a>(server: &'a McpServer, tools: &[McpTool]) -> Element<'a, Message> {

@@ -128,6 +128,14 @@ fn part_count(text: Option<&str>) -> usize {
     count.unwrap_or(0)
 }
 
+fn stored_parts(items: &impl Items, account: &str, max: usize) -> Result<usize, SecretError> {
+    if max == usize::MAX {
+        // No need to read it.
+        return Ok(0);
+    }
+    Ok(part_count(items.read(account)?.as_deref()))
+}
+
 fn read_whole(items: &impl Items, account: &str) -> Result<Option<String>, SecretError> {
     let text = items.read(account)?;
     let count = part_count(text.as_deref());
@@ -145,12 +153,7 @@ fn write_whole(
     text: &str,
     max: usize,
 ) -> Result<(), SecretError> {
-    // Only an item that may have parts has to be read.
-    let old = if max == usize::MAX {
-        0
-    } else {
-        part_count(items.read(account)?.as_deref())
-    };
+    let old = stored_parts(items, account, max)?;
     let parts = split(text, max);
     let new = if let [_] = parts[..] {
         items.write(account, text)?;
@@ -169,10 +172,8 @@ fn write_whole(
 }
 
 fn remove_whole(items: &impl Items, account: &str, max: usize) -> Result<(), SecretError> {
-    if max != usize::MAX {
-        for part in 1..=part_count(items.read(account)?.as_deref()) {
-            items.remove(&part_account(account, part))?;
-        }
+    for part in 1..=stored_parts(items, account, max)? {
+        items.remove(&part_account(account, part))?;
     }
     items.remove(account)
 }

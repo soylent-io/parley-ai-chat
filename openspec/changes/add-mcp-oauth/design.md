@@ -54,6 +54,9 @@ Tokens never appear in logs or errors: `Redacted`, logs of `rmcp::transport` are
 - 403 `insufficient_scope` → the same prompt, requesting the union of granted and challenged scopes. At most 2 sign-ins per call, then the error result.
 - A successful sign-in restarts the connection. Calls of other chats that run on it end with "may have run".
 
+### Updates
+A sign-in that waits for the browser holds back the restart of an update (`Hold::SignIn`, no "Restart now": it ends within 5 minutes or when cancelled). A restart would close the listener, and the approval would be lost.
+
 ### Sign out
 Disconnects the server, clears the keychain item and revokes the refresh token when the AS advertises a `revocation_endpoint` on the origin of its token endpoint or issuer (best effort, 5 s, in the background). Removing a server does the same.
 

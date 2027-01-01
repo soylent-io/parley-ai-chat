@@ -13,8 +13,8 @@ mod process;
 mod secrets;
 mod valid;
 
-/// Logs of these may have tokens, codes and what servers repeat of them. They must never
-/// be written; what matters of them is logged again as `mcp`.
+/// Log targets that begin with this must be off: they may log tokens and codes. What
+/// matters is logged again as `mcp`.
 pub const UNSAFE_LOG_TARGET: &str = "rmcp::transport";
 
 pub use import::{ImportEntry, looks_secret, parse_import};

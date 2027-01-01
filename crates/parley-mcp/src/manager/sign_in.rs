@@ -2,9 +2,13 @@
 
 use futures::future::join_all;
 use parley_core::mcp::{McpServer, OAuthClient, ServerId};
+use parley_platform::loopback::SIGNED_IN_PAGE;
 
 use super::{Mcp, REMOVED};
-use crate::oauth::{DONE_PAGE, FAILED_PAGE, Flow, Handle, Item, revoke};
+use crate::oauth::{Flow, Granted, Handle, revoke};
+
+const FAILED_PAGE: &str = "<!DOCTYPE html><meta charset=\"utf-8\"><title>Parley</title>\
+    <p>The sign-in failed. Parley says why.</p>";
 
 /// A sign-in that waits for the browser. Dropping it, or the future of
 /// [`Self::finish`], cancels it.
@@ -23,10 +27,17 @@ impl SignIn {
 
     /// Waits for the user and starts the server again. The error is for the user.
     pub async fn finish(self) -> Result<(), String> {
-        let (item, browser) = self.flow.finish().await?;
-        let result = self.mcp.signed_in(&self.server, &self.handle, item).await;
+        let (granted, browser) = self.flow.finish().await?;
+        let result = match granted {
+            Ok(granted) => {
+                self.mcp
+                    .signed_in(&self.server, &self.handle, granted)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         let page = if result.is_ok() {
-            DONE_PAGE
+            SIGNED_IN_PAGE
         } else {
             FAILED_PAGE
         };
@@ -67,7 +78,7 @@ impl Mcp {
         &self,
         server: &McpServer,
         handle: &Handle,
-        item: Item,
+        granted: Granted,
     ) -> Result<(), String> {
         let is_same = {
             let mut state = self.0.state();
@@ -77,7 +88,7 @@ impl Mcp {
         if !is_same {
             return Err("The server was changed".into());
         }
-        handle.replace(item).await?;
+        handle.replace(granted.item, granted.metadata).await?;
         let mut state = self.0.state();
         if let Some(entry) = state.entry(&server.id) {
             entry.challenge = None;
@@ -99,13 +110,13 @@ impl Mcp {
             entry.challenge = None;
             entry.is_signed_out = true;
         }
+        self.0.changed();
         self.forget_sign_in(id).await
     }
 
     /// Deletes and revokes the tokens of a server that is removed or gets another URL
     /// or client. The error is for the user.
     pub async fn forget_sign_in(&self, id: &ServerId) -> Result<(), String> {
-        self.0.changed();
         let item = self.0.sign_ins.slot(id).clear().await;
         self.0.changed();
         if let Some(item) = item? {
@@ -134,6 +145,6 @@ impl Mcp {
 
     /// Whether there are tokens for the server; the server may not accept them. Cheap.
     pub fn is_signed_in(&self, id: &ServerId) -> bool {
-        self.0.sign_ins.slot(id).is_signed_in() == Some(true)
+        self.0.sign_ins.is_signed_in(id)
     }
 }

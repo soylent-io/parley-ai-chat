@@ -171,7 +171,6 @@ impl ToolLoop {
 
     /// The user has signed in: the call that waits for it runs again.
     pub fn signed_in(&mut self, tools: &[ToolDef]) -> Option<Progress> {
-        self.held()?;
         let CallState::Held { sign_ins } = self.state else {
             return None;
         };

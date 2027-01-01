@@ -107,6 +107,35 @@ fn macos_and_windows_templates_take_identity_from_cargo() {
 }
 
 #[test]
+fn msi_supports_the_updater() {
+    use parley_update::install::{MSI_FOLDER, MSI_KEY, MSI_RELAUNCH};
+    let wxs = repo_file("packaging/windows/main.wxs");
+    let line = |id: &str| {
+        wxs.lines()
+            .find(|l| l.contains(id))
+            .unwrap_or_else(|| panic!("main.wxs lacks {id}"))
+    };
+    assert!(line("<MajorUpgrade").contains("Schedule=\"afterInstallInitialize\""));
+    // Two apps with one key would take each other's install folder.
+    let key = MSI_KEY.strip_prefix("Software\\").unwrap();
+    assert_eq!(key.to_ascii_lowercase(), SHORT_NAME);
+    assert_eq!(
+        wxs.matches("Key=\"").count(),
+        wxs.matches(&format!("Key=\"{MSI_KEY}\"")).count()
+    );
+    let folder = line(&format!("Name=\"{MSI_FOLDER}\""));
+    assert!(folder.contains(&format!("Root=\"HKCU\" Key=\"{MSI_KEY}\"")));
+    assert!(folder.contains("Value=\"[INSTALLFOLDER]\""));
+    line(&format!(
+        "<Property Id=\"{MSI_RELAUNCH}\" Secure=\"yes\" />"
+    ));
+    let relaunch = line("<Custom Action=\"Relaunch\"");
+    assert!(relaunch.contains(&format!(
+        "After=\"InstallFinalize\" Condition=\"{MSI_RELAUNCH} AND NOT REMOVE\""
+    )));
+}
+
+#[test]
 fn package_assets_exist() {
     let deb = METADATA["deb"]["assets"].as_array().unwrap().iter();
     let rpm = METADATA["generate-rpm"]["assets"]
@@ -151,4 +180,12 @@ fn signing_variables_reach_the_release_workflow() {
         assert!(workflow.contains(&line), "release.yml lacks {line}");
     }
     assert!(count > 0, "no signing variables in dot.env");
+    // Not in dot.env: scripts/gen-update-key.sh uploads them.
+    let script = repo_file("scripts/gen-update-key.sh");
+    for name in ["UPDATE_SIGNING_KEY", "UPDATE_SIGNING_KEY_PASSWORD"] {
+        assert!(script.contains(&format!("gh secret set {name} ")), "{name}");
+        let line = format!("{name}: ${{{{ secrets.{name} }}}}");
+        let has_line = workflow.lines().any(|l| l.trim() == line);
+        assert!(has_line, "release.yml lacks {line}");
+    }
 }

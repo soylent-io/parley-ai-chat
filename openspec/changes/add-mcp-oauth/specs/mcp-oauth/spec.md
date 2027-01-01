@@ -29,7 +29,7 @@ Sign in SHALL discover the authorization server from the server's protected reso
 - **THEN** the sign-in fails with a message asking for a client ID in the server settings
 
 ### Requirement: Loopback callback
-The redirect SHALL go to `http://127.0.0.1:<random port>/callback`, listening on loopback only. The callback MUST be rejected when `state` or `iss` do not match. The flow SHALL time out after 5 minutes and SHALL be cancellable.
+The redirect SHALL go to `http://127.0.0.1:<random port>/callback`, listening on loopback only. The callback MUST be rejected when `state` or `iss` do not match. The flow SHALL time out after 5 minutes and SHALL be cancellable. While it waits for the browser, an update MUST NOT restart the application.
 
 #### Scenario: Forged callback
 - **WHEN** a request reaches the callback with a wrong `state`
@@ -38,6 +38,10 @@ The redirect SHALL go to `http://127.0.0.1:<random port>/callback`, listening on
 #### Scenario: Browser closed
 - **WHEN** the user cancels or 5 minutes pass without a callback
 - **THEN** the listener closes and the server stays "Sign-in required"
+
+#### Scenario: Update meanwhile
+- **WHEN** an update is ready to install while a sign-in waits for the browser
+- **THEN** the banner says so, and the update goes on when the sign-in is over
 
 ### Requirement: Tokens in the keychain
 Access tokens, refresh tokens and client registrations SHALL be stored only in the OS keychain and MUST NOT appear in `settings.toml`, the database or logs. Tokens SHALL be refreshed automatically before they expire.

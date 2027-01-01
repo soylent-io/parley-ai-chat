@@ -8,10 +8,8 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::time::Duration;
 
-use base64::Engine;
-use base64::prelude::BASE64_STANDARD;
 use parley_core::net::is_local;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::CONTENT_TYPE;
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationMetadata, OAuthClientConfig,
     WWWAuthenticateParams,
@@ -19,10 +17,10 @@ use rmcp::transport::auth::{
 use rmcp::transport::streamable_http_client::StreamableHttpError;
 use url::{Url, form_urlencoded};
 
-pub(crate) use flow::{DONE_PAGE, FAILED_PAGE, Flow};
+pub(crate) use flow::{Flow, Granted};
 pub(crate) use store::{Handle, Item, Revocation, SignIns, Slot};
 
-use crate::connection::{Failure, root, short};
+use crate::connection::{Failure, http_client, root, short};
 
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -102,14 +100,20 @@ pub(crate) async fn authorized(
         Failure::passing(format!("Cannot use the sign-in: {text}"))
     };
     let mut manager = manager(&item.url).await.map_err(failed)?;
-    let found = manager.resolve_metadata().await.map_err(failed)?;
-    let issuer = item.credentials.issuer.as_ref();
-    if !found.source.is_discovered() && issuer != Some(&found.metadata.token_endpoint) {
-        // `rmcp` would take that for another server and delete the tokens.
-        let text = "The authorization server cannot be found at the moment";
-        return Err(Failure::passing(text));
-    }
-    manager.set_metadata(found.metadata);
+    let metadata = if let Some(known) = handle.metadata().await {
+        known
+    } else {
+        let found = manager.resolve_metadata().await.map_err(failed)?;
+        let issuer = item.credentials.issuer.as_ref();
+        if !found.source.is_discovered() && issuer != Some(&found.metadata.token_endpoint) {
+            // `rmcp` would take that for another server and delete the tokens.
+            let text = "The authorization server cannot be found at the moment";
+            return Err(Failure::passing(text));
+        }
+        handle.keep_metadata(found.metadata.clone()).await;
+        found.metadata
+    };
+    manager.set_metadata(metadata);
     manager.set_credential_store(handle);
     let is_signed_in = manager.initialize_from_store().await.map_err(failed)?;
     if let Some(secret) = item.client_secret.filter(|_| is_signed_in) {
@@ -149,15 +153,18 @@ pub(crate) async fn revoke(item: Item) {
     else {
         return;
     };
+    let client = http_client(&revocation.url, reqwest::redirect::Policy::none());
+    let Ok(client) = client.timeout(REVOKE_TIMEOUT).build() else {
+        return;
+    };
+    let mut request = client.post(&revocation.url);
     let id = &item.credentials.client_id;
     let mut form = BTreeMap::from([("token", token.as_str()), ("token_type_hint", kind)]);
-    let mut header = None;
     match &item.client_secret {
         Some(secret) if !revocation.secret_in_body => {
             let encoded =
                 |text: &str| form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
-            let basic = format!("{}:{}", encoded(id), encoded(secret));
-            header = Some(format!("Basic {}", BASE64_STANDARD.encode(basic)));
+            request = request.basic_auth(encoded(id), Some(encoded(secret)));
         }
         secret => {
             form.insert("client_id", id);
@@ -167,22 +174,9 @@ pub(crate) async fn revoke(item: Item) {
     let form = form_urlencoded::Serializer::new(String::new())
         .extend_pairs(form)
         .finish();
-    let mut client = reqwest::Client::builder()
-        .timeout(REVOKE_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none());
-    if is_local(&revocation.url) {
-        client = client.no_proxy();
-    }
-    let Ok(client) = client.build() else {
-        return;
-    };
-    let mut request = client
-        .post(&revocation.url)
+    let request = request
         .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(form);
-    if let Some(header) = header {
-        request = request.header(AUTHORIZATION, header);
-    }
     match request.send().await {
         Ok(answer) => tracing::info!(target: "mcp", status = %answer.status(), "tokens revoked"),
         Err(error) => {

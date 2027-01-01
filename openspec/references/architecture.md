@@ -21,6 +21,7 @@ The foundation (workspace, app lifecycle, settings, logging, single instance, fo
 | Single instance | `interprocess` local socket (Unix socket / named pipe) | Forwards `activate` to the running instance |
 | File dialogs | `rfd` (async; `xdg-portal` backend on Linux) | Native open/save panels on all three platforms |
 | Tray icon | `tray-icon` (macOS, Windows), `ksni` (Linux, D-Bus) behind the `Tray` trait | Native icon and menu on each platform without GTK; no timers |
+| App updates | `latest.json` on GitHub Releases, signed with minisign (`minisign-verify`); own installer steps (see `docs/updates.md`). A restart waits for everything in `App::restart_hold` | Trust in a key built into the app, no helper program |
 | macOS integration | `objc2` + `objc2-app-kit` (versions shared with winit) | Dock reopen and `applicationShouldTerminate:` added to winit's app delegate at runtime; focus hand-back for background launches |
 | Clipboard | iced clipboard for text; `arboard` for pasted images and files | iced's clipboard is text-only |
 | MCP | `rmcp` 3.x (official Rust MCP SDK; `default-features = false`): `client`, `transport-async-rw` (stdio, over our own child process), `transport-streamable-http-client-reqwest` + `reqwest` (HTTP), `auth` (OAuth) | Planned after the first release (M4): tools from local and remote MCP servers usable with every provider |
@@ -41,15 +42,16 @@ parley/
 │   ├── parley-typst/            # Typst without UI: closed World, fonts, mitex conversion and checks of formulas and their pictures for the chat view
 │   ├── parley-pdf/              # PDF export: bundled template, compile to PDF; the document model is parley-core::export
 │   ├── parley-platform/         # single instance (per-user pipe on Windows), tray icon, macOS app hooks, focus hand-back, keychain, URL opener, OAuth loopback listener, file dialogs, clipboard files and images
+│   ├── parley-update/           # app updates: manifest, minisign signatures, download, install steps per OS (behind a `Host` trait)
 │   └── parley-app/              # binary `parley`: iced UI (src/ui/*.rs), app lifecycle
-├── xtask/                       # `cargo xtask footprint` (targets in `footprint-targets.md`, results in `docs/footprint.md`)
+├── xtask/                       # `cargo xtask footprint` (targets in `footprint-targets.md`, results in `docs/footprint.md`), `update-manifest` (signs releases)
 ├── docs/                        # chat, footprint, providers, troubleshooting, tray
 ├── packaging/                   # icons, Info.plist, installers
 ├── scripts/                     # packaging, icon rendering, signing settings
 └── .github/workflows/
 ```
 
-Dependency direction: `parley-app` → everything; `parley-providers` → `parley-core` and `parley-platform` (loopback listener) (the `ChatProtocol` trait and its request/event/capability types live in `parley-core::llm`, so core builds requests without depending on providers); only `parley-providers` depends on `genai`; `parley-mcp` → `parley-core` and `parley-platform` (loopback listener); `parley-pdf` → `parley-typst` and `parley-core`; `parley-app` → `parley-typst` (math on screen); `parley-typst` depends on no UI, HTTP or platform crate; `parley-core` depends on no UI, HTTP or platform crate.
+Dependency direction: `parley-app` → everything; `parley-providers` → `parley-core` and `parley-platform` (loopback listener) (the `ChatProtocol` trait and its request/event/capability types live in `parley-core::llm`, so core builds requests without depending on providers); only `parley-providers` depends on `genai`; `parley-mcp` → `parley-core` and `parley-platform` (loopback listener); `parley-pdf` → `parley-typst` and `parley-core`; `parley-app` → `parley-typst` (math on screen); `parley-update` → `parley-core`; `parley-typst` depends on no UI, HTTP or platform crate; `parley-core` depends on no UI, HTTP or platform crate.
 
 ## Threads and data flow
 

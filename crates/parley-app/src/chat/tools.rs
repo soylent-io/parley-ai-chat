@@ -17,7 +17,7 @@ use parley_core::domain::{
 use parley_core::mcp::{ServerId, ToolOverrides};
 use parley_core::settings::Settings;
 use parley_core::store::{NewTurn, Store};
-use parley_core::tools::{Approval, ToolContent, ToolDef, ToolError, ToolRegistry};
+use parley_core::tools::{Approval, SignInWanted, ToolContent, ToolDef, ToolError, ToolRegistry};
 
 use super::{ActiveReply, Chat, Effect, Event, OpenChat, State, Turn};
 use crate::app::Message;
@@ -37,29 +37,13 @@ pub(super) struct Calling {
     /// When the current call began to ask or to run.
     since: UnixMillis,
     /// What the held call waits for.
-    sign_in: Option<SignIn>,
+    pub(super) sign_in: Option<SignIn>,
 }
 
 pub(super) struct SignIn {
     wanted: SignInWanted,
     /// The user started it on the card.
     is_started: bool,
-}
-
-/// A server that did not run a call because the user has to sign in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignInWanted {
-    pub server: ServerId,
-    /// For the user.
-    pub name: String,
-}
-
-impl SignInWanted {
-    /// The result of the call without a sign-in.
-    fn error(&self) -> String {
-        let (server, name) = (self.server.clone(), self.name.clone());
-        ToolError::SignInRequired { server, name }.to_string()
-    }
 }
 
 impl Calling {
@@ -346,7 +330,7 @@ impl Chat {
             effects.extend(self.open_as(session).map_or_default(|open| open.grown()));
             return effects;
         }
-        match calls.refused(call, &wanted.error(), &tools) {
+        match calls.refused(call, &wanted.to_string(), &tools) {
             Some(progress) => self.progressed(session, progress, vec![]),
             None => vec![],
         }
@@ -382,35 +366,30 @@ impl Chat {
         if (0..TOO_EARLY).contains(&(now - calling.since.max(self.moved))) {
             return vec![self.focus()];
         }
-        let server = waiting.wanted.server.clone();
         if sign_in {
             // The button for the other answer is there now.
             calling.since = now;
             waiting.is_started = true;
-            return vec![Effect::SignIn(server), self.focus()];
+            return vec![Effect::SignIn(waiting.wanted.server.clone()), self.focus()];
         }
-        let was_started = waiting.is_started;
-        let reason = waiting.wanted.error();
-        let Some(progress) = calls.refused(call, &reason, &tools) else {
+        let waited = calling.sign_in.take();
+        let reason = waited.as_ref().map(|waited| waited.wanted.to_string());
+        let Some(progress) = calls.refused(call, &reason.unwrap_or_default(), &tools) else {
             return vec![];
         };
         let mut effects = self.progressed(session, progress, vec![]);
-        effects.extend(self.sign_in_left(&server, was_started));
+        effects.extend(self.sign_in_left(waited.as_ref()));
         // The button took the focus.
         effects.push(self.focus());
         effects
     }
 
     /// A call does not wait for its sign-in any more: ends that if no other one does.
-    fn sign_in_left(&self, server: &ServerId, was_started: bool) -> Option<Effect> {
+    pub(super) fn sign_in_left(&self, left: Option<&SignIn>) -> Option<Effect> {
+        let left = left.filter(|left| left.is_started)?;
+        let server = &left.wanted.server;
         let is_wanted = self.waiting_for(server).any(|(_, is_started)| is_started);
-        (was_started && !is_wanted).then(|| Effect::CancelSignIn(server.clone()))
-    }
-
-    /// The same when the turn of this call ends.
-    pub(super) fn turn_left(&self, calling: &Calling) -> Option<Effect> {
-        let sign_in = calling.sign_in.as_ref()?;
-        self.sign_in_left(&sign_in.wanted.server, sign_in.is_started)
+        (!is_wanted).then(|| Effect::CancelSignIn(server.clone()))
     }
 
     /// The sessions whose calls wait for a sign-in to this server, and whether the
@@ -421,8 +400,7 @@ impl Chat {
                 return None;
             };
             let sign_in = calling.sign_in.as_ref()?;
-            let is_held = active.calls.held().is_some() && sign_in.wanted.server == *server;
-            is_held.then_some((*session, sign_in.is_started))
+            (sign_in.wanted.server == *server).then_some((*session, sign_in.is_started))
         })
     }
 
@@ -447,9 +425,10 @@ impl Chat {
                 calls.signed_in(&tools)
             } else {
                 let sign_in = calling.sign_in.as_ref();
-                let error = sign_in.map_or_default(|sign_in| sign_in.wanted.error());
                 let held = calls.held().map(|call| call.id.clone());
-                held.and_then(|call| calls.refused(&call, &error, &tools))
+                sign_in.zip(held).and_then(|(sign_in, call)| {
+                    calls.refused(&call, &sign_in.wanted.to_string(), &tools)
+                })
             };
             if let Some(progress) = progress {
                 effects.extend(self.progressed(session, progress, vec![]));
@@ -597,9 +576,7 @@ pub fn run_tool(run: ToolRun, tools: Arc<dyn ToolRegistry>, store: Store) -> Tas
             Ok(Ok(output)) => {
                 return Ok(stored(output.content, output.is_error, &store).await);
             }
-            Ok(Err(ToolError::SignInRequired { server, name })) => {
-                return Err(SignInWanted { server, name });
-            }
+            Ok(Err(ToolError::SignInRequired(wanted))) => return Err(wanted),
             Ok(Err(error)) => error.to_string(),
             Err(_) => {
                 tracing::error!(tool = name, "the call of a tool panicked");

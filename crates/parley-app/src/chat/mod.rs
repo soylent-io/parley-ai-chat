@@ -41,7 +41,7 @@ use parley_core::settings::Settings;
 use parley_core::store::{
     BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
 };
-use parley_core::tools::{ToolRegistry, ToolSpec};
+use parley_core::tools::{SignInWanted, ToolRegistry, ToolSpec};
 
 use crate::app::Message;
 use crate::background::WorkId;
@@ -59,8 +59,7 @@ pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
 use tools::Calling;
 pub use tools::{
-    Card, CardPart, CardState, SignInWanted, TOO_EARLY, ToolResult, ToolRun, prepare_tools,
-    run_tool,
+    Card, CardPart, CardState, TOO_EARLY, ToolResult, ToolRun, prepare_tools, run_tool,
 };
 
 /// How often a reply is saved while it streams.
@@ -682,6 +681,21 @@ impl Chat {
         self.replies.contains_key(&session)
     }
 
+    /// A turn is under way in some chat. It may wait for the user to allow a call.
+    pub fn is_working(&self) -> bool {
+        !self.replies.is_empty()
+    }
+
+    /// Something was written and not sent in some chat; it is kept only in memory.
+    pub fn has_unsent(&self) -> bool {
+        let is_composing = self.open.as_ref().is_some_and(|open| {
+            has_text(&open.composer) || !open.chips.is_empty() || open.pastes > 0
+        });
+        is_composing
+            || !self.editors.is_empty()
+            || self.drafts.values().any(|draft| !draft.unsent.is_empty())
+    }
+
     /// A turn can begin.
     fn can_start(&self, open: &OpenChat, settings: &Settings) -> bool {
         !self.is_replying(open.id) && open.readiness(settings) == Readiness::Ready
@@ -878,7 +892,9 @@ impl Chat {
                     sent: Some(Sent::New(unsent)),
                     ..
                 } => effects.extend(discard(&unsent.chips)),
-                State::Calling(calling) => effects.extend(self.turn_left(&calling)),
+                State::Calling(calling) => {
+                    effects.extend(self.sign_in_left(calling.sign_in.as_ref()));
+                }
                 _ => {}
             }
         }
@@ -1005,7 +1021,7 @@ impl Chat {
         }
     }
 
-    /// Or the other way round.
+    /// Shows or hides the tools of this server.
     fn expand(&mut self, server: ServerId) -> Vec<Effect> {
         if !self.expanded.remove(&server) {
             self.expanded.insert(server);
@@ -1610,7 +1626,7 @@ impl Chat {
                 (Some((reply, thinking)), results)
             }
             State::Calling(mut calling) => {
-                effects.extend(self.turn_left(&calling));
+                effects.extend(self.sign_in_left(calling.sign_in.as_ref()));
                 calling.results.parts.extend(active.calls.stop());
                 (None, Some(calling.results))
             }

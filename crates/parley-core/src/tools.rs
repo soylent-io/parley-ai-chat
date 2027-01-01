@@ -94,11 +94,21 @@ pub enum ToolContent {
 pub enum ToolError {
     Failed(String),
     /// It did not run. It can, once the user has signed in to this server.
-    SignInRequired {
-        server: ServerId,
-        /// Of the server.
-        name: String,
-    },
+    SignInRequired(SignInWanted),
+}
+
+/// A server that wants the user to sign in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInWanted {
+    pub server: ServerId,
+    /// For the user.
+    pub name: String,
+}
+
+impl fmt::Display for SignInWanted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Sign-in required for {}", self.name)
+    }
 }
 
 impl From<String> for ToolError {
@@ -117,7 +127,7 @@ impl fmt::Display for ToolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Failed(error) => f.write_str(error),
-            Self::SignInRequired { name, .. } => write!(f, "Sign-in required for {name}"),
+            Self::SignInRequired(wanted) => wanted.fmt(f),
         }
     }
 }

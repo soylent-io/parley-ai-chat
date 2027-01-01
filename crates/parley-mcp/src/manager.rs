@@ -8,7 +8,9 @@ use std::time::Duration;
 use futures::future::join_all;
 use parley_core::domain::SessionId;
 use parley_core::mcp::{McpServer, ServerId, StartPolicy, ToolCache, ToolOverrides, Transport};
-use parley_core::tools::{Approval, ToolDef, ToolError, ToolOutput, ToolRegistry, ToolSpec};
+use parley_core::tools::{
+    Approval, SignInWanted, ToolDef, ToolError, ToolOutput, ToolRegistry, ToolSpec,
+};
 use serde_json::Value;
 use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -139,9 +141,8 @@ enum Status {
     Starting,
     Running(Arc<dyn Call>),
     Failed {
-        error: String,
+        failure: Failure,
         at: Instant,
-        needs_sign_in: bool,
     },
 }
 
@@ -221,7 +222,8 @@ impl Connect for Connector {
         // Found out again if it fails: the server may have been updated.
         let is_older = older().remove(&identity);
         let (secrets, path) = tokio::join!(self.secrets(server), self.path(server));
-        let sign_in = self.sign_ins.slot(&server.id);
+        let sign_in = server.sign_in_url();
+        let sign_in = sign_in.map(|_| self.sign_ins.slot(&server.id));
         let connection =
             Connection::open(server, secrets?, sign_in, path, is_older, output).await?;
         if connection.is_older {
@@ -380,11 +382,10 @@ impl Mcp {
             Status::Starting => ServerStatus::Starting,
             Status::Running(_) if entry.is_rejected() => ServerStatus::SignInRequired,
             Status::Running(_) => ServerStatus::Running,
-            Status::Failed {
-                needs_sign_in: true,
-                ..
-            } => ServerStatus::SignInRequired,
-            Status::Failed { error, .. } => ServerStatus::Failed(error.clone()),
+            Status::Failed { failure, .. } if failure.challenge.is_some() => {
+                ServerStatus::SignInRequired
+            }
+            Status::Failed { failure, .. } => ServerStatus::Failed(failure.text.clone()),
         }
     }
 
@@ -526,13 +527,13 @@ impl ToolRegistry for Mcp {
                 self.0.accepted(&id);
                 Ok(output)
             }
-            Err(CallError::Failed(error)) => Err(error),
+            Err(CallError::Failed(error)) => Err(error.into()),
             Err(CallError::SignIn(challenge)) => {
                 self.0.challenged(&id, challenge);
-                Err(ToolError::SignInRequired {
+                Err(ToolError::SignInRequired(SignInWanted {
                     server: id,
                     name: server.name,
-                })
+                }))
             }
         }
     }
@@ -641,16 +642,6 @@ impl Entry {
     /// The server runs, but does not accept the sign-in any more.
     fn is_rejected(&self) -> bool {
         self.challenge.as_ref().is_some_and(|c| !c.is_step_up)
-    }
-
-    /// Why calls of it fail.
-    fn failed(&self, error: &str, needs_sign_in: bool) -> ToolError {
-        let name = self.server.name.clone();
-        if needs_sign_in {
-            let server = self.server.id.clone();
-            return ToolError::SignInRequired { server, name };
-        }
-        ToolError::Failed(format!("{name} does not run: {error}"))
     }
 
     fn is_used(&self, chat: &ToolOverrides) -> bool {
@@ -775,12 +766,8 @@ impl Inner {
                     continue;
                 }
                 let must_start = match &*entry.status.borrow() {
-                    Status::Failed {
-                        at,
-                        error,
-                        needs_sign_in,
-                    } if at.elapsed() < CALL_RETRY => {
-                        return Err(entry.failed(error, *needs_sign_in));
+                    Status::Failed { at, failure } if at.elapsed() < CALL_RETRY => {
+                        return Err(not_running(&entry.server, failure));
                     }
                     Status::Stopped | Status::Failed { .. } => true,
                     Status::Running(caller) if !caller.is_gone() => {
@@ -802,10 +789,10 @@ impl Inner {
 
     /// Waits while the server is starting.
     async fn running(&self, id: &ServerId, limit: Duration) -> Result<(), ToolError> {
-        let (mut status, name) = {
+        let (mut status, server) = {
             let mut state = self.state();
             let entry = state.entry(id).ok_or(REMOVED)?;
-            (entry.status.subscribe(), entry.server.name.clone())
+            (entry.status.subscribe(), entry.server.clone())
         };
         let started = status.wait_for(|status| match status {
             Status::Starting => false,
@@ -813,23 +800,15 @@ impl Inner {
             Status::Running(caller) => !caller.is_gone(),
             Status::Stopped | Status::Failed { .. } => true,
         });
-        let failed = match timeout(limit, started).await {
+        let name = &server.name;
+        match timeout(limit, started).await {
             Ok(Ok(status)) => match &*status {
-                Status::Failed {
-                    error,
-                    needs_sign_in,
-                    ..
-                } => (error.clone(), *needs_sign_in),
-                _ => return Ok(()),
+                Status::Failed { failure, .. } => Err(not_running(&server, failure)),
+                _ => Ok(()),
             },
-            Ok(Err(_)) => return Err(format!("{name} was removed").into()),
-            Err(_) => {
-                return Err(format!("{name} did not start in {} s", limit.as_secs()).into());
-            }
-        };
-        let mut state = self.state();
-        let entry = state.entry(id).ok_or(REMOVED)?;
-        Err(entry.failed(&failed.0, failed.1))
+            Ok(Err(_)) => Err(format!("{name} was removed").into()),
+            Err(_) => Err(format!("{name} did not start in {} s", limit.as_secs()).into()),
+        }
     }
 
     /// The server wants a sign-in.
@@ -842,13 +821,10 @@ impl Inner {
 
     /// The server takes the user as they are signed in.
     fn accepted(&self, id: &ServerId) {
-        let is_other = {
-            let mut state = self.state();
-            let challenge = state.entry(id).map(|entry| &mut entry.challenge);
-            // That something needs more rights is still so.
-            challenge.is_some_and(|known| known.take_if(|c| !c.is_step_up).is_some())
-        };
-        if is_other {
+        // That something needs more rights is still so.
+        let rejected = |entry: &mut Entry| entry.challenge.take_if(|c| !c.is_step_up);
+        let was_rejected = self.state().entry(id).and_then(rejected).is_some();
+        if was_rejected {
             self.changed();
         }
     }
@@ -924,6 +900,16 @@ struct Run {
     server: McpServer,
     output: Arc<Output>,
     cancel: CancellationToken,
+}
+
+/// Why calls of the server fail.
+fn not_running(server: &McpServer, failure: &Failure) -> ToolError {
+    let name = server.name.clone();
+    if failure.challenge.is_some() {
+        let server = server.id.clone();
+        return ToolError::SignInRequired(SignInWanted { server, name });
+    }
+    ToolError::Failed(format!("{name} does not run: {}", failure.text))
 }
 
 impl Run {
@@ -1053,14 +1039,14 @@ impl Run {
     }
 
     fn fail(&self, failure: Failure) {
-        let needs_sign_in = failure.challenge.is_some();
-        if let Some(challenge) = failure.challenge.filter(|_| !self.cancel.is_cancelled()) {
-            self.inner.challenged(&self.server.id, challenge);
+        if let Some(challenge) = &failure.challenge
+            && !self.cancel.is_cancelled()
+        {
+            self.inner.challenged(&self.server.id, challenge.clone());
         }
         self.set(Status::Failed {
-            error: failure.text,
+            failure,
             at: Instant::now(),
-            needs_sign_in,
         });
     }
 

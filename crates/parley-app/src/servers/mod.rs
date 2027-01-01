@@ -21,9 +21,10 @@ use parley_core::store::{Store, StoreError};
 use parley_core::text::visible_line;
 use parley_core::tools::Approval;
 use parley_mcp::{Event, Mcp, Secrets, ServerStatus};
+use parley_platform::opener::Opener;
 
 use crate::chat::TOO_EARLY;
-use crate::services::Services;
+use crate::services::{Services, open_in_background};
 use crate::ui::confirm::{Choice, DialogKey};
 use form::{Form, FormMessage, SecretChange};
 use import::{Import, ImportMessage};
@@ -213,6 +214,11 @@ impl Servers {
         self.sign_ins.contains_key(id)
     }
 
+    /// For a sign-in to any server.
+    pub fn waits_for_browser(&self) -> bool {
+        !self.sign_ins.is_empty()
+    }
+
     /// The page that is open in the browser.
     pub fn sign_in_page(&self, id: &ServerId) -> Option<&str> {
         self.sign_ins.get(id)?.url.as_deref()
@@ -233,6 +239,11 @@ impl Servers {
             question.since = self.clock.now();
             question.focused = None;
         }
+    }
+
+    /// A form is open.
+    pub fn is_editing(&self) -> bool {
+        !matches!(self.page, Page::List)
     }
 
     /// Nobody sees the results of its tests.
@@ -304,7 +315,7 @@ impl Servers {
                 }
             }
             Message::SignInEnded(id, number, result) => {
-                return self.sign_in_ended(id, number, result);
+                return self.sign_in_ended(&id, number, result);
             }
             Message::SignOut(id) => {
                 self.checks.remove(&id);
@@ -388,15 +399,14 @@ impl Servers {
 
     fn sign_in_ended(
         &mut self,
-        id: ServerId,
+        id: &ServerId,
         number: u64,
         result: Result<(), String>,
     ) -> Vec<Effect> {
-        let sign_in = self.sign_ins.get(&id).filter(|s| s.number == number);
-        let Some(place) = sign_in.map(|sign_in| sign_in.place) else {
+        let is_latest = |sign_in: &SignIn| sign_in.number == number;
+        if !self.sign_ins.get(id).is_some_and(is_latest) {
             return vec![];
-        };
-        self.sign_ins.remove(&id);
+        }
         let is_signed_in = result.is_ok();
         if let Err(error) = result {
             let check = Check {
@@ -406,25 +416,28 @@ impl Servers {
             };
             self.checks.insert(id.clone(), check);
         }
-        vec![Effect::SignInEnded(SignInEnd {
-            server: id,
-            place,
-            is_signed_in,
-        })]
+        self.end_sign_in(id, is_signed_in)
     }
 
     /// `place`: only if it was started there.
     fn cancel_sign_in(&mut self, id: &ServerId, place: Option<Place>) -> Vec<Effect> {
         let started = self.sign_ins.get(id).map(|sign_in| sign_in.place);
-        let Some(started) = started.filter(|started| place.is_none_or(|p| p == *started)) else {
+        if place.is_some() && place != started {
             return vec![];
-        };
-        self.sign_ins.remove(id);
-        vec![Effect::SignInEnded(SignInEnd {
-            server: id.clone(),
-            place: started,
-            is_signed_in: false,
-        })]
+        }
+        self.end_sign_in(id, false)
+    }
+
+    /// Stops waiting, if it still does.
+    fn end_sign_in(&mut self, id: &ServerId, is_signed_in: bool) -> Vec<Effect> {
+        let ended = self.sign_ins.remove(id).map(|sign_in| {
+            Effect::SignInEnded(SignInEnd {
+                server: id.clone(),
+                place: sign_in.place,
+                is_signed_in,
+            })
+        });
+        Vec::from_iter(ended)
     }
 
     fn remove(&mut self, settings: &mut Settings) -> Vec<Effect> {
@@ -554,11 +567,11 @@ impl Servers {
             let Some((before, now)) = before.zip(settings.mcp_server(&id)) else {
                 continue;
             };
-            let signs_in = before.sign_in_url().is_some();
+            let target = sign_in_target(&before);
             if before.transport != now.transport {
                 effects.extend(self.cancel_sign_in(&id, None));
             }
-            if signs_in && sign_in_target(&before) != sign_in_target(now) {
+            if target.is_some() && target != sign_in_target(now) {
                 effects.push(Effect::ForgetSignIn(id, now.name.clone()));
             }
         }
@@ -711,15 +724,17 @@ impl Servers {
                 else {
                     return Task::none();
                 };
-                let (task, handle) = Task::stream(sign_in_with(services, id, number)).abortable();
+                let (task, handle) =
+                    Task::stream(sign_in_with(mcp, services.opener.clone(), id, number))
+                        .abortable();
                 sign_in.work = Some(handle.abort_on_drop());
                 task
             }
             // By the app.
             Effect::SignInEnded(_) => Task::none(),
-            Effect::SignOut(id) => failed_sign_out(async move { mcp.sign_out(&id).await }, None),
+            Effect::SignOut(id) => sign_out_task(async move { mcp.sign_out(&id).await }, None),
             Effect::ForgetSignIn(id, name) => {
-                failed_sign_out(async move { mcp.forget_sign_in(&id).await }, Some(name))
+                sign_out_task(async move { mcp.forget_sign_in(&id).await }, Some(name))
             }
             Effect::LoadSignIns => Task::future(async move { mcp.load_sign_ins().await }).discard(),
             Effect::Copy(text) => iced::clipboard::write(text).discard(),
@@ -788,14 +803,12 @@ impl Servers {
 
 /// What tokens are for.
 fn sign_in_target(server: &McpServer) -> Option<(&str, Option<&str>)> {
-    let Transport::Http { client, .. } = &server.transport else {
-        return None;
-    };
-    Some((server.sign_in_url()?, client.id.as_deref()))
+    let (url, client) = server.sign_in_client()?;
+    Some((url, client.id.as_deref()))
 }
 
-/// Tells only if it fails. `name`: of a server the error is not shown at.
-fn failed_sign_out(
+/// Tells only if it fails. `name`: shown before the error.
+fn sign_out_task(
     signed_out: impl Future<Output = Result<(), String>> + Send + 'static,
     name: Option<String>,
 ) -> Task<Message> {
@@ -852,21 +865,17 @@ async fn store_secrets(services: Services, all: Vec<(ServerId, Secrets)>) -> Res
 
 /// Dropping the stream cancels the sign-in.
 fn sign_in_with(
-    services: Services,
+    mcp: Mcp,
+    opener: Arc<dyn Opener>,
     id: ServerId,
     number: u64,
 ) -> impl futures::Stream<Item = Message> + Send {
     async_stream::stream! {
-        let result = match services.mcp.sign_in(&id).await {
+        let result = match mcp.sign_in(&id).await {
             Ok(sign_in) => {
                 let url = sign_in.url().to_owned();
                 yield Message::SignInOpened(id.clone(), number, url.clone());
-                // Not awaited: it may block until the browser exits.
-                tokio::spawn(async move {
-                    if !services.open_url(&url).await {
-                        tracing::warn!("cannot open the browser");
-                    }
-                });
+                open_in_background(opener, url);
                 sign_in.finish().await
             }
             Err(error) => Err(error),
