@@ -396,7 +396,7 @@ impl Body {
 
     /// Anthropic: no credit, or a monthly limit of the account or the user.
     fn names_spend_limit(&self) -> bool {
-        self.code.contains("enforced_spend_limit")
+        self.code.contains("spend_limit_reached")
             || self.mentions(&["credit balance is too low", "api usage limits"])
     }
 
@@ -454,6 +454,7 @@ fn status_of_code(code: &str) -> Option<u16> {
     [
         ("rate_limit", 429),
         ("model_not_found", 404),
+        ("not_found_error", 404),
         ("permission", 403),
         ("overloaded", 503),
         ("authentication", 401),
@@ -550,13 +551,33 @@ mod tests {
             ("rate_limit_error", ErrorKind::RateLimited),
             ("billing_error", ErrorKind::Quota(Quota::Balance)),
             ("request_too_large", ErrorKind::ContextTooLong),
+            ("not_found_error", ErrorKind::ModelNotFound),
             ("api_error", ErrorKind::Server),
             ("timeout_error", ErrorKind::Server),
             ("new_error", ErrorKind::Server),
         ] {
-            let body = format!(r#"{{"type":"error","error":{{"type":"{code}","message":"m"}}}}"#);
+            let body =
+                format!(r#"{{"type":"error","error":{{"type":"{code}","message":"model: m"}}}}"#);
             let failure = classify_response(PresetId::Anthropic, None, None, &body, NOW);
             assert_eq!(failure.error.kind, kind, "{code}");
+        }
+    }
+
+    #[test]
+    fn anthropic_spend_limits() {
+        for code in [
+            "enforced_spend_limit_reached",
+            "contract_spend_limit_reached",
+        ] {
+            let body = format!(
+                r#"{{"error":{{"type":"rate_limit_error","message":"m","details":{{"error_code":"{code}"}}}}}}"#
+            );
+            let failure = respond(PresetId::Anthropic, 429, &[], &body);
+            assert_eq!(
+                failure.error.kind,
+                ErrorKind::Quota(Quota::Balance),
+                "{code}"
+            );
         }
     }
 

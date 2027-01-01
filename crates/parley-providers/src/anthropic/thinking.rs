@@ -61,7 +61,8 @@ fn is_redacted(block: &Value) -> bool {
 
 /// Takes all thinking out of a request whose thinking blocks were rejected;
 /// `false` if sending it again would not help. Anthropic ties the blocks to
-/// everything before them. The docs say to recognize this by the message.
+/// everything before them. The docs say to recognize this by the message; a
+/// signature that is invalid for another reason is handled alike.
 pub(crate) fn remove_rejected(failure: &ProviderError, messages: &mut [ChatMessage]) -> bool {
     let message = failure.provider_message.as_deref().unwrap_or_default();
     failure.status == Some(400)

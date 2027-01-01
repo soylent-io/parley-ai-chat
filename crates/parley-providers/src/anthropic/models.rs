@@ -109,6 +109,8 @@ pub(crate) fn known_capabilities(model: &str) -> Capabilities {
         None | Some((_, (..=3, ..=6))) => (&[], &[]),
         Some((_, (..=3, _) | (4, ..=5))) => (&[Enabled, Disabled], &[]),
         Some((_, (4, 6))) => (&[Adaptive, Enabled, Disabled], &[Low, Medium, High, Max]),
+        // Mythos Preview.
+        Some(("mythos", (u32::MAX, _))) => (&[Adaptive], &[Low, Medium, High, Max]),
         Some((_, (4, _)) | ("opus" | "sonnet", (5, 0)) | ("haiku", (5, _))) => {
             (&[Adaptive, Disabled], &all)
         }
@@ -120,6 +122,7 @@ pub(crate) fn known_capabilities(model: &str) -> Capabilities {
         images: true,
         pdf: true,
         temperature: family.is_none_or(|(_, version)| version < (4, 7)),
+        temperature_with_thinking: false,
         max_temperature: Some(1.0),
         ..Capabilities::default()
     };
@@ -186,7 +189,12 @@ mod tests {
         let budgets = [Off, Low, Medium, High];
         for (model, reasoning, temperature, by_default) in [
             ("claude-fable-5-2", &all[..], false, true),
-            ("claude-mythos-preview", &all, false, true),
+            (
+                "claude-mythos-preview",
+                &[Low, Medium, High, Max],
+                false,
+                true,
+            ),
             ("claude-opus-5-6", &all, false, true),
             ("claude-opus-5-5", &all, false, true),
             ("claude-opus-5", &with_off, false, true),

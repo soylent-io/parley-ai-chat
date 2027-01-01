@@ -66,6 +66,23 @@ async fn thinking_in_the_body() {
     }
 }
 
+/// genai would read an effort from the end of the first, and cut the second.
+#[tokio::test]
+async fn model_ids_stay_whole() {
+    for (model, effort, thinking) in [
+        ("claude-haiku-4-5-high", None, Value::Null),
+        ("claude-opus-5-max", Some(Off), json!({"type": "disabled"})),
+        ("a::claude-haiku-4-5", None, Value::Null),
+    ] {
+        let mut request = question(model);
+        request.params.reasoning = effort;
+        let body = body(request).await;
+        assert_eq!(body["model"], model);
+        assert_eq!(body["thinking"], thinking, "{model}");
+        assert_eq!(body.get("output_config"), None, "{model}");
+    }
+}
+
 #[tokio::test]
 async fn temperature_system_and_max_tokens() {
     let request = |model| ChatRequest {
@@ -133,7 +150,7 @@ async fn thinking_blocks_of_a_reply() {
         ),
         (
             fixture!("anthropic/two_blocks.sse"),
-            vec!["One.", "Two."],
+            vec!["One.", "\n\nTwo."],
             vec![block("One.", "c2lnMQ=="), block("Two.", "c2lnMg==")],
         ),
         (

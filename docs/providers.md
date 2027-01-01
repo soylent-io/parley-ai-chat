@@ -66,7 +66,7 @@ Only in the OS keychain, as service `io.soylent.parley` with the endpoint's `id`
 
 - effort words at the end of a model id and `x::` prefixes are cut off (`options::keep_model_id`),
 - blocked Gemini prompts and errors within Ollama replies are lost (`events::NoteFrame`),
-- thinking, effort and temperature of Claude models follow from tables of model names, so Parley sends them as extra body fields (`anthropic::options`),
+- thinking and effort of Claude models follow from tables of model names, so Parley sends them as extra body fields (`anthropic::options`); the temperature still passes such a table,
 - a reply cut off early looks complete for Gemini and Ollama (`events::EventMapper`),
 - its log output contains response bodies and stays off, whatever `RUST_LOG` says.
 

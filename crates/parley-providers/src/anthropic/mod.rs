@@ -1,8 +1,8 @@
 //! What is specific to Anthropic's Messages API.
 //!
-//! genai derives thinking, effort and temperature from tables of model names.
-//! Parley takes them from the models list instead and sends them as extra body
-//! fields, so that new models work without a new genai.
+//! genai derives thinking and effort from tables of model names. Parley takes
+//! them from the models list instead and sends them as extra body fields, so
+//! that new models work without a new genai.
 
 pub(crate) mod models;
 pub(crate) mod options;

@@ -4,7 +4,6 @@ use parley_core::llm::{Capabilities, Params, ReasoningEffort, ThinkingType};
 use serde_json::{Map, Value, json};
 
 use super::models::thinks_by_default;
-use crate::options::genai_cuts_id;
 
 /// The smallest thinking budget the API accepts.
 const MIN_BUDGET: u32 = 1024;
@@ -26,18 +25,18 @@ pub(crate) fn anthropic_options(
 
     let adaptive = accepts(ThinkingType::Adaptive);
     let summarized = json!({"type": "adaptive", "display": "summarized"});
-    let (thinking, thinks) = match params.reasoning {
+    let thinking = match params.reasoning {
         // Otherwise the model would think without showing it.
-        None if adaptive && thinks_by_default(model) => (summarized, true),
+        None if adaptive && thinks_by_default(model) => summarized,
         Some(ReasoningEffort::Off) if accepts(ThinkingType::Disabled) => {
-            (json!({"type": "disabled"}), false)
+            json!({"type": "disabled"})
         }
         Some(ReasoningEffort::Off) if accepts(ThinkingType::BetweenTools) => {
-            (json!({"type": "between_tools"}), false)
+            json!({"type": "between_tools"})
         }
         Some(effort) if adaptive && effort != ReasoningEffort::Off => {
             extra.insert("output_config".into(), json!({"effort": effort}));
-            (summarized, true)
+            summarized
         }
         Some(effort) if accepts(ThinkingType::Enabled) => {
             let budget = match effort {
@@ -51,19 +50,12 @@ pub(crate) fn anthropic_options(
             let budget = budget
                 .min(needed.saturating_sub(MIN_BUDGET))
                 .max(MIN_BUDGET);
-            (json!({"type": "enabled", "budget_tokens": budget}), true)
+            json!({"type": "enabled", "budget_tokens": budget})
         }
-        _ => (Value::Null, false),
+        _ => Value::Null,
     };
     if !thinking.is_null() {
         extra.insert("thinking".into(), thinking);
-    }
-    if thinks {
-        // Models that accept one do so only without thinking.
-        params.temperature = None;
-    }
-    if genai_cuts_id(model, false) {
-        extra.insert("model".into(), model.into());
     }
     extra
 }
@@ -74,14 +66,12 @@ mod tests {
     use super::*;
     use ReasoningEffort::{High, Low, Max, Medium, Off, XHigh};
 
-    fn built(model: &str, reasoning: Option<ReasoningEffort>) -> (Params, Map<String, Value>) {
+    fn built(model: &str, reasoning: Option<ReasoningEffort>) -> Map<String, Value> {
         let mut params = Params {
-            temperature: Some(0.5),
             reasoning,
             ..Params::default()
         };
-        let extra = anthropic_options(&mut params, &known_capabilities(model), model);
-        (params, extra)
+        anthropic_options(&mut params, &known_capabilities(model), model)
     }
 
     #[test]
@@ -130,18 +120,8 @@ mod tests {
             // Cannot think.
             ("claude-3-haiku-20240307", None, json!({})),
         ] {
-            let (_, sent) = built(model, effort);
+            let sent = built(model, effort);
             assert_eq!(Value::Object(sent), extra, "{model} {effort:?}");
-        }
-    }
-
-    #[test]
-    fn temperature_only_without_thinking() {
-        for (effort, expected) in [(None, Some(0.5)), (Some(Off), Some(0.5)), (Some(Low), None)] {
-            for model in ["claude-haiku-4-5", "claude-opus-4-6"] {
-                let (params, _) = built(model, effort);
-                assert_eq!(params.temperature, expected, "{model} {effort:?}");
-            }
         }
     }
 
@@ -177,18 +157,6 @@ mod tests {
             let sent = extra.get("thinking");
             let sent = sent.and_then(|thinking| thinking["budget_tokens"].as_u64());
             assert_eq!(sent, budget, "{effort:?} {limit:?}");
-        }
-    }
-
-    #[test]
-    fn model_ids_that_genai_would_cut() {
-        for (model, expected) in [
-            ("claude-x-high", Some("claude-x-high")),
-            ("a::claude-opus-5-6", Some("a::claude-opus-5-6")),
-            ("claude-opus-5-6", None),
-        ] {
-            let (_, extra) = built(model, None);
-            assert_eq!(extra.get("model").and_then(Value::as_str), expected);
         }
     }
 }

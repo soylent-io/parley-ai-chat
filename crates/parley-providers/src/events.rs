@@ -76,6 +76,8 @@ pub(crate) struct EventMapper {
     signature: Option<String>,
     /// Bytes of thinking so far.
     thought: usize,
+    /// Anthropic signs each block at its end; the next one is a new paragraph.
+    block_ended: bool,
 }
 
 impl EventMapper {
@@ -84,6 +86,7 @@ impl EventMapper {
             preset,
             signature: None,
             thought: 0,
+            block_ended: false,
         }
     }
 
@@ -94,9 +97,15 @@ impl EventMapper {
             }
             ChatStreamEvent::ReasoningChunk(chunk) if !chunk.content.is_empty() => {
                 self.thought += chunk.content.len();
-                Step::Event(ChatEvent::ThinkingDelta(chunk.content))
+                let text = if std::mem::take(&mut self.block_ended) {
+                    format!("\n\n{}", chunk.content)
+                } else {
+                    chunk.content
+                };
+                Step::Event(ChatEvent::ThinkingDelta(text))
             }
             ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
+                self.block_ended = self.is_anthropic() && self.thought > 0;
                 self.signature = Some(chunk.content);
                 Step::Nothing
             }
@@ -123,7 +132,7 @@ impl EventMapper {
             None => StopReason::EndTurn,
         };
         let mut events = Vec::with_capacity(3);
-        if info(self.preset).protocol == Protocol::Anthropic {
+        if self.is_anthropic() {
             let content = end.captured_content.unwrap_or_default();
             let blocks = thinking::blocks(content, self.thought);
             events.extend((!blocks.is_empty()).then_some(ChatEvent::ThinkingBlocks(blocks)));
@@ -133,6 +142,10 @@ impl EventMapper {
         events.extend(end.captured_usage.map(|u| ChatEvent::Usage(usage(&u))));
         events.push(ChatEvent::Done { stop_reason });
         Step::End(events)
+    }
+
+    fn is_anthropic(&self) -> bool {
+        info(self.preset).protocol == Protocol::Anthropic
     }
 
     fn closed_early(&self, usage: Option<&GenaiUsage>) -> bool {

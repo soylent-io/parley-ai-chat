@@ -46,7 +46,8 @@ pub type ApiKey = Redacted<String>;
 ///
 /// **Retries:** short rate limits, overload, server errors and failed
 /// connections are retried at most twice, and only while no event has been
-/// yielded, so text is never duplicated. Callers need not retry themselves.
+/// yielded, so text is never duplicated. Callers need not retry themselves. Once
+/// more, a request whose earlier thinking is rejected is sent without it.
 #[async_trait::async_trait]
 pub trait ChatProtocol: Send + Sync {
     /// What `model` supports: from the last [`models`](Self::models) call, else
@@ -103,7 +104,7 @@ pub enum Part {
     /// protocol decides whether to send it.
     Thinking {
         text: String,
-        /// From [`ChatEvent::ThinkingSignature`].
+        /// From [`ChatEvent::ThinkingSignature`] or [`ChatEvent::ThinkingBlocks`].
         signature: Option<String>,
         /// The provider returned this block encrypted; `signature` has all of it.
         redacted: bool,
@@ -150,17 +151,21 @@ const MAX_TEMPERATURE: f32 = 2.0;
 /// dropped, the others clamped.
 pub fn effective_params(params: &Params, capabilities: &Capabilities) -> Params {
     let max_tokens = capabilities.max_output_tokens.unwrap_or(u32::MAX);
+    let reasoning = params
+        .reasoning
+        .and_then(|effort| clamp_effort(effort, &capabilities.reasoning));
+    let thinks = reasoning.is_some_and(|effort| effort != ReasoningEffort::Off);
+    let accepts_temperature =
+        capabilities.temperature && (capabilities.temperature_with_thinking || !thinks);
     Params {
         temperature: params
             .temperature
-            .filter(|t| capabilities.temperature && t.is_finite())
+            .filter(|t| accepts_temperature && t.is_finite())
             .map(|t| t.min(capabilities.temperature_limit()).max(0.0)),
         max_tokens: params
             .max_tokens
             .map(|tokens| tokens.min(max_tokens).max(1)),
-        reasoning: params
-            .reasoning
-            .and_then(|effort| clamp_effort(effort, &capabilities.reasoning)),
+        reasoning,
     }
 }
 
@@ -246,6 +251,8 @@ pub struct Capabilities {
     pub images: bool,
     pub pdf: bool,
     pub temperature: bool,
+    /// Also when a reasoning effort is set.
+    pub temperature_with_thinking: bool,
     pub max_temperature: Option<f32>,
     /// `false`: the system prompt is sent as part of the first user message.
     pub system_prompt: bool,
@@ -272,6 +279,7 @@ impl Default for Capabilities {
             images: false,
             pdf: false,
             temperature: true,
+            temperature_with_thinking: true,
             max_temperature: None,
             system_prompt: true,
             reasoning: BTreeSet::new(),
@@ -400,6 +408,21 @@ mod tests {
             ),
         ] {
             assert_eq!(effective_params(&stored, capabilities), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn temperature_without_thinking_only() {
+        let capabilities = Capabilities {
+            temperature_with_thinking: false,
+            reasoning: [Off, Low].into(),
+            ..Capabilities::default()
+        };
+        for (effort, temperature) in [(None, Some(0.5)), (Some(Off), Some(0.5)), (Some(Low), None)]
+        {
+            let stored = params(Some(0.5), None, effort);
+            let expected = params(temperature, None, effort);
+            assert_eq!(effective_params(&stored, &capabilities), expected);
         }
     }
 

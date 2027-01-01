@@ -4,7 +4,7 @@ use iced::Widget;
 use iced::widget::{Row, column, container, row, slider, text_input};
 use iced::{Alignment, Element};
 use parley_core::chat::Target;
-use parley_core::llm::{Params, ReasoningEffort, effective_params};
+use parley_core::llm::{Capabilities, Params, ReasoningEffort, effective_params};
 use parley_providers::preset::prefers_default_temperature;
 
 use super::map_events::without_shortcuts;
@@ -48,7 +48,7 @@ pub fn view<'a>(
         effective.temperature.is_some() && model.is_some_and(prefers_default_temperature);
     column![
         controls,
-        unsupported(params, effective, model).map(small),
+        unsupported(params, effective, &capabilities, model).map(small),
         discouraged.then(|| small("Gemini 3 recommends the default temperature")),
     ]
     .spacing(STYLE.spacing / 2.0)
@@ -161,11 +161,23 @@ fn effort_name(effort: ReasoningEffort) -> &'static str {
 }
 
 /// Which stored values the model ignores.
-fn unsupported(params: Params, effective: Params, model: Option<&str>) -> Option<String> {
+fn unsupported(
+    params: Params,
+    effective: Params,
+    capabilities: &Capabilities,
+    model: Option<&str>,
+) -> Option<String> {
     let temperature = params
         .temperature
         .filter(|_| effective.temperature.is_none())
-        .map(|value| format!("temperature {value:.1}"));
+        .map(|value| {
+            let when = if capabilities.temperature {
+                " with reasoning"
+            } else {
+                ""
+            };
+            format!("temperature {value:.1}{when}")
+        });
     let reasoning = params
         .reasoning
         .filter(|_| effective.reasoning.is_none())
@@ -178,6 +190,32 @@ fn unsupported(params: Params, effective: Params, model: Option<&str>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignored_values_are_named() {
+        let params = Params {
+            temperature: Some(0.3),
+            reasoning: Some(ReasoningEffort::High),
+            ..Params::default()
+        };
+        let thinking = Capabilities {
+            temperature_with_thinking: false,
+            reasoning: [ReasoningEffort::High].into(),
+            ..Capabilities::default()
+        };
+        let neither = Capabilities {
+            temperature: false,
+            ..Capabilities::default()
+        };
+        for (capabilities, expected) in [
+            (thinking, "temperature 0.3 with reasoning"),
+            (neither, "temperature 0.3, reasoning high"),
+        ] {
+            let effective = effective_params(&params, &capabilities);
+            let text = unsupported(params, effective, &capabilities, Some("m"));
+            assert_eq!(text, Some(format!("Not supported by m: {expected}")));
+        }
+    }
 
     #[test]
     fn typed_numbers() {

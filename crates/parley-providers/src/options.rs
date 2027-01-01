@@ -112,12 +112,17 @@ pub(crate) fn chat_options(
         }
         PresetId::Ollama => effort.map(|e| ollama_effort(e, &capabilities.reasoning)),
         PresetId::Groq | PresetId::Custom => effort.map(genai_effort),
-        PresetId::Anthropic => None,
+        // Else genai would read one from the end of the model id. What it sends
+        // for this is replaced by `anthropic_options`.
+        PresetId::Anthropic => Some(GenaiEffort::Zero),
     };
     if has_think_tags(preset.id, &request.model) {
         extra.insert("reasoning_format".into(), "parsed".into());
     }
-    if preset.protocol == Protocol::OpenAiCompatible {
+    if matches!(
+        preset.protocol,
+        Protocol::OpenAiCompatible | Protocol::Anthropic
+    ) {
         extra.extend(keep_model_id(&request.model, genai_effort.is_some()));
     }
     if let Some(effort) = genai_effort {
@@ -130,23 +135,14 @@ pub(crate) fn chat_options(
 }
 
 /// genai cuts `x::` off the start of a model id and, if no effort is set, an
-/// effort word off its end (`qwen/qwen3-max`). `model` in the extra body
-/// overrides both.
-pub(crate) fn genai_cuts_id(model: &str, has_effort: bool) -> bool {
-    model.contains("::") || has_effort_suffix(model, has_effort)
-}
-
-fn has_effort_suffix(model: &str, has_effort: bool) -> bool {
-    !has_effort && GenaiEffort::from_model_name(model).0.is_some()
-}
-
-/// Also takes out the effort that genai reads from the end of the id.
+/// effort word off its end (`qwen/qwen3-max`). The extra body overrides both.
 fn keep_model_id(model: &str, has_effort: bool) -> Map<String, Value> {
     let mut extra = Map::new();
-    if has_effort_suffix(model, has_effort) {
+    let has_suffix = !has_effort && GenaiEffort::from_model_name(model).0.is_some();
+    if has_suffix {
         extra.insert("reasoning_effort".into(), Value::Null);
     }
-    if genai_cuts_id(model, has_effort) {
+    if has_suffix || model.contains("::") {
         extra.insert("model".into(), model.into());
     }
     extra
