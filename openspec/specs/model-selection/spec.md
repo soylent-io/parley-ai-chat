@@ -7,7 +7,7 @@ Lets the user choose, per chat session, which endpoint and model answer and with
 ## Requirements
 
 ### Requirement: Per-session endpoint and model
-The message bar SHALL show the open session's endpoint and model and let the user change both. The model field SHALL filter the endpoint's models as the user types and SHALL accept a model id that is not listed. A change SHALL be saved to the session and apply from the next message; a reply in progress MUST finish with the model it started with.
+The message bar SHALL show the open session's endpoint and model and let the user change both. The model field SHALL filter the endpoint's models as the user types and SHALL accept a model id that is not listed. A change SHALL be saved to the session and apply from the next message; a reply in progress, including all its tool steps, MUST finish with the model it started with.
 
 #### Scenario: Switch model mid-session
 - **WHEN** the user switches a session from one model to another and sends a message
@@ -20,6 +20,10 @@ The message bar SHALL show the open session's endpoint and model and let the use
 #### Scenario: Typed model id
 - **WHEN** the user types a model id the endpoint did not list and confirms
 - **THEN** the session uses that id and the picker marks it as not listed
+
+#### Scenario: Switch during a tool turn
+- **WHEN** the user switches the model while a tool turn waits for approval
+- **THEN** the remaining steps of that turn use the old model and the next user message uses the new one
 
 ### Requirement: Model list cache
 Each endpoint's model list and model capabilities SHALL be cached locally and refreshed when older than 24 hours, when the user presses refresh, and after the endpoint's URL, key or region changes. A failed refresh MUST keep the previous list and show when it was last updated.
@@ -57,3 +61,10 @@ Settings SHALL hold a default endpoint, model and parameters for new sessions. A
 #### Scenario: Default parameters
 - **WHEN** the default reasoning effort is High and the user creates a session
 - **THEN** the new session's reasoning effort is High
+
+### Requirement: Tool support marks
+Models that support tools SHALL be marked in the list; picking a model without tool support while the session has tools available SHALL be allowed and marked "No tools".
+
+#### Scenario: Model without tools
+- **WHEN** the session has tools available and the user picks a model without tool support
+- **THEN** the picker marks the model "No tools" and the switch is allowed
