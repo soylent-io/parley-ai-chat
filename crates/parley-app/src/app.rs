@@ -3167,11 +3167,11 @@ mod tests {
     fn touch_ends_the_resize() {
         use iced::touch::{Event, Finger};
         let position = Point::new(300.0, 10.0);
-        let id = Finger(0);
+        let (id, time) = (Finger(0), None);
         for (event, expected) in [
-            (Event::FingerMoved { id, position }, Resize::To(300.0)),
-            (Event::FingerLifted { id, position }, Resize::End),
-            (Event::FingerLost { id, position }, Resize::End),
+            (Event::FingerMoved { id, position, time }, Resize::To(300.0)),
+            (Event::FingerLifted { id, position, time }, Resize::End),
+            (Event::FingerLost { id, position, time }, Resize::End),
         ] {
             let status = iced::event::Status::Ignored;
             let message = on_resize_event(iced::Event::Touch(event), status, window::Id::unique());

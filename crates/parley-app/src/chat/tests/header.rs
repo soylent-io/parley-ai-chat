@@ -263,13 +263,18 @@ async fn enter_chooses_the_offered_model() {
         }
         let enter = simulator::press_key(iced::keyboard::key::Named::Enter, None);
         let messages = screen.show(&f.app, f.window, None, field, [enter]);
-        let last = messages.last();
-        assert!(
-            matches!(last, Some(Message::Chat(Action::Pick(Pick::Model(id)))) if id == expected),
-            "{messages:?}"
-        );
+        let [
+            ..,
+            Message::Chat(Action::Pick(Pick::Model(id))),
+            Message::Models(Models::Closed(Place::Chat)),
+        ] = &messages[..]
+        else {
+            panic!("{messages:?}");
+        };
+        assert_eq!(id, expected);
         f.send_all(messages);
         assert_eq!(f.model(), Some(expected));
+        assert_eq!(f.app.models().typed(Place::Chat), None);
     }
 }
 
