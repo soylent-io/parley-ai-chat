@@ -4,7 +4,7 @@ Ordered list of OpenSpec changes. Implement in table order (numbers are stable I
 
 Status legend: ⬜ not started · ⏳ in progress · ✅ done
 
-**Current target: M4** (changes 17–21) and 22, moved by the maintainer on 2027-01-01; M3 is done. Also 6, approved by the maintainer on 2027-01-01 without live tests for now. Stop when they are merged; 12, 16 and 23 wait until the maintainer moves the target.
+**Current target: M4** (changes 17–21) and 22, moved by the maintainer on 2027-01-01; M3 is done. Also 6, approved by the maintainer on 2027-01-01 without live tests for now, and 16, added by the maintainer on 2027-01-01: taken from Lurky (`a8e21e1`, with the macOS signing checks of `e4659e1`), starts when 18 is merged. Stop when they are merged; 12 and 23 wait until the maintainer moves the target.
 
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
