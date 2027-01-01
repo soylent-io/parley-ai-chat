@@ -519,21 +519,26 @@ impl ToolRegistry for Mcp {
         let offered = self.0.state().offered(name, origin);
         let (id, tool, identity) = offered
             .ok_or_else(|| ToolError::Failed(format!("Not run: {name} was changed or removed")))?;
-        let ready = self.0.ready(&id, Some(&identity), CALL_START_LIMIT).await;
-        let (caller, server) = ready?;
-        let result = caller.call(&server.name, tool, input, server.timeout());
-        match result.await {
-            Ok(output) => {
-                self.0.accepted(&id);
-                Ok(output)
-            }
-            Err(CallError::Failed(error)) => Err(error.into()),
-            Err(CallError::SignIn(challenge)) => {
-                self.0.challenged(&id, challenge);
-                Err(ToolError::SignInRequired(SignInWanted {
-                    server: id,
-                    name: server.name,
-                }))
+        loop {
+            let ready = self.0.ready(&id, Some(&identity), CALL_START_LIMIT).await;
+            let (caller, server) = ready?;
+            let (tool, input) = (tool.clone(), input.clone());
+            let result = caller.call(&server.name, tool, input, server.timeout());
+            match result.await {
+                Ok(output) => {
+                    self.0.accepted(&id);
+                    return Ok(output);
+                }
+                Err(CallError::Failed(error)) => return Err(error.into()),
+                // The user may have signed in since: that connection is over.
+                Err(CallError::SignIn(_)) if !self.0.is_current(&id, &caller) => {}
+                Err(CallError::SignIn(challenge)) => {
+                    self.0.challenged(&id, challenge);
+                    return Err(ToolError::SignInRequired(SignInWanted {
+                        server: id,
+                        name: server.name,
+                    }));
+                }
             }
         }
     }
@@ -809,6 +814,14 @@ impl Inner {
             Ok(Err(_)) => Err(format!("{name} was removed").into()),
             Err(_) => Err(format!("{name} did not start in {} s", limit.as_secs()).into()),
         }
+    }
+
+    /// Whether calls of the server still go there.
+    fn is_current(&self, id: &ServerId, caller: &Arc<dyn Call>) -> bool {
+        let mut state = self.state();
+        state.entry(id).is_some_and(|entry| {
+            matches!(&*entry.status.borrow(), Status::Running(now) if Arc::ptr_eq(now, caller))
+        })
     }
 
     /// The server wants a sign-in.

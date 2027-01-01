@@ -757,6 +757,7 @@ async fn sign_in_and_out() {
         server: id.clone(),
         place: Place::Settings,
         is_signed_in: true,
+        error: None,
     };
     assert_eq!(h.ended, [end]);
     assert!(!h.finds("Waiting for the browser…"));

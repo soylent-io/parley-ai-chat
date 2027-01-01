@@ -13,6 +13,9 @@ use crate::secrets::testing::Keychain;
 /// What the next start gives; without one it works.
 #[derive(Default)]
 struct World {
+    /// A call that takes one is refused once [`Self::refuse`] tells it.
+    refusals: Mutex<Vec<()>>,
+    refuse: Notify,
     failures: Mutex<VecDeque<Failure>>,
     starts: Mutex<Vec<(ServerId, Instant)>>,
     stops: Mutex<usize>,
@@ -32,7 +35,7 @@ struct FakeLink {
 }
 
 #[derive(Default)]
-struct FakeCaller(AtomicBool);
+struct FakeCaller(AtomicBool, Arc<World>);
 
 #[async_trait::async_trait]
 impl Connect for Fake {
@@ -53,7 +56,7 @@ impl Connect for Fake {
         Ok(Box::new(FakeLink {
             world: world.clone(),
             identity: server.identity(),
-            caller: Arc::default(),
+            caller: Arc::new(FakeCaller(AtomicBool::default(), world.clone())),
         }))
     }
 }
@@ -96,6 +99,11 @@ impl Call for FakeCaller {
         _input: Value,
         _limit: Duration,
     ) -> Result<ToolOutput, CallError> {
+        let is_refused = self.1.refusals.lock().unwrap().pop().is_some();
+        if is_refused {
+            self.1.refuse.notified().await;
+            return Err(CallError::SignIn(Challenge::default()));
+        }
         Ok(ToolOutput::text(format!("{server}: {tool}")))
     }
 }
@@ -643,4 +651,32 @@ async fn output_is_told_once_until_read() {
     assert_eq!(mcp.output(&files.id), ["1", "2"]);
     output.push("3".into());
     assert_eq!(told().await, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_counts_only_for_the_current_connection() {
+    let (mcp, world, _events) = setup();
+    mcp.configure(&[server("x")]);
+    mcp.prepare(&chat()).await;
+    let name = names(&mcp, &chat())[0].clone();
+    let refuse = || world.refusals.lock().unwrap().push(());
+
+    refuse();
+    let called = call(&mcp, &name);
+    let restarted = async {
+        while !world.refusals.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        mcp.restart(&"x".into()).await.unwrap();
+        world.refuse.notify_one();
+    };
+    let (called, ()) = tokio::join!(called, restarted);
+    assert_eq!(called, Ok(ToolOutput::text("x: a")));
+    assert_eq!(mcp.status(&"x".into()), ServerStatus::Running);
+
+    refuse();
+    world.refuse.notify_one();
+    let refused = call(&mcp, &name).await;
+    assert_eq!(refused, Err("Sign-in required for x".into()));
+    assert_eq!(mcp.status(&"x".into()), ServerStatus::SignInRequired);
 }

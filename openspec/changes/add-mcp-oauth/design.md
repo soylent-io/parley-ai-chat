@@ -50,7 +50,7 @@ Tokens never appear in logs or errors: `Redacted`, logs of `rmcp::transport` are
 ### Refresh and re-auth
 - `AuthClient` refreshes before expiry and after a 401 with a challenge. After one without a challenge the user signs in. A rejected refresh (`invalid_grant`) clears the credentials; `invalid_client` (many servers forget registrations) also asks for a sign-in. Other failures are passing.
 - If no metadata is found for stored credentials, the connection fails for now and the credentials stay.
-- `ToolError::SignInRequired` for a 401 during a call → the call is held: the card shows "Sign in to <server>" with **Sign in** / **Skip**. After a successful sign-in, also one started in Settings, the call runs; Skip or a failed or cancelled sign-in returns `is_error` "Sign-in required for <server>". The held call did not run, so for Stop it is like one that waits for approval (change 17).
+- `ToolError::SignInRequired` for a 401 during a call → the call is held: the card shows "Sign in to <server>" with **Sign in** / **Skip**. After a successful sign-in, also one started in Settings, the call runs; Skip or a failed or cancelled sign-in returns `is_error` "Sign-in required for <server>", with the reason if it failed. The held call did not run, so for Stop it is like one that waits for approval (change 17).
 - 403 `insufficient_scope` → the same prompt, requesting the union of granted and challenged scopes. At most 2 sign-ins per call, then the error result.
 - A successful sign-in restarts the connection. Calls of other chats that run on it end with "may have run".
 

@@ -30,9 +30,11 @@ impl SignIn {
         let (granted, browser) = self.flow.finish().await?;
         let result = match granted {
             Ok(granted) => {
-                self.mcp
-                    .signed_in(&self.server, &self.handle, granted)
-                    .await
+                let (mcp, server, handle) = (self.mcp, self.server, self.handle);
+                // Too late to cancel: the tokens and the server belong together.
+                let signed_in = async move { mcp.signed_in(&server, &handle, granted).await };
+                let signed_in = tokio::spawn(signed_in).await;
+                signed_in.unwrap_or_else(|error| Err(error.to_string()))
             }
             Err(error) => Err(error),
         };

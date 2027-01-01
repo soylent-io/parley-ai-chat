@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,9 @@ const LIMIT: Duration = Duration::from_secs(30);
 struct Keychain {
     secrets: BTreeMap<String, String>,
     sign_in: Mutex<Option<String>>,
+    /// How long it takes to save an item, and whether that began.
+    save_time: Duration,
+    is_saving: AtomicBool,
 }
 
 impl Keychain {
@@ -54,6 +58,8 @@ impl SecretSource for Keychain {
         _server: &ServerId,
         item: Option<Redacted<String>>,
     ) -> Result<(), String> {
+        self.is_saving.store(true, Ordering::Relaxed);
+        tokio::time::sleep(self.save_time).await;
         *self.sign_in.lock().unwrap() = item.map(|item| item.expose().clone());
         Ok(())
     }
@@ -523,6 +529,24 @@ async fn until_revoked(servers: &Servers) {
         assert!(start.elapsed() < LIMIT);
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_while_the_tokens_are_saved_is_too_late() {
+    let servers = Servers::start(json!({})).await;
+    let server = servers.server();
+    let keychain = Arc::new(Keychain {
+        save_time: Duration::from_millis(200),
+        ..Keychain::default()
+    });
+    let mcp = start(&server, &keychain);
+    let sign_in = mcp.sign_in(&server.id).await.unwrap();
+    tokio::select! {
+        _ = Box::pin(approve(&servers, sign_in)) => panic!("not cancelled"),
+        () = until("saving", || keychain.is_saving.load(Ordering::Relaxed)) => {}
+    }
+    until_running(&mcp, &server).await;
+    assert!(mcp.is_signed_in(&server.id) && keychain.item().is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]

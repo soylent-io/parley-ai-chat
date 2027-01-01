@@ -114,6 +114,8 @@ pub struct SignInEnd {
     pub place: Place,
     /// Else it failed or was cancelled.
     pub is_signed_in: bool,
+    /// Why it failed.
+    pub error: Option<String>,
 }
 
 /// A sign-in that waits for the browser.
@@ -408,7 +410,8 @@ impl Servers {
             return vec![];
         }
         let is_signed_in = result.is_ok();
-        if let Err(error) = result {
+        let error = result.err();
+        if let Some(error) = error.clone() {
             let check = Check {
                 number,
                 work: None,
@@ -416,7 +419,7 @@ impl Servers {
             };
             self.checks.insert(id.clone(), check);
         }
-        self.end_sign_in(id, is_signed_in)
+        self.end_sign_in(id, is_signed_in, error)
     }
 
     /// `place`: only if it was started there.
@@ -425,16 +428,22 @@ impl Servers {
         if place.is_some() && place != started {
             return vec![];
         }
-        self.end_sign_in(id, false)
+        self.end_sign_in(id, false, None)
     }
 
     /// Stops waiting, if it still does.
-    fn end_sign_in(&mut self, id: &ServerId, is_signed_in: bool) -> Vec<Effect> {
+    fn end_sign_in(
+        &mut self,
+        id: &ServerId,
+        is_signed_in: bool,
+        error: Option<String>,
+    ) -> Vec<Effect> {
         let ended = self.sign_ins.remove(id).map(|sign_in| {
             Effect::SignInEnded(SignInEnd {
                 server: id.clone(),
                 place: sign_in.place,
                 is_signed_in,
+                error,
             })
         });
         Vec::from_iter(ended)

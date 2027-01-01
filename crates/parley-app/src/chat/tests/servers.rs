@@ -305,6 +305,10 @@ async fn skipped_declined_or_stopped() {
     answer_sign_in(&page, false);
     f.requested().await;
     assert!(f.sent(1).contains(REFUSED), "{}", f.sent(1));
+    assert!(
+        f.sent(1)
+            .contains("The sign-in was declined: access_denied")
+    );
 
     // Nothing waits for the browser then.
     for stops in [true, false] {

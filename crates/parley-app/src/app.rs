@@ -1275,7 +1275,9 @@ impl App {
 
     /// Calls may have waited for it. The browser is in front: comes back.
     fn sign_in_ended(&mut self, end: &servers::SignInEnd) -> Vec<Effect> {
-        let waiting = self.chat.sign_in_ended(&end.server, end.is_signed_in);
+        let waiting = self
+            .chat
+            .sign_in_ended(&end.server, end.is_signed_in, end.error.as_deref());
         let mut effects = self.chat_effects(waiting);
         if end.is_signed_in {
             let started_in = match end.place {

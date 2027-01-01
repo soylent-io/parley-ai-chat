@@ -405,8 +405,13 @@ impl Chat {
     }
 
     /// A sign-in to this server ended, perhaps one from Settings. If it failed, only
-    /// the calls end that waited for it.
-    pub fn sign_in_ended(&mut self, server: &ServerId, is_signed_in: bool) -> Vec<Effect> {
+    /// the calls end that waited for it; `error` says why.
+    pub fn sign_in_ended(
+        &mut self,
+        server: &ServerId,
+        is_signed_in: bool,
+        error: Option<&str>,
+    ) -> Vec<Effect> {
         let waiting = self.waiting_for(server);
         let waiting = waiting.filter(|(_, is_started)| is_signed_in || *is_started);
         let sessions: Vec<_> = waiting.map(|(session, _)| session).collect();
@@ -427,7 +432,10 @@ impl Chat {
                 let sign_in = calling.sign_in.as_ref();
                 let held = calls.held().map(|call| call.id.clone());
                 sign_in.zip(held).and_then(|(sign_in, call)| {
-                    calls.refused(&call, &sign_in.wanted.to_string(), &tools)
+                    let wanted = sign_in.wanted.to_string();
+                    let parts = [Some(wanted.as_str()), error];
+                    let reason = parts.into_iter().flatten().collect::<Vec<_>>();
+                    calls.refused(&call, &reason.join("\n"), &tools)
                 })
             };
             if let Some(progress) = progress {
