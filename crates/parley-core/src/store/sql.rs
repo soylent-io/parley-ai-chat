@@ -4,6 +4,7 @@
 
 use rusqlite::ToSql;
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ValueRef};
+use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::domain::{
@@ -101,8 +102,8 @@ pub(super) fn params_column(params: &Params) -> rusqlite::Result<Option<String>>
     to_json(params).map(Some)
 }
 
-/// Unreadable parameters are unset: the chat matters more.
-pub(super) fn params_from(column: Option<String>) -> Params {
+/// Unreadable settings of a chat are the defaults: the chat matters more.
+pub(super) fn json_or_default<T: DeserializeOwned + Default>(column: Option<String>) -> T {
     column
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default()
@@ -111,13 +112,6 @@ pub(super) fn params_from(column: Option<String>) -> Params {
 /// The `tools` column of a session; `NULL` if it uses the defaults.
 pub(super) fn tools_column(tools: &ToolOverrides) -> rusqlite::Result<Option<String>> {
     (!tools.is_empty()).then(|| to_json(tools)).transpose()
-}
-
-/// Unreadable ones are as the defaults.
-pub(super) fn tools_from(column: Option<String>) -> ToolOverrides {
-    column
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default()
 }
 
 pub(super) fn to_json<T: serde::Serialize + ?Sized>(value: &T) -> rusqlite::Result<String> {

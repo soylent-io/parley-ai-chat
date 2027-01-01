@@ -804,11 +804,17 @@ impl ToolRegistry for Panics {
         panic!("test");
     }
 
-    async fn call(&self, _: SessionId, _: &str, _: Value) -> Result<ToolOutput, ToolError> {
+    async fn call(
+        &self,
+        _: SessionId,
+        _: &str,
+        _: &str,
+        _: Value,
+    ) -> Result<ToolOutput, ToolError> {
         panic!("test");
     }
 
-    fn set_approval(&self, _name: &str, _approval: Approval) {}
+    fn set_approval(&self, _name: &str, _origin: &str, _approval: Approval) {}
 }
 
 #[tokio::test]
@@ -830,6 +836,7 @@ async fn a_panic_ends_the_call() {
             id: "1".into(),
             name: "find".into(),
             input: json!({}),
+            origin: "fake".into(),
         },
     };
     let called = run_tool(run, tools, Store::open(dir.path()).unwrap());

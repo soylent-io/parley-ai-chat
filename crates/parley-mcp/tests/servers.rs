@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use parley_core::domain::SessionId;
 use parley_core::mcp::{EnvVar, McpServer, ServerId, ToolOverrides, Transport};
 use parley_core::tools::{ToolContent, ToolError, ToolOutput, ToolRegistry as _};
-use parley_mcp::{Event, Mcp, SecretSource, Secrets, ServerStatus};
+use parley_mcp::{Event, Mcp, SearchPath, SecretSource, Secrets, ServerStatus};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ impl SecretSource for Kept {
 fn mcp(server: &McpServer, secrets: &[(&str, &str)]) -> (Mcp, UnboundedReceiver<Event>) {
     let own = |(name, value): &(&str, &str)| ((*name).into(), (*value).into());
     let secrets: BTreeMap<String, String> = secrets.iter().map(own).collect();
-    let (mcp, events) = Mcp::without_shell(Arc::new(Kept(Secrets::new(secrets))));
+    let (mcp, events) = Mcp::new(Arc::new(Kept(Secrets::new(secrets))), SearchPath::Process);
     mcp.configure(std::slice::from_ref(server));
     (mcp, events)
 }
@@ -65,7 +65,10 @@ fn approved(mut server: McpServer) -> McpServer {
 
 async fn call(mcp: &Mcp, tool: &str, input: Value) -> Result<ToolOutput, ToolError> {
     let name = format!("echo__{tool}");
-    let call = mcp.call(SessionId::generate(), &name, input);
+    let tools = mcp.tools(&ToolOverrides::default());
+    let tool = tools.iter().find(|tool| tool.spec.name == name);
+    let origin = &tool.expect("the tool is offered").origin;
+    let call = mcp.call(SessionId::generate(), &name, origin, input);
     timeout(LIMIT, call).await.expect("the call ends")
 }
 

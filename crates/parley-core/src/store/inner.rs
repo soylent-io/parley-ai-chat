@@ -14,9 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use uuid::Uuid;
 
 use super::files::{AttachmentFiles, Staged};
-use super::sql::{
-    Parts, params_column, params_from, status_columns, to_json, tools_column, tools_from,
-};
+use super::sql::{Parts, json_or_default, params_column, status_columns, to_json, tools_column};
 use super::{
     AttachmentInfo, BegunTurn, Cursor, MessageEdit, MessageUpdate, NewMessage, NewTurn, Result,
     SessionFilter, SessionPage, SessionSummary, StoreError, attachments_dir, database_path, lock,
@@ -213,8 +211,8 @@ impl StoreInner {
                         endpoint_id: row.get("endpoint_id")?,
                         model: row.get("model")?,
                         system_prompt: row.get("system_prompt")?,
-                        params: params_from(row.get("params")?),
-                        tools: tools_from(row.get("tools")?),
+                        params: json_or_default(row.get("params")?),
+                        tools: json_or_default(row.get("tools")?),
                     },
                 })
             })

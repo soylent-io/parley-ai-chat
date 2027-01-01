@@ -112,6 +112,7 @@ impl Harness {
                 secrets.clone(),
                 fake.clone(),
                 Arc::new(RecordingOpener::default()),
+                parley_mcp::SearchPath::Process,
             )),
             settings: Settings::default(),
             fake,

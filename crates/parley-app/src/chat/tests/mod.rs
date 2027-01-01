@@ -209,7 +209,12 @@ impl Fixture {
         let opens_one = !sessions.await.unwrap().sessions.is_empty();
         let provider = FakeProvider::default();
         let opener = Arc::new(RecordingOpener::default());
-        let mut services = Services::new(secrets, Arc::new(provider.clone()), opener.clone());
+        let mut services = Services::new(
+            secrets,
+            Arc::new(provider.clone()),
+            opener.clone(),
+            parley_mcp::SearchPath::Process,
+        );
         let dialogs = Arc::new(FakeFileDialog::default());
         services.dialogs = dialogs.clone();
         let clipboard = Arc::new(FakeClipboard::default());

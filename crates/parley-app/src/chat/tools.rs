@@ -265,8 +265,8 @@ impl Chat {
             && allowed.id == call
             && decision == Decision::AlwaysAllow
         {
-            self.tools
-                .set_approval(&allowed.name, Approval::AlwaysAllow);
+            let ToolCall { name, origin, .. } = allowed;
+            self.tools.set_approval(name, origin, Approval::AlwaysAllow);
         }
         let mut effects = self.progressed(session, progress, vec![]);
         // The button took the focus.
@@ -399,10 +399,15 @@ pub fn run_tool(run: ToolRun, tools: Arc<dyn ToolRegistry>, store: Store) -> Tas
         reply,
         call,
     } = run;
-    let ToolCall { id, name, input } = call;
+    let ToolCall {
+        id,
+        name,
+        input,
+        origin,
+    } = call;
     let result = async move {
         // A card must not wait forever for a call that will not end.
-        let called = AssertUnwindSafe(tools.call(session, &name, input));
+        let called = AssertUnwindSafe(tools.call(session, &name, &origin, input));
         let error = match called.catch_unwind().await {
             Ok(Ok(output)) => return stored(output.content, output.is_error, &store).await,
             Ok(Err(error)) => error.to_string(),

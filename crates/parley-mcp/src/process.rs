@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -33,19 +33,19 @@ pub(crate) struct Pipes {
 
 /// What to run.
 pub(crate) struct Command<'a> {
-    pub program: &'a Path,
+    pub program: PathBuf,
     pub args: Vec<String>,
-    pub cwd: &'a Path,
+    pub cwd: PathBuf,
     pub env: Vec<(&'a str, &'a str)>,
     pub path: &'a OsStr,
 }
 
 impl Process {
     pub fn spawn(command: &Command<'_>) -> io::Result<(Self, Pipes)> {
-        let mut wrap = CommandWrap::with_new(command.program, |process| {
+        let mut wrap = CommandWrap::with_new(&command.program, |process| {
             process
                 .args(&command.args)
-                .current_dir(command.cwd)
+                .current_dir(&command.cwd)
                 .env("PATH", command.path)
                 .envs(command.env.iter().copied())
                 .stdin(Stdio::piped())

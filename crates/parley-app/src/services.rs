@@ -13,7 +13,7 @@ use parley_core::export::PdfDocument;
 use parley_core::llm::{ApiKey, ChatProtocol, ModelInfo};
 use parley_core::mcp::ServerId;
 use parley_core::tools::ToolRegistry;
-use parley_mcp::{Event, Mcp, SecretSource, Secrets};
+use parley_mcp::{Event, Mcp, SearchPath, SecretSource, Secrets};
 use parley_pdf::{Fonts, Pdf, PdfError, Progress};
 use parley_platform::clipboard::{Clip, Clipboard, SystemClipboard};
 use parley_platform::dialogs::{FileDialog, SystemFileDialog};
@@ -101,14 +101,9 @@ impl Services {
         secrets: Arc<dyn SecretStore>,
         backend: Arc<dyn Backend>,
         opener: Arc<dyn Opener>,
+        path: SearchPath,
     ) -> Self {
-        let server_secrets = Arc::new(ServerSecrets(secrets.clone()));
-        let (mcp, events) = if cfg!(test) {
-            // The login shell of who runs the tests may be slow.
-            Mcp::without_shell(server_secrets)
-        } else {
-            Mcp::new(server_secrets)
-        };
+        let (mcp, events) = Mcp::new(Arc::new(ServerSecrets(secrets.clone())), path);
         Self {
             secrets,
             backend,
@@ -130,6 +125,7 @@ impl Services {
             Arc::new(KeyringStore::default()),
             Arc::new(Online::default()),
             Arc::new(SystemOpener),
+            SearchPath::Shell,
         )
     }
 
@@ -139,7 +135,13 @@ impl Services {
     }
 
     pub(crate) fn in_memory_with(secrets: Arc<MemorySecretStore>) -> Self {
-        Self::new(secrets, Arc::new(Online::default()), Arc::new(SystemOpener))
+        let backend = Arc::new(Online::default());
+        Self::new(
+            secrets,
+            backend,
+            Arc::new(SystemOpener),
+            SearchPath::Process,
+        )
     }
 
     /// Only once.

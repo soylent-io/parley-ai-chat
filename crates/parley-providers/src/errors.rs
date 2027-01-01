@@ -11,6 +11,7 @@ use parley_core::endpoint::PresetId;
 use parley_core::llm::{
     ApiKey, BlockedPart, ErrorKind, NetworkError, ProviderError, Quota, ResetHint,
 };
+use parley_core::text::shortened;
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 
@@ -72,7 +73,7 @@ impl Failure {
             if let Some(key) = key.filter(|key| !key.expose().is_empty()) {
                 *message = message.replace(key.expose(), "***");
             }
-            *message = shortened(message);
+            *message = shortened(message, MAX_MESSAGE_CHARS).into_owned();
         }
         self.error
     }
@@ -472,14 +473,6 @@ fn status_of_code(code: &str) -> Option<u16> {
 fn trimmed(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
-}
-
-fn shortened(text: &str) -> String {
-    let mut short: String = text.chars().take(MAX_MESSAGE_CHARS).collect();
-    if short.len() < text.len() {
-        short.push('…');
-    }
-    short
 }
 
 fn seconds(text: &str) -> Option<Duration> {

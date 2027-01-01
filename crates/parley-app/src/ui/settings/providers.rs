@@ -4,7 +4,7 @@ use std::fmt;
 
 use iced::Widget;
 use iced::widget::{
-    Column, Row, button, column, combo_box, container, pick_list, row, rule, text, text_input,
+    Column, button, column, combo_box, container, pick_list, row, rule, text, text_input,
 };
 use iced::{Alignment, Element, Length, Theme};
 use parley_core::Redacted;
@@ -12,7 +12,7 @@ use parley_core::endpoint::{Endpoint, PresetId};
 use parley_core::settings::Settings;
 use parley_providers::preset::{self, KeyRequirement, PRESETS, PresetInfo};
 
-use super::{STYLE, section};
+use super::{STYLE, action, confirm_removal, labeled, line, section};
 use crate::app;
 use crate::providers::form::{Busy, Form, FormError};
 use crate::providers::{FormMessage, Message, Providers, Status};
@@ -39,13 +39,6 @@ pub fn view<'a>(providers: &'a Providers, settings: &'a Settings) -> Element<'a,
         .boxed()
 }
 
-fn action(
-    label: &str,
-    message: impl Into<Option<Message>>,
-) -> button::Button<'_, Message, text::Text<'_>> {
-    button(body(label)).on_press_maybe(message.into())
-}
-
 fn link<'a>(label: &'a str, url: &str) -> Element<'a, Message> {
     button(small(label))
         .style(|theme: &Theme, status| button::Style {
@@ -55,12 +48,6 @@ fn link<'a>(label: &'a str, url: &str) -> Element<'a, Message> {
         .padding(0)
         .on_press(Message::OpenUrl(url.to_owned()))
         .boxed()
-}
-
-fn line<'a>(items: impl IntoIterator<Item = Element<'a, Message>>) -> Row<Element<'a, Message>> {
-    Row::with_children(items)
-        .spacing(STYLE.spacing)
-        .align_y(Alignment::Center)
 }
 
 // Presets
@@ -152,13 +139,7 @@ fn endpoint_view<'a>(
         } else {
             "Remove this provider?"
         };
-        line([
-            body(question).boxed(),
-            action("Remove", Message::ConfirmRemove)
-                .style(button::danger)
-                .boxed(),
-            action("Keep", Message::CancelRemove).boxed(),
-        ])
+        confirm_removal(question, Message::ConfirmRemove, Message::CancelRemove)
     } else {
         let verify = (!matches!(status, Some(Status::Checking(_)))).then(|| Message::Verify(id()));
         let make_default =
@@ -243,12 +224,6 @@ fn form_view(form: &Form) -> Element<'_, Message> {
     )
     .width(Length::Fit.max(FORM_WIDTH))
     .boxed()
-}
-
-fn labeled<'a>(label: &'a str, content: impl Widget<Message> + 'a) -> Element<'a, Message> {
-    column![small(label), without_shortcuts(content)]
-        .spacing(2)
-        .boxed()
 }
 
 fn field<'a>(

@@ -1,23 +1,25 @@
 //! Settings → MCP Servers: the list, the form and the import.
 
 use iced::widget::{
-    Column, Row, button, checkbox, column, container, pick_list, radio, row, rule, text,
-    text_editor, text_input,
+    Column, checkbox, column, container, pick_list, radio, row, rule, text, text_editor, text_input,
 };
 use iced::{Alignment, Element, Font, Length, Widget};
 use parley_core::Redacted;
 use parley_core::mcp::{McpServer, McpTool, StartPolicy, Transport};
 use parley_core::settings::Settings;
+use parley_core::text::{shortened, visible, visible_line};
 use parley_core::tools::Approval;
-use parley_mcp::{ServerStatus, escaped};
+use parley_mcp::ServerStatus;
 
-use super::{STYLE, section};
+use super::{STYLE, action, confirm_removal, labeled, line, section};
 use crate::app;
 use crate::servers::form::{Form, FormMessage, Kind, Row as FormRow};
 use crate::servers::import::{Import, ImportMessage};
-use crate::servers::{Details, Message, Page, Servers, address, tool_count};
+use crate::servers::{Details, Message, Page, Servers, address, status_text, tool_count};
 use crate::ui::map_events::{editor_without_shortcuts, without_shortcuts, without_wheel};
-use crate::ui::style::{body, muted, scrolled, slot, small, small_button, weak_box};
+use crate::ui::style::{
+    body, disclosure, muted, scrolled, scrolled_box, slot, small, small_button,
+};
 
 const FORM_WIDTH: f32 = 560.0;
 const NAME_WIDTH: f32 = 170.0;
@@ -33,24 +35,11 @@ pub fn view<'a>(servers: &'a Servers, settings: &'a Settings) -> Element<'a, app
         Page::Form(form) => form_view(form),
         Page::Import(import) => import_view(import),
     };
-    let error = servers.error.as_deref().map(small);
+    let error = servers.error.as_deref().map(|error| small(visible(error)));
     let content = column![slot(error, STYLE.spacing), content];
     section("MCP servers")
         .push(content.map(app::Message::Servers).boxed())
         .boxed()
-}
-
-fn action(
-    label: &str,
-    message: impl Into<Option<Message>>,
-) -> button::Button<'_, Message, text::Text<'_>> {
-    button(body(label)).on_press_maybe(message.into())
-}
-
-fn line<'a>(items: impl IntoIterator<Item = Element<'a, Message>>) -> Row<Element<'a, Message>> {
-    Row::with_children(items)
-        .spacing(STYLE.spacing)
-        .align_y(Alignment::Center)
 }
 
 // List
@@ -76,15 +65,6 @@ fn list<'a>(servers: &'a Servers, settings: &'a Settings) -> Element<'a, Message
     .boxed()
 }
 
-pub fn status_text(status: &ServerStatus) -> String {
-    match status {
-        ServerStatus::Stopped => "Stopped".into(),
-        ServerStatus::Starting => "Starting…".into(),
-        ServerStatus::Running => "Running".into(),
-        ServerStatus::Failed(_) => "Failed".into(),
-    }
-}
-
 fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, Message> {
     let id = || server.id.clone();
     let mcp = servers.mcp();
@@ -94,16 +74,12 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
         Transport::Stdio { .. } => "Local",
         Transport::Http { .. } => "HTTP",
     };
-    let state = if server.enabled {
-        status_text(&status)
-    } else {
-        "Off".into()
-    };
+    let state = status_text(server, &status);
     let count = cache.as_ref().map(|cache| tool_count(cache.tools.len()));
-    let parts = [Some(kind.to_owned()), Some(state), count];
+    let parts = [Some(kind.to_owned()), Some(state.to_owned()), count];
     let details = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let toggle = checkbox(server.enabled)
-        .label(escaped(&server.name))
+        .label(visible_line(&server.name))
         .text_size(STYLE.text_size)
         .on_toggle(move |enabled| Message::Enable(id(), enabled));
 
@@ -120,13 +96,13 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
     } else {
         servers.check_result(&server.id).map(|result| match result {
             Ok(found) => small(format!("Connected: {found}")),
-            Err(error) => small(escaped_lines(error)).style(text::danger),
+            Err(error) => small(visible(error).into_owned()).style(text::danger),
         })
     };
     // Else the line above says the same.
     let failure = match &status {
         ServerStatus::Failed(error) if check.is_none() => {
-            Some(small(escaped_lines(error)).style(text::danger))
+            Some(small(visible(error).into_owned()).style(text::danger))
         }
         _ => None,
     };
@@ -151,11 +127,6 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
     .boxed()
 }
 
-/// The lines stay, other characters without a width are written out.
-fn escaped_lines(text: &str) -> String {
-    text.lines().map(escaped).collect::<Vec<_>>().join("\n")
-}
-
 fn actions<'a>(
     servers: &Servers,
     server: &McpServer,
@@ -169,19 +140,11 @@ fn actions<'a>(
         } else {
             "Remove this server and its secrets?"
         };
-        return line([
-            body(question).boxed(),
-            action("Remove", Message::ConfirmRemove)
-                .style(button::danger)
-                .boxed(),
-            action("Keep", Message::CancelRemove).boxed(),
-        ])
-        .boxed();
+        let buttons = (Message::ConfirmRemove, Message::CancelRemove);
+        return confirm_removal(question, buttons.0, buttons.1).boxed();
     }
     let show = |label: &'static str, details| {
-        let arrow = if shown == Some(details) { "▾" } else { "▸" };
-        small_button(format!("{arrow} {label}"))
-            .style(button::text)
+        disclosure(label, shown == Some(details))
             .on_press(Message::Show(id(), details))
             .boxed()
     };
@@ -205,9 +168,10 @@ fn actions<'a>(
 }
 
 fn tools_view<'a>(server: &'a McpServer, tools: &[McpTool]) -> Element<'a, Message> {
-    let all_allowed = tools
-        .iter()
-        .all(|tool| server.approval(&tool.name) == Approval::AlwaysAllow);
+    let identity = server.identity();
+    let is_allowed =
+        |tool: &McpTool| server.approval(&tool.name, &identity) == Approval::AlwaysAllow;
+    let all_allowed = tools.iter().all(is_allowed);
     let id = server.id.clone();
     let allow_all = (!tools.is_empty()).then(|| {
         let label = if all_allowed {
@@ -217,21 +181,23 @@ fn tools_view<'a>(server: &'a McpServer, tools: &[McpTool]) -> Element<'a, Messa
         };
         small_button(label).on_press(Message::AllowAll(id, !all_allowed))
     });
-    let tools = tools.iter().map(|tool| tool_view(server, tool));
+    let tools = tools
+        .iter()
+        .map(|tool| tool_view(server, tool, is_allowed(tool)));
     let tools = Column::with_children(tools).spacing(STYLE.spacing);
     container(column![allow_all, tools].spacing(STYLE.spacing))
         .padding(iced::Padding::ZERO.left(STYLE.padding))
         .boxed()
 }
 
-fn tool_view<'a>(server: &McpServer, tool: &McpTool) -> Element<'a, Message> {
+fn tool_view<'a>(server: &McpServer, tool: &McpTool, is_allowed: bool) -> Element<'a, Message> {
     let (id, name) = (server.id.clone(), tool.name.clone());
     let enabled = checkbox(server.is_tool_enabled(&tool.name))
-        .label(escaped(&tool.name))
+        .label(visible_line(&tool.name).into_owned())
         .text_size(STYLE.text_size)
         .on_toggle(move |on| Message::EnableTool(id.clone(), name.clone(), on));
     let (id, name) = (server.id.clone(), tool.name.clone());
-    let allowed = checkbox(server.approval(&tool.name) == Approval::AlwaysAllow)
+    let allowed = checkbox(is_allowed)
         .label("Always allow")
         .text_size(STYLE.small_text_size)
         .on_toggle(move |on| Message::AlwaysAllow(id.clone(), name.clone(), on));
@@ -242,13 +208,10 @@ fn tool_view<'a>(server: &McpServer, tool: &McpTool) -> Element<'a, Message> {
     let badges = badges.into_iter().filter(|(is, _)| *is == Some(true));
     let badges = badges.map(|(_, label)| muted(label).boxed());
     let items = [enabled.boxed(), allowed.boxed()].into_iter().chain(badges);
-    let mut description: String = tool.description.chars().take(DESCRIPTION_CHARS).collect();
-    if description.len() < tool.description.len() {
-        description.push('…');
-    }
+    let description = shortened(&tool.description, DESCRIPTION_CHARS);
     column![
         line(items).wrap(),
-        (!description.is_empty()).then(|| muted(escaped_lines(&description))),
+        (!description.is_empty()).then(|| muted(visible(&description).into_owned())),
     ]
     .spacing(2)
     .boxed()
@@ -258,21 +221,11 @@ fn log_view<'a>(lines: &[String]) -> Element<'a, Message> {
     if lines.is_empty() {
         return muted("The server wrote nothing.").boxed();
     }
-    let lines = small(escaped_lines(&lines.join("\n"))).font(Font::MONOSPACE);
-    container(scrolled(lines).anchor_bottom().width(Length::Fill))
-        .height(Length::Fit.max(LOG_HEIGHT))
-        .padding(STYLE.spacing)
-        .style(|theme| weak_box(theme, 6))
-        .boxed()
+    let lines = small(visible(&lines.join("\n")).into_owned()).font(Font::MONOSPACE);
+    scrolled_box(scrolled(lines).anchor_bottom(), LOG_HEIGHT)
 }
 
 // Form
-
-fn labeled<'a>(label: &'a str, content: impl Widget<Message> + 'a) -> Element<'a, Message> {
-    column![small(label), without_shortcuts(content)]
-        .spacing(2)
-        .boxed()
-}
 
 fn field<'a>(
     hint: &'a str,
@@ -344,7 +297,7 @@ fn form_view(form: &Form) -> Element<'_, Message> {
             new_chats,
             form.error
                 .as_deref()
-                .map(|error| body(error).style(text::danger)),
+                .map(|error| body(visible(error)).style(text::danger)),
             line([
                 action(save, on(FormMessage::Save)).boxed(),
                 action("Cancel", on(FormMessage::Cancel)).boxed(),
@@ -412,7 +365,7 @@ fn row_view(index: usize, row: &FormRow, is_http: bool, idle: bool) -> Element<'
 fn import_view(import: &Import) -> Element<'_, Message> {
     let on = |message: ImportMessage| (!import.is_saving).then_some(Message::ImportPage(message));
     let error = import.error.as_deref();
-    let error = error.map(|error| body(error).style(text::danger));
+    let error = error.map(|error| body(visible(error)).style(text::danger));
     let content = match &import.entries {
         None => {
             let editor = text_editor(&import.text)
@@ -441,15 +394,15 @@ fn import_view(import: &Import) -> Element<'_, Message> {
             let entries = entries.map(|(index, (entry, is_chosen))| match &entry.server {
                 Ok((server, _)) => {
                     let chosen = checkbox(*is_chosen)
-                        .label(escaped(&server.name))
+                        .label(visible_line(&server.name))
                         .text_size(STYLE.text_size)
                         .on_toggle(move |chosen| {
                             Message::ImportPage(ImportMessage::Choose(index, chosen))
                         });
                     let secrets = server.secret_names();
                     let secrets = (!secrets.is_empty()).then(|| {
-                        let names = escaped(&secrets.join(", "));
-                        muted(format!("Kept in the keychain: {names}"))
+                        let names = secrets.join(", ");
+                        muted(format!("Kept in the keychain: {}", visible_line(&names)))
                     });
                     column![
                         chosen,
@@ -461,9 +414,9 @@ fn import_view(import: &Import) -> Element<'_, Message> {
                 }
                 Err(reason) => column![
                     checkbox(false)
-                        .label(escaped(&entry.name))
+                        .label(visible_line(&entry.name))
                         .text_size(STYLE.text_size),
-                    small(format!("Skipped: {reason}")),
+                    small(format!("Skipped: {}", visible_line(reason))),
                 ]
                 .spacing(2)
                 .boxed(),

@@ -1,9 +1,10 @@
 //! What servers write to stderr: for the log and for the user.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use parley_core::mcp::ServerId;
+use parley_core::text::shortened;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 
 use crate::secrets::Secrets;
@@ -17,12 +18,19 @@ const MAX_RAW: usize = 16 * 1024;
 /// The last lines of one server.
 #[derive(Default)]
 pub(crate) struct Output {
-    lines: Mutex<VecDeque<String>>,
-    /// Called after each.
+    lines: Mutex<Lines>,
     on_line: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
+#[derive(Default)]
+struct Lines {
+    kept: VecDeque<String>,
+    /// `on_line` was called and nobody has read them since.
+    is_told: bool,
+}
+
 impl Output {
+    /// `on_line` is called for the first line since they were last read.
     pub fn new(on_line: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             lines: Mutex::default(),
@@ -31,22 +39,26 @@ impl Output {
     }
 
     pub fn push(&self, line: String) {
-        let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
-        if lines.len() == KEPT_LINES {
-            lines.pop_front();
+        let mut lines = self.lines();
+        if lines.kept.len() == KEPT_LINES {
+            lines.kept.pop_front();
         }
-        lines.push_back(line);
+        lines.kept.push_back(line);
+        let was_told = std::mem::replace(&mut lines.is_told, true);
         drop(lines);
-        if let Some(on_line) = &self.on_line {
+        if let Some(on_line) = self.on_line.as_ref().filter(|_| !was_told) {
             on_line();
         }
     }
 
-    /// At most the last `count`.
-    pub fn last(&self, count: usize) -> Vec<String> {
-        let lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
-        let skipped = lines.len().saturating_sub(count);
-        lines.iter().skip(skipped).cloned().collect()
+    pub fn read_all(&self) -> Vec<String> {
+        let mut lines = self.lines();
+        lines.is_told = false;
+        lines.kept.iter().cloned().collect()
+    }
+
+    fn lines(&self) -> MutexGuard<'_, Lines> {
+        self.lines.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reads until the end.
@@ -100,11 +112,7 @@ fn cut(line: &str) -> String {
             shown.push(c);
         }
     }
-    let shown = shown.trim_end();
-    match shown.char_indices().nth(MAX_LINE) {
-        Some((end, _)) => format!("{}…", &shown[..end]),
-        None => shown.to_owned(),
-    }
+    shortened(shown.trim_end(), MAX_LINE).into_owned()
 }
 
 #[cfg(test)]
@@ -117,7 +125,7 @@ mod tests {
         let output = Output::default();
         let secrets = Secrets::new(BTreeMap::from([("A".into(), secret.into())]));
         output.read(&"s".into(), text, &secrets).await;
-        output.last(usize::MAX)
+        output.read_all()
     }
 
     #[tokio::test]
@@ -143,7 +151,8 @@ mod tests {
         let output = Output::default();
         let secrets = Secrets::default();
         output.read(&"s".into(), text.as_bytes(), &secrets).await;
-        assert_eq!(output.last(usize::MAX).len(), KEPT_LINES);
-        assert_eq!(output.last(2), ["298", "299"]);
+        let lines = output.read_all();
+        assert_eq!(lines.len(), KEPT_LINES);
+        assert_eq!(lines[KEPT_LINES - 2..], ["298", "299"]);
     }
 }

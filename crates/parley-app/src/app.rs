@@ -945,18 +945,14 @@ impl App {
             Shortcut::Quit => self.quit(),
             Shortcut::CloseWindow => self.close_requested(id),
             Shortcut::Settings => self.open_settings(),
+            Shortcut::Escape if self.windows.kind_of(id).is_some_and(|k| self.is_asked(k)) => {
+                self.update_servers(servers::Message::Answer(false))
+            }
             Shortcut::Escape if self.windows.kind_of(id) == Some(WindowKind::Settings) => {
-                if self.is_asked(WindowKind::Settings) {
-                    self.update_servers(servers::Message::Answer(false))
-                } else {
-                    self.close_requested(id)
-                }
+                self.close_requested(id)
             }
             _ if !self.is_main(id) => vec![],
             Shortcut::Escape if self.dialog.is_some() => self.close_dialog(Choice::Cancel),
-            Shortcut::Escape if self.has_dialog() => {
-                self.update_servers(servers::Message::Answer(false))
-            }
             _ if self.has_dialog() => vec![],
             Shortcut::Escape => {
                 if let Some(effects) = self.chat.dismiss() {
@@ -1229,9 +1225,8 @@ impl App {
         {
             self.chat.cards_moved();
         }
-        let before = self.settings.mcp_servers.clone();
-        let effects = self.servers.update(message, &mut self.settings);
-        if before != self.settings.mcp_servers {
+        let (effects, has_changed) = self.servers.update(message, &mut self.settings);
+        if has_changed {
             self.save(SaveScope::Settings);
         }
         effects.into_iter().map(Effect::Servers).collect()

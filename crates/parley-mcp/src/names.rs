@@ -1,10 +1,11 @@
 //! Names of tools: what providers accept and what the user reads.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use parley_core::mcp::hex;
+use parley_core::text::{is_hidden, shortened};
+use parley_core::tools::{MAX_NAME, is_name_char};
 
-const MAX_NAME: usize = 64;
 const MAX_SLUG: usize = 16;
 const SEPARATOR: &str = "__";
 const HASH: usize = 6;
@@ -84,9 +85,8 @@ pub fn wire_names(slug: &str, tools: &[&str]) -> Vec<String> {
 }
 
 fn sanitized(tool: &str) -> String {
-    let is_valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     tool.chars()
-        .map(|c| if is_valid(c) { c } else { '_' })
+        .map(|c| if is_name_char(c) { c } else { '_' })
         .collect()
 }
 
@@ -96,64 +96,28 @@ pub fn shown(server: &str, tool: &str) -> String {
 }
 
 /// Makes equal names differ by what the model calls the tool.
-pub fn distinguish(shown: &mut [(String, String)]) {
-    let mut seen = HashSet::new();
-    let mut shared = HashSet::new();
+pub fn distinguish(shown: &mut [(&mut String, &str)]) {
+    let mut counts = HashMap::<String, usize>::new();
     for (name, _) in shown.iter() {
-        if !seen.insert(name.clone()) {
-            shared.insert(name.clone());
-        }
+        *counts.entry((*name).clone()).or_default() += 1;
     }
     for (name, wire) in shown {
-        if shared.contains(name) {
-            *name = format!("{name} [{wire}]");
+        if counts[name.as_str()] > 1 {
+            **name = format!("{name} [{wire}]");
         }
     }
 }
 
 /// Without characters that would show something else than what is there.
 pub fn readable(name: &str) -> String {
-    let mut shown: String = name
-        .chars()
-        .filter(|&c| !c.is_control() && !is_invisible(c))
-        .take(MAX_SHOWN + 1)
-        .collect();
-    if let Some((end, _)) = shown.char_indices().nth(MAX_SHOWN) {
-        shown.truncate(end);
-        shown.push('…');
-    }
-    shown
-}
-
-/// `text` with such characters written as `\u{…}`, for what the user has to check.
-pub fn escaped(text: &str) -> String {
-    let mut shown = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() || is_invisible(c) {
-            shown.extend(c.escape_unicode());
-        } else {
-            shown.push(c);
-        }
-    }
-    shown
-}
-
-/// Direction marks and other characters without a width.
-fn is_invisible(c: char) -> bool {
-    matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
-        | '\u{e0000}'..='\u{e007f}')
+    let is_shown = |c: &char| !c.is_control() && !is_hidden(*c);
+    let shown: String = name.chars().filter(is_shown).collect();
+    shortened(&shown, MAX_SHOWN).into_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hidden_characters_are_written_out() {
-        assert_eq!(escaped("rm\u{202e} x\ny é"), "rm\\u{202e} x\\u{a}y é");
-    }
 
     #[test]
     fn slugs_are_short_and_unique() {
@@ -255,7 +219,8 @@ mod tests {
             (shown("A · b", "c"), "a_b__c".to_owned()),
             (shown("A", "d"), "a__d".to_owned()),
         ];
-        distinguish(&mut names);
+        let mut pairs: Vec<_> = names.iter_mut().map(|(n, wire)| (n, &**wire)).collect();
+        distinguish(&mut pairs);
         let names: Vec<_> = names.into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["A · b · c [a__b]", "A · b · c [a_b__c]", "A · d"]);
     }

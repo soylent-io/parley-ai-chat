@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use parley_core::mcp::{McpServer, McpTool, ToolCache, Transport};
+use parley_core::mcp::{EnvVar, McpServer, McpTool, ToolCache, Transport};
+use parley_core::net::is_local;
+use parley_core::text::shortened;
 use parley_core::tools::{ToolError, ToolOutput};
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::{
@@ -22,7 +24,7 @@ use rmcp::service::{
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{IntoTransport, StreamableHttpClientTransport};
 use rmcp::{ClientHandler, RoleClient};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -30,7 +32,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use crate::output::Output;
-use crate::process::{Command, Pipes, Process};
+use crate::process::{Command, Process};
 use crate::secrets::Secrets;
 use crate::{content, path};
 
@@ -125,63 +127,73 @@ pub(crate) struct Connection {
     service: JoinHandle<()>,
     /// Cancelled when that is over.
     ended: CancellationToken,
+    /// It speaks only the protocols before the newest one.
+    pub is_older: bool,
     /// See [`listen`].
     listener: JoinHandle<()>,
     process: Option<Process>,
 }
 
 impl Connection {
-    /// `path`: where commands are searched. May take long, e.g. if `npx` downloads
-    /// the server.
+    /// `path`: where commands are searched. `is_older`: as it was the last time; saves
+    /// asking a server that does not know the newest protocol. May take long, e.g. if
+    /// `npx` downloads the server.
     pub async fn open(
         server: &McpServer,
         secrets: Secrets,
         path: &OsStr,
+        is_older: bool,
         output: &Arc<Output>,
     ) -> Result<Self, Failure> {
         let client = Client {
             tools_changed: Arc::default(),
         };
         let tools_changed = client.tools_changed.clone();
-        let opened = match &server.transport {
-            Transport::Stdio { .. } => {
-                let start = async |mode| {
-                    let (process, pipes) = start(server, &secrets, path)?;
-                    let reader = (output.clone(), server.id.clone(), secrets.clone());
-                    let stderr = pipes.stderr;
-                    tokio::spawn(async move {
-                        let (output, id, secrets) = reader;
-                        output.read(&id, stderr, &secrets).await;
-                    });
-                    let transport = (pipes.stdout, pipes.stdin);
-                    match serve(client.clone(), transport, mode).await {
-                        Ok(service) => Ok((Some(process), service)),
-                        Err(error) => {
-                            process.stop().await;
-                            Err(Refused::Serving(Box::new(error)))
-                        }
+        let attempt = async |mode| match &server.transport {
+            Transport::Stdio {
+                command,
+                args,
+                cwd,
+                env,
+            } => {
+                let command = prepared(command, args, cwd.as_deref(), env, &secrets, path)?;
+                let (process, pipes) = Process::spawn(&command).map_err(|error| {
+                    let text = secrets.redact(&error.to_string());
+                    let program = command.program.display();
+                    Failure::permanent(format!("Cannot start {program}: {text}"))
+                })?;
+                let (output, id, secrets) = (output.clone(), server.id.clone(), secrets.clone());
+                let stderr = pipes.stderr;
+                tokio::spawn(async move { output.read(&id, stderr, &secrets).await });
+                let transport = (pipes.stdout, pipes.stdin);
+                match serve(client.clone(), transport, mode).await {
+                    Ok(service) => Ok((Some(process), service)),
+                    Err(error) => {
+                        process.stop().await;
+                        Err(Refused::Serving(Box::new(error)))
                     }
-                };
-                match start(newest_first()).await {
-                    Err(Refused::Serving(error)) if wants_initialize(&error) => {
-                        start(ClientLifecycleMode::Initialize).await
-                    }
-                    result => result,
                 }
             }
             Transport::Http { url, headers } => {
-                let connect = async |mode| {
-                    let transport = http(url, headers, &secrets)?;
-                    let service = serve(client.clone(), transport, mode).await;
-                    let service = service.map_err(|error| Refused::Serving(Box::new(error)))?;
-                    Ok((None, service))
-                };
-                match connect(newest_first()).await {
-                    Err(Refused::Serving(error)) if is_older(&error) => {
-                        connect(ClientLifecycleMode::Initialize).await
-                    }
-                    result => result,
+                let transport = http(url, headers, &secrets)?;
+                let service = serve(client.clone(), transport, mode).await;
+                let service = service.map_err(|error| Refused::Serving(Box::new(error)))?;
+                Ok((None, service))
+            }
+        };
+        let is_local = matches!(server.transport, Transport::Stdio { .. });
+        let opened = if is_older {
+            attempt(ClientLifecycleMode::Initialize).await
+        } else {
+            match attempt(newest_first()).await {
+                // What `rmcp` does not do by itself: some older servers exit on a
+                // request they do not know.
+                Err(Refused::Serving(error))
+                    if supports_initialize(&error) || (is_local && is_closed(&error)) =>
+                {
+                    attempt(ClientLifecycleMode::Initialize).await
                 }
+                result => result,
             }
         };
         let (process, service) = opened.map_err(|refused| match refused {
@@ -197,6 +209,8 @@ impl Connection {
         };
         let ended = CancellationToken::new();
         let on_end = ended.clone().drop_guard();
+        let info = caller.peer.peer_info();
+        let is_older = info.is_some_and(|info| info.protocol_version.has_initialize());
         let listener = tokio::spawn(listen(caller.peer.clone(), tools_changed.clone()));
         Ok(Self {
             caller: Arc::new(caller),
@@ -208,6 +222,7 @@ impl Connection {
                 let _ = service.waiting().await;
             }),
             ended,
+            is_older,
             listener,
             process,
         })
@@ -240,7 +255,7 @@ impl Link for Connection {
             is_new.then(|| McpTool {
                 name,
                 description: tool.description.unwrap_or_default().into_owned(),
-                input_schema: schema(Value::Object(Arc::unwrap_or_clone(tool.input_schema))),
+                input_schema: schema(Arc::unwrap_or_clone(tool.input_schema)),
                 read_only: hints.read_only_hint,
                 destructive: hints.destructive_hint,
             })
@@ -292,9 +307,12 @@ impl Drop for Connection {
 
 /// Newer servers tell of changed tools only if asked.
 async fn listen(peer: Peer<RoleClient>, tools_changed: Arc<Notify>) {
-    let is_new = |version: &ProtocolVersion| !version.has_initialize();
-    let info = peer.peer_info();
-    if !info.is_some_and(|info| is_new(&info.protocol_version)) {
+    let tells = peer.peer_info().is_some_and(|info| {
+        let tools = info.capabilities.tools.as_ref();
+        !info.protocol_version.has_initialize()
+            && tools.is_some_and(|tools| tools.list_changed == Some(true))
+    });
+    if !tells {
         return;
     }
     loop {
@@ -305,7 +323,12 @@ async fn listen(peer: Peer<RoleClient>, tools_changed: Arc<Notify>) {
                     tools_changed.notify_one();
                 }
             }
-            Err(error) => tracing::debug!(target: "mcp", %error, "no news of changed tools"),
+            Err(error) => {
+                tracing::debug!(target: "mcp", %error, "no news of changed tools");
+                if matches!(error, ServiceError::McpError(_)) {
+                    return;
+                }
+            }
         }
         tokio::time::sleep(LISTEN_AGAIN).await;
     }
@@ -342,23 +365,21 @@ where
     client.serve_with_lifecycle(transport, mode).await
 }
 
-fn start(server: &McpServer, secrets: &Secrets, path: &OsStr) -> Result<(Process, Pipes), Failure> {
-    let Transport::Stdio {
-        command,
-        args,
-        cwd,
-        env,
-    } = &server.transport
-    else {
-        return Err(Failure::permanent("This server has no command"));
-    };
-    let home = || std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+/// The command as it is to be run.
+fn prepared<'a>(
+    command: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    env: &'a [EnvVar],
+    secrets: &'a Secrets,
+    path: &'a OsStr,
+) -> Result<Command<'a>, Failure> {
     let cwd = match cwd {
         Some(cwd) => match cwd.to_str() {
             Some(text) => path::expanded(text).into(),
-            None => cwd.clone(),
+            None => cwd.to_owned(),
         },
-        None => home(),
+        None => std::env::home_dir().unwrap_or_else(|| PathBuf::from("/")),
     };
     if !cwd.is_dir() {
         let text = format!("Working folder not found: {}", cwd.display());
@@ -374,16 +395,12 @@ fn start(server: &McpServer, secrets: &Secrets, path: &OsStr) -> Result<(Process
         };
         values.push((var.name.as_str(), value));
     }
-    let command = Command {
-        program: &program,
+    Ok(Command {
+        program,
         args: args.iter().map(|arg| path::expanded(arg)).collect(),
-        cwd: &cwd,
+        cwd,
         env: values,
         path,
-    };
-    Process::spawn(&command).map_err(|error| {
-        let text = secrets.redact(&error.to_string());
-        Failure::permanent(format!("Cannot start {}: {text}", program.display()))
     })
 }
 
@@ -403,7 +420,6 @@ fn http(
     headers: &[String],
     secrets: &Secrets,
 ) -> Result<StreamableHttpClientTransport<reqwest::Client>, Failure> {
-    let parsed = url::Url::parse(url).map_err(|_| Failure::permanent("The URL is not valid"))?;
     let mut values = HashMap::new();
     for name in headers {
         let Some(value) = secrets.get(name) else {
@@ -436,13 +452,7 @@ fn http(
         // Otherwise answers stall when a connection is used again (rmcp).
         .pool_max_idle_per_host(0)
         .redirect(same_origin);
-    let is_local = match parsed.host() {
-        Some(url::Host::Domain(name)) => name == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    if is_local {
+    if is_local(url) {
         client = client.no_proxy();
     }
     let client = client
@@ -453,15 +463,13 @@ fn http(
 }
 
 /// An object with properties: some providers refuse others.
-fn schema(mut schema: Value) -> Value {
-    if let Some(object) = schema.as_object_mut() {
-        object.insert("type".into(), "object".into());
-        let has_properties = object.get("properties").is_some_and(Value::is_object);
-        if !has_properties {
-            object.insert("properties".into(), Value::Object(serde_json::Map::new()));
-        }
+fn schema(mut schema: Map<String, Value>) -> Value {
+    schema.insert("type".into(), "object".into());
+    let has_properties = schema.get("properties").is_some_and(Value::is_object);
+    if !has_properties {
+        schema.insert("properties".into(), Map::new().into());
     }
-    schema
+    schema.into()
 }
 
 /// Calls the tools of a server.
@@ -565,14 +573,8 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// What `rmcp` does not do by itself: some older servers exit on a request they do not
-/// know.
-fn wants_initialize(error: &ClientInitializeError) -> bool {
-    is_closed(error) || is_older(error)
-}
-
 /// It knows the newest way to connect, but not its protocol version.
-fn is_older(error: &ClientInitializeError) -> bool {
+fn supports_initialize(error: &ClientInitializeError) -> bool {
     let ClientInitializeError::NoCompatibleProtocolVersion {
         server_supported, ..
     } = error
@@ -618,10 +620,7 @@ fn root(error: &dyn Error) -> String {
 }
 
 fn short(text: &str) -> String {
-    match text.char_indices().nth(MAX_ERROR) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
+    shortened(text, MAX_ERROR).into_owned()
 }
 
 #[cfg(test)]
@@ -645,7 +644,7 @@ mod tests {
                 json!({"type": "object", "properties": {"a": {}}, "required": ["a"]}),
             ),
         ] {
-            assert_eq!(schema(given), expected);
+            assert_eq!(schema(given.as_object().unwrap().clone()), expected);
         }
     }
 }

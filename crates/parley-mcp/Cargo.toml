@@ -15,7 +15,6 @@ parley-core.workspace = true
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "creation-flags", "job-object", "kill-on-drop", "process-group", "process-session"] }
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest", "reqwest"] }
-serde.workspace = true
 serde_json.workspace = true
 shell-words = "1"
 tokio = { workspace = true, features = ["io-util", "process"] }

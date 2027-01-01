@@ -76,7 +76,8 @@ async fn a_turn_uses_the_tools_of_a_server() {
     f.answer_text("Done.");
     f.answer_done();
     f.until(|f| *f.status() == MessageStatus::Complete).await;
-    let saved = f.app.settings().mcp_servers[0].approval("files.read");
+    let saved = &f.app.settings().mcp_servers[0];
+    let saved = saved.approval("files.read", &saved.identity());
     assert_eq!(saved, parley_core::tools::Approval::AlwaysAllow);
 
     // Dock mode: nothing stops with the window.
@@ -161,7 +162,7 @@ async fn the_tools_panel() {
     let mut f = Fixture::with_servers(vec![files.clone(), off]).await;
     f.act(Action::TogglePanel(Panel::Tools));
     assert!(f.finds("This chat uses 0 tools."));
-    assert!(f.finds("Turned off in Settings"));
+    assert!(f.finds("Turned off"));
     f.ask("Hello").await;
     f.answer_text("Hi.");
     f.answer_done();

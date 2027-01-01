@@ -6,7 +6,7 @@ use parley_core::Redacted;
 use parley_core::mcp::{EnvVar, McpServer, ServerId, StartPolicy, Transport};
 use parley_core::os::Os;
 use parley_core::settings::Settings;
-use parley_mcp::{Secrets, check_url, command_line, looks_secret};
+use parley_mcp::{Secrets, check, command_line, looks_secret};
 
 /// How the server is reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,13 +267,13 @@ impl Form {
             }
             Kind::Http => {
                 let url = self.url.trim();
-                check_url(url).map_err(|_| "Enter a URL that begins with http:// or https://.")?;
                 Transport::Http {
                     url: url.to_owned(),
                     headers: rows.into_iter().map(|row| row.name).collect(),
                 }
             }
         };
+        check(&transport)?;
         // Its tools may have been changed since the form was opened.
         let saved = self.id.as_ref().and_then(|id| settings.mcp_server(id));
         let server = saved.cloned();
@@ -298,18 +298,6 @@ impl Form {
             if name.is_empty() {
                 return Err(format!("Enter a name for each {what}."));
             }
-            let is_valid = if is_header {
-                name.chars().all(is_header_char)
-            } else {
-                !name.contains(['=', '\0'])
-            };
-            if !is_valid {
-                return Err(format!("“{name}” is not a valid name of a {what}."));
-            }
-            // Windows and HTTP ignore the case.
-            if vars.iter().any(|var| var.name.eq_ignore_ascii_case(name)) {
-                return Err(format!("There are two {what}s named {name}."));
-            }
             let value = row.value.expose();
             let value = match &row.stored_as {
                 _ if !row.is_secret => Some(value.clone()),
@@ -331,11 +319,6 @@ impl Form {
         let typed = Secrets::new(typed);
         Ok((vars, SecretChange { typed, kept }))
     }
-}
-
-/// Of a token in RFC 9110.
-fn is_header_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
 }
 
 /// The command with its arguments as the user types it.

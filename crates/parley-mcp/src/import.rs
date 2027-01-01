@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use parley_core::mcp::{EnvVar, McpServer, Transport};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::Secrets;
+use crate::valid::check;
 
 /// One server of the JSON.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,8 +43,7 @@ pub fn parse_import(json: &str, taken: &[&str]) -> Result<Vec<ImportEntry>, Stri
     }
     let mut taken: Vec<String> = taken.iter().map(|&name| name.to_owned()).collect();
     let entries = servers.into_iter().map(|(name, entry)| {
-        let server = entry.as_object().ok_or_else(|| "not an object".to_owned());
-        let server = server.and_then(parse_server).map(|(transport, secrets)| {
+        let server = parse_server(&entry).map(|(transport, secrets)| {
             let name = unique_name(&name, &taken);
             taken.push(name.clone());
             (McpServer::new(name, transport), secrets)
@@ -54,7 +54,7 @@ pub fn parse_import(json: &str, taken: &[&str]) -> Result<Vec<ImportEntry>, Stri
 }
 
 /// `name`, or `name (2)` and so on if there is one.
-pub fn unique_name(name: &str, taken: &[String]) -> String {
+fn unique_name(name: &str, taken: &[String]) -> String {
     let is_taken = |name: &str| taken.iter().any(|other| other == name);
     let name = match name.trim() {
         "" => "Server",
@@ -68,7 +68,7 @@ pub fn unique_name(name: &str, taken: &[String]) -> String {
     free.next().unwrap_or_default()
 }
 
-fn parse_server(entry: &Map<String, Value>) -> Result<(Transport, Secrets), String> {
+fn parse_server(entry: &Value) -> Result<(Transport, Secrets), String> {
     let text = |key: &str| entry.get(key).and_then(Value::as_str);
     match text("type").or_else(|| text("transport")) {
         Some("sse") => return Err("legacy SSE transport not supported".into()),
@@ -100,29 +100,22 @@ fn parse_server(entry: &Map<String, Value>) -> Result<(Transport, Secrets), Stri
             cwd: text("cwd").map(Into::into),
             env: env.collect(),
         };
+        check(&transport)?;
         return Ok((transport, Secrets::new(secrets)));
     }
     let Some(url) = text("url").or_else(|| text("httpUrl")) else {
         return Err("neither a command nor a URL".into());
     };
-    check_url(url)?;
     let headers = strings(entry, "headers")?;
     let transport = Transport::Http {
         url: url.to_owned(),
         headers: headers.keys().cloned().collect(),
     };
+    check(&transport)?;
     Ok((transport, Secrets::new(headers)))
 }
 
-/// The error is for the user.
-pub fn check_url(url: &str) -> Result<(), String> {
-    match url::Url::parse(url) {
-        Ok(url) if matches!(url.scheme(), "http" | "https") && url.has_host() => Ok(()),
-        _ => Err("the URL must begin with http:// or https://".into()),
-    }
-}
-
-fn strings(entry: &Map<String, Value>, key: &str) -> Result<BTreeMap<String, String>, String> {
+fn strings(entry: &Value, key: &str) -> Result<BTreeMap<String, String>, String> {
     let values = match entry.get(key) {
         None | Some(Value::Null) => return Ok(BTreeMap::new()),
         Some(Value::Object(values)) => values,
@@ -234,7 +227,7 @@ mod tests {
         let expected = [
             "",
             "neither a command nor a URL",
-            "the URL must begin with http:// or https://",
+            "The URL must begin with http:// or https://.",
             "“args” is not a list",
             "“env”: A is not text",
             "unknown transport",

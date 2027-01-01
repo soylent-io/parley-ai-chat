@@ -1,9 +1,9 @@
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use futures::stream::{BoxStream, SelectAll};
 use iced_test::runtime::{Action, task, window as runtime_window};
 use iced_test::simulator;
+use parley_core::clock::FakeClock;
 use parley_core::mcp::{McpTool, StartPolicy};
 use parley_core::settings::SettingsStore;
 use parley_mcp::ServerStatus;
@@ -16,22 +16,13 @@ use crate::app;
 use crate::testing::mcp_server;
 use crate::ui::settings::servers::view;
 
-#[derive(Default)]
-struct TestClock(AtomicI64);
-
-impl Clock for TestClock {
-    fn now(&self) -> UnixMillis {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
 /// The section with its settings; effects run while the test waits.
 struct Harness {
     servers: Servers,
     settings: Settings,
     secrets: Arc<MemorySecretStore>,
     dialogs: Arc<FakeFileDialog>,
-    clock: Arc<TestClock>,
+    clock: Arc<FakeClock>,
     running: SelectAll<BoxStream<'static, Action<Message>>>,
     store: Store,
     _dir: tempfile::TempDir,
@@ -47,7 +38,7 @@ impl Harness {
         let mut services = Services::in_memory_with(secrets.clone());
         let dialogs = Arc::new(FakeFileDialog::default());
         services.dialogs = dialogs.clone();
-        let clock = Arc::new(TestClock::default());
+        let clock = Arc::new(FakeClock::default());
         let settings = Settings::default();
         let dir = tempfile::tempdir().unwrap();
         let mut harness = Self {
@@ -65,7 +56,7 @@ impl Harness {
     }
 
     fn send(&mut self, message: Message) {
-        let effects = self.servers.update(message, &mut self.settings);
+        let (effects, _) = self.servers.update(message, &mut self.settings);
         self.run(effects);
     }
 
@@ -172,7 +163,7 @@ impl Harness {
     }
 
     fn answer(&mut self, run: bool) {
-        self.clock.0.fetch_add(TOO_EARLY, Ordering::Relaxed);
+        self.clock.advance(TOO_EARLY);
         self.send(Message::Answer(run));
     }
 
@@ -302,7 +293,7 @@ async fn incomplete_forms_are_not_saved() {
             Kind::Http,
             "a.b",
             &[],
-            "Enter a URL that begins with http:// or https://.",
+            "The URL must begin with http:// or https://.",
         ),
         (
             "B",
@@ -485,9 +476,15 @@ async fn a_test_lists_the_tools() {
     assert!(!h.server(0).is_tool_enabled("read"));
     h.click("Allow all");
     let server = h.server(0);
-    assert_eq!(server.approval("find"), Approval::AlwaysAllow);
+    assert_eq!(
+        server.approval("find", &server.identity()),
+        Approval::AlwaysAllow
+    );
     h.click("Ask for all");
-    assert_eq!(h.server(0).approval("find"), Approval::Ask);
+    assert_eq!(
+        h.server(0).approval("find", &h.server(0).identity()),
+        Approval::Ask
+    );
 
     h.click("Restart");
     let id = h.server(0).id.clone();
@@ -496,7 +493,7 @@ async fn a_test_lists_the_tools() {
     h.click("Files");
     assert!(!h.server(0).enabled);
     assert_eq!(h.servers.mcp().status(&id), ServerStatus::Stopped);
-    assert!(h.finds("HTTP · Off · 3 tools"));
+    assert!(h.finds("HTTP · Turned off · 3 tools"));
     let stored = h.store.tool_caches().await.unwrap();
     assert_eq!(stored[0].1.tools.len(), 3);
 }
@@ -567,7 +564,7 @@ async fn servers_start_with_the_app_if_the_user_wants() {
     let store = Store::open(dir.path()).unwrap();
     let mut servers = Servers::new(
         Services::in_memory(),
-        Arc::new(TestClock::default()),
+        Arc::new(FakeClock::default()),
         &settings,
     );
     let launched = servers.perform(Effect::Launch, Some(&store), None);
@@ -602,9 +599,15 @@ fn late_reports_of_the_registry_are_ignored() {
         approval: Approval::AlwaysAllow,
     };
     Servers::on_event(approval("other".into()), &mut settings);
-    assert_eq!(settings.mcp_servers[0].approval("x"), Approval::Ask);
+    assert_eq!(
+        settings.mcp_servers[0].approval("x", &settings.mcp_servers[0].identity()),
+        Approval::Ask
+    );
     Servers::on_event(approval(server.identity()), &mut settings);
-    assert_eq!(settings.mcp_servers[0].approval("x"), Approval::AlwaysAllow);
+    assert_eq!(
+        settings.mcp_servers[0].approval("x", &settings.mcp_servers[0].identity()),
+        Approval::AlwaysAllow
+    );
 
     let tools = |id: &ServerId| Event::Tools(id.clone(), Arc::default());
     let known = Servers::on_event(tools(&server.id), &mut settings);

@@ -1,16 +1,15 @@
 //! The Tools panel: which servers and tools the chat uses.
 
-use iced::widget::{Column, button, checkbox, column, container, row};
+use iced::widget::{Column, checkbox, column, container, row};
 use iced::{Alignment, Element, Length, Widget};
 use parley_core::mcp::{McpServer, ToolOverrides};
-use parley_mcp::escaped;
+use parley_core::text::visible_line;
 
 use crate::app::Message;
 use crate::chat::{Action, OpenChat};
-use crate::servers::tool_count;
+use crate::servers::{status_text, tool_count};
 use crate::ui::MainView;
-use crate::ui::settings::servers::status_text;
-use crate::ui::style::{STYLE, muted, scrolled, small, small_button};
+use crate::ui::style::{STYLE, disclosure, muted, scrolled, small};
 
 /// More tools make many models choose worse, and each request larger.
 const MANY_TOOLS: usize = 64;
@@ -47,7 +46,7 @@ fn server_view<'a>(
     let cache = mcp.cache(id);
     let is_used = server.enabled && chosen.uses(server);
     let toggle = checkbox(is_used)
-        .label(escaped(&server.name))
+        .label(visible_line(&server.name))
         .text_size(STYLE.text_size);
     let toggle = if server.enabled {
         let id = id.clone();
@@ -55,22 +54,16 @@ fn server_view<'a>(
     } else {
         toggle
     };
-    let status = if server.enabled {
-        status_text(&mcp.status(id))
-    } else {
-        "Turned off in Settings".into()
-    };
+    let status = status_text(server, &mcp.status(id));
     let is_expanded = view.chat.expanded.contains(id);
     let expand = cache.as_ref().map(|cache| {
-        let arrow = if is_expanded { "▾" } else { "▸" };
-        small_button(format!("{arrow} {}", tool_count(cache.tools.len())))
-            .style(button::text)
+        disclosure(&tool_count(cache.tools.len()), is_expanded)
             .on_press(Message::Chat(Action::ExpandServer(id.clone())))
     });
     let tools = cache.filter(|_| is_expanded).map(|cache| {
         let tools = cache.tools.iter().map(|tool| {
             let toggle = checkbox(chosen.uses_tool(server, &tool.name))
-                .label(escaped(&tool.name))
+                .label(visible_line(&tool.name).into_owned())
                 .text_size(STYLE.small_text_size);
             if !is_used {
                 return toggle.boxed();

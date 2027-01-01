@@ -1,12 +1,12 @@
 //! Asks whether the command of an MCP server may run.
 
-use iced::widget::{button, column, container, row, space, text};
-use iced::{Element, Font, Length};
+use iced::widget::{button, column, row, space, text};
+use iced::{Element, Font};
 use parley_core::mcp::Transport;
-use parley_mcp::escaped;
+use parley_core::text::visible_line;
 
 use super::confirm::{Choice, dialog_button, over_window};
-use super::style::{STYLE, body, scrolled, secondary, small, weak_box};
+use super::style::{STYLE, body, scrolled, scrolled_box, secondary, small};
 use crate::app::Message;
 use crate::servers::{self, Question, address};
 
@@ -23,28 +23,28 @@ pub fn view(question: &Question) -> Element<'_, Message> {
         dialog_button(label, is_focused, style, Message::Servers(answer))
     };
     let command = body(address(server)).font(Font::MONOSPACE);
-    let command = container(scrolled(command).width(Length::Fill))
-        .height(Length::Fit.max(COMMAND_HEIGHT))
-        .padding(STYLE.spacing)
-        .style(|theme| weak_box(theme, 6));
     let (folder, variables) = match &server.transport {
         Transport::Stdio { cwd, env, .. } => {
             let names: Vec<&str> = env.iter().map(|var| var.name.as_str()).collect();
             let folder = cwd.as_ref().map(|cwd| cwd.to_string_lossy());
-            (folder, names.join(", "))
+            (folder, (!names.is_empty()).then(|| names.join(", ")))
         }
-        Transport::Http { .. } => (None, String::new()),
+        Transport::Http { .. } => (None, None),
     };
-    let folder = folder.map(|folder| small(format!("In the folder {}", escaped(&folder))));
-    let has_variables = !variables.is_empty();
-    let variables = format!("With the environment variables {}", escaped(&variables));
+    let folder = folder.map(|folder| small(format!("In the folder {}", visible_line(&folder))));
+    let variables = variables.map(|names| {
+        small(format!(
+            "With the environment variables {}",
+            visible_line(&names)
+        ))
+    });
     let card = column![
-        text(format!("Run the command of “{}”?", escaped(&server.name)))
+        text(format!("Run the command of “{}”?", visible_line(&server.name)))
             .size(STYLE.heading_size)
             .wrapping(text::Wrapping::WordOrGlyph),
-        command,
+        scrolled_box(scrolled(command), COMMAND_HEIGHT),
         folder,
-        has_variables.then(|| small(variables)),
+        variables,
         body("It runs with your rights and can read and change your files. Only run commands you trust."),
         row![
             space::horizontal(),

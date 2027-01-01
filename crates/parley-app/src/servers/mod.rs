@@ -18,8 +18,9 @@ use parley_core::clock::{Clock, UnixMillis};
 use parley_core::mcp::{McpServer, ServerId, ToolCache, Transport};
 use parley_core::settings::Settings;
 use parley_core::store::{Store, StoreError};
+use parley_core::text::visible_line;
 use parley_core::tools::Approval;
-use parley_mcp::{Event, Mcp, Secrets};
+use parley_mcp::{Event, Mcp, Secrets, ServerStatus};
 
 use crate::chat::TOO_EARLY;
 use crate::services::Services;
@@ -53,8 +54,8 @@ pub enum Message {
 
     // Results of effects
     Registry(Event),
-    Tested(ServerId, u64, Result<Arc<ToolCache>, String>),
-    Restarted(ServerId, u64, Result<(), String>),
+    /// What to show of the check with this number; `None`: nothing.
+    Checked(ServerId, u64, Option<Result<String, String>>),
     /// The secrets of the page that was open as this number.
     Stored(u64, Result<(), String>),
     /// Something that is not tied to a page failed.
@@ -190,15 +191,16 @@ impl Servers {
         self.operation += 1;
     }
 
-    /// Changes `settings` if servers change; the caller saves it.
-    pub fn update(&mut self, message: Message, settings: &mut Settings) -> Vec<Effect> {
+    /// Returns also whether `settings` changed; the caller saves them then.
+    pub fn update(&mut self, message: Message, settings: &mut Settings) -> (Vec<Effect>, bool) {
         let before = settings.mcp_servers.clone();
         let effects = self.handle(message, settings);
-        if before != settings.mcp_servers {
+        let has_changed = before != settings.mcp_servers;
+        if has_changed {
             self.services.mcp.configure(&settings.mcp_servers);
         }
         self.look_for_question();
-        effects
+        (effects, has_changed)
     }
 
     fn handle(&mut self, message: Message, settings: &mut Settings) -> Vec<Effect> {
@@ -251,13 +253,7 @@ impl Servers {
             Message::ImportPage(message) => return self.update_import(message, settings),
             Message::Answer(run) => self.answer(run, settings),
             Message::Registry(event) => return Self::on_event(event, settings),
-            Message::Tested(id, number, result) => {
-                self.checked(&id, number, Some(result.map(|cache| found(&cache))));
-            }
-            // The status tells how it goes on.
-            Message::Restarted(id, number, result) => {
-                self.checked(&id, number, result.err().map(Err));
-            }
+            Message::Checked(id, number, result) => self.checked(&id, number, result),
             Message::Stored(operation, result) if operation == self.operation => {
                 self.stored(result, settings);
             }
@@ -415,16 +411,12 @@ impl Servers {
             return;
         };
         for (id, before) in before {
-            settings.mcp_servers.retain_mut(|server| {
-                if server.id != id {
-                    return true;
-                }
-                match &before {
-                    Some(before) => server.clone_from(before),
-                    None => return false,
-                }
-                true
-            });
+            match (before, settings.mcp_server_mut(&id)) {
+                (Some(before), Some(server)) => *server = before,
+                (None, _) => settings.mcp_servers.retain(|server| server.id != id),
+                // Removed in the meantime.
+                (Some(_), None) => {}
+            }
         }
         match &mut self.page {
             Page::Form(form) => {
@@ -463,14 +455,10 @@ impl Servers {
 
     /// The one that is asked stays as long as something waits for it.
     fn look_for_question(&mut self) {
-        let mut pending = self.services.mcp.pending();
+        let pending = self.services.mcp.pending();
         let current = self.question.as_ref();
         let current = current.and_then(|q| pending.iter().position(|p| p.server.id == q.server.id));
-        let next = if pending.is_empty() {
-            None
-        } else {
-            Some(pending.swap_remove(current.unwrap_or(0)))
-        };
+        let next = pending.into_iter().nth(current.unwrap_or(0));
         self.question = next.map(|next| {
             let identity = next.server.identity();
             let known = self.question.take().filter(|question| {
@@ -547,15 +535,14 @@ impl Servers {
             }
             Effect::Test(id, number) => {
                 let server = id.clone();
-                let test = async move { mcp.test(&server).await };
-                let result = move |result| Message::Tested(id.clone(), number, result);
-                self.check_work(number, Task::perform(test, result))
+                let test = async move { Some(mcp.test(&id).await.map(|cache| found(&cache))) };
+                self.check_work(server, number, test)
             }
             Effect::Restart(id, number) => {
                 let server = id.clone();
-                let restart = async move { mcp.restart(&server).await };
-                let result = move |result| Message::Restarted(id.clone(), number, result);
-                self.check_work(number, Task::perform(restart, result))
+                // The status tells how it goes on.
+                let restart = async move { mcp.restart(&id).await.err().map(Err) };
+                self.check_work(server, number, restart)
             }
             Effect::ChangeSecrets(operation, id, change) => {
                 let changed = async move {
@@ -636,12 +623,17 @@ impl Servers {
     }
 
     /// Runs until the check is given up.
-    fn check_work(&mut self, number: u64, task: Task<Message>) -> Task<Message> {
-        let mut checks = self.checks.values_mut();
-        let Some(check) = checks.find(|check| check.number == number) else {
+    fn check_work(
+        &mut self,
+        id: ServerId,
+        number: u64,
+        work: impl Future<Output = Option<Result<String, String>>> + Send + 'static,
+    ) -> Task<Message> {
+        let Some(check) = self.checks.get_mut(&id).filter(|c| c.number == number) else {
             return Task::none();
         };
-        let (task, handle) = task.abortable();
+        let result = move |result| Message::Checked(id.clone(), number, result);
+        let (task, handle) = Task::perform(work, result).abortable();
         check.work = Some(handle.abort_on_drop());
         task
     }
@@ -662,7 +654,7 @@ fn found(cache: &ToolCache) -> String {
     let mut parts = vec![server.copied().collect::<Vec<_>>().join(" ")];
     parts.retain(|part| !part.is_empty());
     parts.push(tool_count(cache.tools.len()));
-    parley_mcp::escaped(&parts.join(" · "))
+    visible_line(&parts.join(" · ")).into_owned()
 }
 
 pub fn tool_count(count: usize) -> String {
@@ -672,13 +664,24 @@ pub fn tool_count(count: usize) -> String {
     }
 }
 
+/// For the user.
+pub fn status_text(server: &McpServer, status: &ServerStatus) -> &'static str {
+    match status {
+        _ if !server.enabled => "Turned off",
+        ServerStatus::Stopped => "Stopped",
+        ServerStatus::Starting => "Starting…",
+        ServerStatus::Running => "Running",
+        ServerStatus::Failed(_) => "Failed",
+    }
+}
+
 /// How the server is reached, as one line.
 pub fn address(server: &McpServer) -> String {
     let address = match &server.transport {
         Transport::Stdio { command, args, .. } => form::line(command, args),
         Transport::Http { url, .. } => url.clone(),
     };
-    parley_mcp::escaped(&address)
+    visible_line(&address).into_owned()
 }
 
 async fn launch(mcp: Mcp, store: Store) {

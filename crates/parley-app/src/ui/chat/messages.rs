@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use iced::Widget;
 use iced::widget::text::IntoFragment;
-use iced::widget::{Column, button, column, container, hover, keyed_column, row, space, text};
+use iced::widget::{Column, column, container, hover, keyed_column, row, space, text};
 use iced::{Alignment, Element, Length, Theme, border};
 use parley_core::chat::split_error;
 use parley_core::domain::{Message as ChatMessage, MessageStatus, Role, Usage};
@@ -27,7 +27,7 @@ use crate::ui::icons::{self, icon_button, icon_button_with};
 use crate::ui::map_events::editor_without_shortcuts;
 use crate::ui::menu::menu;
 use crate::ui::selectable;
-use crate::ui::style::{STYLE, muted, secondary, small_button, weak_box};
+use crate::ui::style::{STYLE, disclosure, muted, secondary, small_button, weak_box};
 
 /// Leaves room beside the user's messages, so the sides differ.
 const USER_INDENT: f32 = 60.0;
@@ -262,9 +262,7 @@ fn thinking(view: &MessageView) -> Option<Column<Element<'_, Message>>> {
         return None;
     }
     let label = thinking_label(view.is_streaming(), view.thought_for);
-    let arrow = if view.thinking_open { "▾" } else { "▸" };
-    let toggle = small_button(format!("{arrow} {label}"))
-        .style(button::text)
+    let toggle = disclosure(&label, view.thinking_open)
         .padding([2.0, 0.0])
         .on_press(Message::Chat(Action::ToggleThinking(view.message.id)));
     let content = view.thinking_open.then(|| {

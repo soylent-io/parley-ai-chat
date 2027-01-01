@@ -4606,6 +4606,7 @@ dependencies = [
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
@@ -4622,7 +4623,6 @@ dependencies = [
  "process-wrap",
  "reqwest",
  "rmcp",
- "serde",
  "serde_json",
  "shell-words",
  "tempfile",

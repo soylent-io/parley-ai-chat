@@ -183,11 +183,6 @@ impl McpServer {
     /// Changes with everything that decides which program answers, but not with the
     /// values of variables and headers.
     pub fn identity(&self) -> String {
-        let sorted = |names: Vec<&str>| {
-            let mut names = names;
-            names.sort_unstable();
-            names.into_iter().map(str::to_owned).collect::<Vec<_>>()
-        };
         let parts = match &self.transport {
             Transport::Stdio {
                 command,
@@ -199,13 +194,9 @@ impl McpServer {
                 command,
                 args,
                 cwd.as_ref().map(|cwd| cwd.to_string_lossy()),
-                sorted(env.iter().map(|var| var.name.as_str()).collect()),
+                sorted(env.iter().map(|var| &var.name)),
             ]),
-            Transport::Http { url, headers } => serde_json::json!([
-                "http",
-                url,
-                sorted(headers.iter().map(String::as_str).collect()),
-            ]),
+            Transport::Http { url, headers } => serde_json::json!(["http", url, sorted(headers),]),
         };
         hex(&parts.to_string())
     }
@@ -224,9 +215,10 @@ impl McpServer {
         self.tools.get(tool).is_none_or(|setting| setting.enabled)
     }
 
-    pub fn approval(&self, tool: &str) -> Approval {
+    /// `identity`: [`Self::identity`], as it takes a while to compute.
+    pub fn approval(&self, tool: &str, identity: &str) -> Approval {
         let allowed = self.tools.get(tool).and_then(|t| t.always_allowed.as_ref());
-        if allowed.is_some_and(|allowed| *allowed == self.identity()) {
+        if allowed.is_some_and(|allowed| allowed == identity) {
             Approval::AlwaysAllow
         } else {
             Approval::Ask
@@ -261,6 +253,12 @@ impl McpServer {
             Transport::Http { headers, .. } => headers.iter().map(String::as_str).collect(),
         }
     }
+}
+
+fn sorted<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<&'a String> {
+    let mut names: Vec<_> = names.into_iter().collect();
+    names.sort_unstable();
+    names
 }
 
 /// SHA-256 as hex.
@@ -440,12 +438,15 @@ mod tests {
         server.approved_command = Some(server.identity());
         server.set_approval("read", Approval::AlwaysAllow);
         assert!(!server.needs_confirmation());
-        assert_eq!(server.approval("read"), Approval::AlwaysAllow);
-        assert_eq!(server.approval("write"), Approval::Ask);
+        assert_eq!(
+            server.approval("read", &server.identity()),
+            Approval::AlwaysAllow
+        );
+        assert_eq!(server.approval("write", &server.identity()), Approval::Ask);
 
         server.transport = stdio("npx", &["files", "/"]).transport;
         assert!(server.needs_confirmation());
-        assert_eq!(server.approval("read"), Approval::Ask);
+        assert_eq!(server.approval("read", &server.identity()), Approval::Ask);
 
         assert!(!http("https://a", &[]).needs_confirmation());
     }

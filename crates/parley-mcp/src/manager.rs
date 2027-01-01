@@ -1,14 +1,13 @@
 //! Runs the servers and offers their tools to chats.
 
-use std::collections::{HashMap, VecDeque};
-use std::ffi::OsString;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::future::join_all;
 use parley_core::domain::SessionId;
-use parley_core::mcp::{McpServer, ServerId, ToolCache, ToolOverrides};
+use parley_core::mcp::{McpServer, ServerId, StartPolicy, ToolCache, ToolOverrides, Transport};
 use parley_core::tools::{Approval, ToolDef, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 use serde_json::Value;
 use tokio::sync::{OnceCell, mpsc, oneshot, watch};
@@ -20,7 +19,7 @@ use crate::connection::{Call, Connection, Failure, Link};
 use crate::names;
 use crate::output::Output;
 use crate::path::{self, LoginShell, Shell};
-use crate::secrets::SecretSource;
+use crate::secrets::{SecretSource, Secrets};
 
 /// For one attempt, including the list of tools: `npx` may download the server.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -42,7 +41,10 @@ const FAILURE_WINDOW: Duration = Duration::from_mins(5);
 const CALL_RETRY: Duration = Duration::from_secs(30);
 /// For servers that report changes very often.
 const LIST_PAUSE: Duration = Duration::from_millis(200);
-const MAX_SNAPSHOTS: usize = 64;
+/// Before a server that writes a lot is reported again.
+const OUTPUT_PAUSE: Duration = Duration::from_millis(200);
+/// Each has copies of its tools.
+const MAX_SNAPSHOTS: usize = 8;
 const NOT_APPROVED: &str = "Server not approved";
 
 /// For the app.
@@ -100,7 +102,6 @@ struct State {
     /// Servers that were removed but may still be stopping.
     stopping: Vec<JoinHandle<()>>,
     snapshots: HashMap<ToolOverrides, Arc<[ToolDef]>>,
-    next_waiter: u64,
     /// Nothing starts any more.
     is_closed: bool,
 }
@@ -110,8 +111,6 @@ struct Entry {
     identity: String,
     status: watch::Sender<Status>,
     output: Arc<Output>,
-    /// An event was sent and the output was not read since.
-    has_told_output: Arc<AtomicBool>,
     task: Option<Task>,
     waiters: Vec<Waiter>,
     /// The user did not confirm the command.
@@ -139,7 +138,6 @@ struct Task {
 
 /// Waits for the user to confirm a command.
 struct Waiter {
-    key: u64,
     in_settings: bool,
     answer: oneshot::Sender<bool>,
 }
@@ -165,6 +163,35 @@ struct Connector {
     secrets: Arc<dyn SecretSource>,
     shell: Option<Box<dyn Shell>>,
     path: OnceCell<OsString>,
+    /// The identities of servers that do not know the newest protocol.
+    older: Mutex<HashSet<String>>,
+}
+
+impl Connector {
+    async fn secrets(&self, server: &McpServer) -> Result<Secrets, Failure> {
+        if server.secret_names().is_empty() {
+            return Ok(Secrets::default());
+        }
+        let loaded = self.secrets.load(&server.id).await;
+        loaded.map_err(Failure::permanent)
+    }
+
+    async fn path(&self, server: &McpServer) -> &OsStr {
+        if matches!(server.transport, Transport::Http { .. }) {
+            return OsStr::new("");
+        }
+        let search = || path::search_path(self.shell.as_deref());
+        self.path.get_or_init(search).await
+    }
+}
+
+/// Where the commands of servers are searched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchPath {
+    /// As in a terminal: asks the login shell.
+    Shell,
+    /// The `PATH` of this process.
+    Process,
 }
 
 #[async_trait::async_trait]
@@ -174,38 +201,31 @@ impl Connect for Connector {
         server: &McpServer,
         output: &Arc<Output>,
     ) -> Result<Box<dyn Link>, Failure> {
-        let secrets = if server.secret_names().is_empty() {
-            crate::Secrets::default()
-        } else {
-            let loaded = self.secrets.load(&server.id).await;
-            loaded.map_err(Failure::permanent)?
-        };
-        let path = self
-            .path
-            .get_or_init(|| path::search_path(self.shell.as_deref()));
-        let connection = Connection::open(server, secrets, path.await, output).await?;
+        let older = || self.older.lock().unwrap_or_else(PoisonError::into_inner);
+        let identity = server.identity();
+        // Found out again if it fails: the server may have been updated.
+        let is_older = older().remove(&identity);
+        let (secrets, path) = tokio::join!(self.secrets(server), self.path(server));
+        let connection = Connection::open(server, secrets?, path, is_older, output).await?;
+        if connection.is_older {
+            older().insert(identity);
+        }
         Ok(Box::new(connection))
     }
 }
 
 impl Mcp {
     /// Without servers. Events must be read.
-    pub fn new(secrets: Arc<dyn SecretSource>) -> (Self, mpsc::UnboundedReceiver<Event>) {
-        let shell = cfg!(unix).then(|| Box::new(LoginShell) as Box<dyn Shell>);
+    pub fn new(
+        secrets: Arc<dyn SecretSource>,
+        path: SearchPath,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        let asks_shell = cfg!(unix) && path == SearchPath::Shell;
         Self::with_connector(Connector {
             secrets,
-            shell,
+            shell: asks_shell.then(|| Box::new(LoginShell) as Box<dyn Shell>),
             path: OnceCell::new(),
-        })
-    }
-
-    /// Like [`Self::new`], but commands are searched only in the `PATH` of this process.
-    #[doc(hidden)]
-    pub fn without_shell(secrets: Arc<dyn SecretSource>) -> (Self, mpsc::UnboundedReceiver<Event>) {
-        Self::with_connector(Connector {
-            secrets,
-            shell: None,
-            path: OnceCell::new(),
+            older: Mutex::default(),
         })
     }
 
@@ -222,6 +242,11 @@ impl Mcp {
     /// From now on these servers. Stops those that are gone, disabled or changed.
     pub fn configure(&self, servers: &[McpServer]) {
         let mut state = self.0.state();
+        let offers = |entries: &[Entry]| {
+            let offer = |entry: &Entry| (entry.server.name.clone(), entry.origin());
+            entries.iter().map(offer).collect::<Vec<_>>()
+        };
+        let before = offers(&state.entries);
         let mut old = std::mem::take(&mut state.entries);
         for server in servers {
             let known = old.iter().position(|entry| entry.server.id == server.id);
@@ -250,7 +275,11 @@ impl Mcp {
             state.stopping.extend(gone.task.map(|task| task.done));
         }
         state.stopping.retain(|task| !task.is_finished());
-        state.refresh();
+        if offers(&state.entries) == before {
+            state.snapshots.clear();
+        } else {
+            state.refresh();
+        }
         drop(state);
         self.0.changed();
     }
@@ -267,13 +296,11 @@ impl Mcp {
     /// Starts the servers that the user wants to run with the app. Must be called
     /// within the runtime.
     pub fn launch(&self) {
-        use parley_core::mcp::StartPolicy;
         let mut state = self.0.state();
         let ids: Vec<ServerId> = state
             .entries
             .iter()
             .filter(|entry| entry.server.start == StartPolicy::AtLaunch && entry.server.enabled)
-            .filter(|entry| !entry.server.needs_confirmation())
             .map(|entry| entry.server.id.clone())
             .collect();
         for id in ids {
@@ -327,19 +354,16 @@ impl Mcp {
 
     /// The tools of the server as it is configured now, if they are known.
     pub fn cache(&self, id: &ServerId) -> Option<Arc<ToolCache>> {
-        let mut state = self.0.state();
-        let identity = state.entry(id)?.identity.clone();
-        let cache = state.caches.get(id);
-        cache.filter(|cache| cache.identity == identity).cloned()
+        let state = self.0.state();
+        let entry = state.entries.iter().find(|e| e.server.id == *id)?;
+        state.valid_cache(entry).cloned()
     }
 
     /// The last lines the server wrote to stderr.
     pub fn output(&self, id: &ServerId) -> Vec<String> {
         let mut state = self.0.state();
-        state.entry(id).map_or_default(|entry| {
-            entry.has_told_output.store(false, Ordering::Relaxed);
-            entry.output.last(usize::MAX)
-        })
+        let entry = state.entry(id);
+        entry.map_or_default(|entry| entry.output.read_all())
     }
 
     /// Connects, lists the tools and stops the server again if it did not run. The
@@ -349,11 +373,7 @@ impl Mcp {
         let result = {
             let mut state = self.0.state();
             let entry = state.entry(id).ok_or("The server was removed")?;
-            let is_up = matches!(
-                &*entry.status.borrow(),
-                Status::Starting | Status::Running(_)
-            );
-            if is_up {
+            if entry.is_up() {
                 None
             } else {
                 let (sender, receiver) = oneshot::channel();
@@ -363,8 +383,8 @@ impl Mcp {
         };
         self.0.changed();
         if let Some(result) = result {
-            let stopped = || Err("The server was stopped".to_owned());
-            return result.await.unwrap_or_else(|_| stopped());
+            let stopped = |_| Err("The server was stopped".into());
+            return result.await.unwrap_or_else(stopped);
         }
         self.0.running(id, CALL_START_LIMIT).await?;
         self.cache(id)
@@ -423,9 +443,9 @@ impl ToolRegistry for Mcp {
                 let offered = offered.filter(|o| chat.uses_tool(&entry.server, &o.tool));
                 offered.map(|offered| ToolDef {
                     spec: offered.spec.clone(),
-                    approval: entry.server.approval(&offered.tool),
+                    approval: entry.server.approval(&offered.tool, &entry.identity),
                     display_name: offered.display_name.clone(),
-                    origin: format!("{}/{}", entry.server.id, entry.identity),
+                    origin: entry.origin(),
                 })
             })
             .collect();
@@ -454,16 +474,12 @@ impl ToolRegistry for Mcp {
         &self,
         _session: SessionId,
         name: &str,
+        origin: &str,
         input: Value,
     ) -> Result<ToolOutput, ToolError> {
-        let (id, tool, identity) = {
-            let state = self.0.state();
-            let (entry, offered) = state
-                .offered(name)
-                .ok_or_else(|| ToolError::Failed(format!("Unknown tool {name}")))?;
-            let id = entry.server.id.clone();
-            (id, offered.tool.clone(), entry.identity.clone())
-        };
+        let offered = self.0.state().offered(name, origin);
+        let (id, tool, identity) = offered
+            .ok_or_else(|| ToolError::Failed(format!("Not run: {name} was changed or removed")))?;
         let ready = self.0.ready(&id, Some(&identity), CALL_START_LIMIT).await;
         let (caller, server) = ready.map_err(ToolError::Failed)?;
         caller
@@ -471,17 +487,14 @@ impl ToolRegistry for Mcp {
             .await
     }
 
-    fn set_approval(&self, name: &str, approval: Approval) {
+    fn set_approval(&self, name: &str, origin: &str, approval: Approval) {
         let mut state = self.0.state();
-        let Some((entry, offered)) = state.offered(name) else {
+        let Some((id, tool, identity)) = state.offered(name, origin) else {
             return;
         };
-        let (id, tool) = (entry.server.id.clone(), offered.tool.clone());
-        let Some(entry) = state.entry(&id) else {
-            return;
-        };
-        entry.server.set_approval(&tool, approval);
-        let identity = entry.identity.clone();
+        if let Some(entry) = state.entry(&id) {
+            entry.server.set_approval(&tool, approval);
+        }
         state.snapshots.clear();
         drop(state);
         self.0.send(Event::Approval {
@@ -498,12 +511,12 @@ impl State {
         self.entries.iter_mut().find(|entry| entry.server.id == *id)
     }
 
-    fn offered(&self, wire_name: &str) -> Option<(&Entry, &Offered)> {
-        self.entries.iter().find_map(|entry| {
-            let mut offered = entry.offered.iter();
-            let found = offered.find(|offered| offered.spec.name == wire_name);
-            found.map(|offered| (entry, offered))
-        })
+    /// The server, its name of the tool and its identity.
+    fn offered(&self, wire_name: &str, origin: &str) -> Option<(ServerId, String, String)> {
+        let entry = self.entries.iter().find(|e| e.origin() == origin)?;
+        let offered = entry.offered.iter().find(|o| o.spec.name == wire_name)?;
+        let id = entry.server.id.clone();
+        Some((id, offered.tool.clone(), entry.identity.clone()))
     }
 
     /// Servers the chat uses whose tools are not known, if starting them may help.
@@ -521,7 +534,7 @@ impl State {
         unknown.map(|entry| entry.server.id.clone()).collect()
     }
 
-    fn valid_cache(&self, entry: &Entry) -> Option<&ToolCache> {
+    fn valid_cache(&self, entry: &Entry) -> Option<&Arc<ToolCache>> {
         let cache = self.caches.get(&entry.server.id)?;
         (cache.identity == entry.identity).then_some(cache)
     }
@@ -531,7 +544,7 @@ impl State {
         let slugs = names::slugs(self.entries.iter().map(|e| e.server.name.as_str()));
         let mut offered: Vec<Vec<Offered>> = Vec::new();
         for (entry, slug) in self.entries.iter().zip(slugs) {
-            let tools = self.valid_cache(entry).map_or(&[][..], |c| &c.tools);
+            let tools = self.valid_cache(entry).map_or(&[][..], |c| &c.tools[..]);
             let tool_names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
             let wire_names = names::wire_names(&slug, &tool_names);
             let tools = tools.iter().zip(wire_names).map(|(tool, name)| Offered {
@@ -545,15 +558,9 @@ impl State {
             });
             offered.push(tools.collect());
         }
-        let mut shown: Vec<(String, String)> = offered
-            .iter()
-            .flatten()
-            .map(|offered| (offered.display_name.clone(), offered.spec.name.clone()))
-            .collect();
-        names::distinguish(&mut shown);
-        for (offered, (name, _)) in offered.iter_mut().flatten().zip(shown) {
-            offered.display_name = name;
-        }
+        let shown = offered.iter_mut().flatten();
+        let shown = shown.map(|o| (&mut o.display_name, o.spec.name.as_str()));
+        names::distinguish(&mut shown.collect::<Vec<_>>());
         for (entry, offered) in self.entries.iter_mut().zip(offered) {
             entry.offered = offered;
         }
@@ -562,6 +569,16 @@ impl State {
 }
 
 impl Entry {
+    /// For [`ToolDef::origin`].
+    fn origin(&self) -> String {
+        format!("{}/{}", self.server.id, self.identity)
+    }
+
+    fn is_up(&self) -> bool {
+        let status = self.status.borrow();
+        matches!(&*status, Status::Starting | Status::Running(_))
+    }
+
     fn is_used(&self, chat: &ToolOverrides) -> bool {
         self.server.enabled && chat.uses(&self.server)
     }
@@ -596,22 +613,20 @@ impl Inner {
     }
 
     fn entry(&self, server: McpServer) -> Entry {
-        let has_told_output = Arc::new(AtomicBool::new(false));
-        let output = Output::new({
-            let (events, id) = (self.events.clone(), server.id.clone());
-            let has_told = has_told_output.clone();
-            move || {
-                if !has_told.swap(true, Ordering::Relaxed) {
-                    let _ = events.send(Event::Output(id.clone()));
-                }
-            }
+        let (events, id) = (self.events.clone(), server.id.clone());
+        // Called by the task that reads stderr.
+        let output = Output::new(move || {
+            let (events, id) = (events.clone(), id.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(OUTPUT_PAUSE).await;
+                let _ = events.send(Event::Output(id));
+            });
         });
         Entry {
             identity: server.identity(),
             server,
             status: watch::Sender::default(),
             output: Arc::new(output),
-            has_told_output,
             task: None,
             waiters: vec![],
             is_refused: false,
@@ -622,29 +637,25 @@ impl Inner {
     /// Waits until the user confirmed the command, if that is needed.
     async fn confirmed(self: &Arc<Self>, id: &ServerId, in_settings: bool) -> Result<(), String> {
         loop {
-            let (answer, _guard) = {
+            let (_guard, answer) = {
                 let mut state = self.state();
                 if state.is_closed {
                     return Err("Parley is quitting".into());
                 }
-                let key = state.next_waiter;
-                state.next_waiter += 1;
                 let entry = state.entry(id).ok_or("The server was removed")?;
                 if !entry.server.needs_confirmation() {
                     return Ok(());
                 }
                 let (sender, answer) = oneshot::channel();
                 entry.waiters.push(Waiter {
-                    key,
                     in_settings,
                     answer: sender,
                 });
                 let guard = WaiterGuard {
                     inner: self.clone(),
                     id: id.clone(),
-                    key,
                 };
-                (answer, guard)
+                (guard, answer)
             };
             self.changed();
             match answer.await {
@@ -693,9 +704,6 @@ impl Inner {
                     self.start(&mut state, id, None);
                     drop(state);
                     self.changed();
-                } else {
-                    // If it is gone, its task will find that out in a moment.
-                    entry.status.send_replace(Status::Starting);
                 }
             }
             let since = Instant::now();
@@ -711,7 +719,12 @@ impl Inner {
             let entry = state.entry(id).ok_or("The server was removed")?;
             (entry.status.subscribe(), entry.server.name.clone())
         };
-        let started = status.wait_for(|status| !matches!(status, Status::Starting));
+        let started = status.wait_for(|status| match status {
+            Status::Starting => false,
+            // Its task will find out in a moment.
+            Status::Running(caller) => !caller.is_gone(),
+            Status::Stopped | Status::Failed { .. } => true,
+        });
         match timeout(limit, started).await {
             Ok(Ok(status)) => match &*status {
                 Status::Failed { error, .. } => Err(format!("{name} does not run: {error}")),
@@ -735,11 +748,7 @@ impl Inner {
         let Some(entry) = state.entry(id) else {
             return;
         };
-        let is_up = matches!(
-            &*entry.status.borrow(),
-            Status::Starting | Status::Running(_)
-        );
-        if is_up || entry.server.needs_confirmation() {
+        if entry.is_up() || entry.server.needs_confirmation() {
             return;
         }
         let previous = entry.task.take().map(|task| {
@@ -752,7 +761,6 @@ impl Inner {
         let run = Run {
             inner: self.clone(),
             server: entry.server.clone(),
-            identity: entry.identity.clone(),
             output: entry.output.clone(),
             cancel: cancel.clone(),
         };
@@ -769,11 +777,10 @@ impl Inner {
     }
 }
 
-/// Removes the waiter when nobody waits any more.
+/// Removes the waiter when nobody waits any more. To be dropped after the receiver.
 struct WaiterGuard {
     inner: Arc<Inner>,
     id: ServerId,
-    key: u64,
 }
 
 impl Drop for WaiterGuard {
@@ -783,7 +790,7 @@ impl Drop for WaiterGuard {
             return;
         };
         let before = entry.waiters.len();
-        entry.waiters.retain(|waiter| waiter.key != self.key);
+        entry.waiters.retain(|waiter| !waiter.answer.is_closed());
         let is_removed = entry.waiters.len() < before;
         drop(state);
         if is_removed {
@@ -796,14 +803,13 @@ impl Drop for WaiterGuard {
 struct Run {
     inner: Arc<Inner>,
     server: McpServer,
-    identity: String,
     output: Arc<Output>,
     cancel: CancellationToken,
 }
 
 impl Run {
     async fn keep_running(self) {
-        let mut failures: VecDeque<Instant> = VecDeque::new();
+        let mut failures: Vec<Instant> = Vec::new();
         loop {
             let failure = match self.open().await {
                 None => return,
@@ -820,7 +826,7 @@ impl Run {
             let now = Instant::now();
             failures.retain(|failure| now.duration_since(*failure) < FAILURE_WINDOW);
             let delay = RESTARTS.get(failures.len());
-            failures.push_back(now);
+            failures.push(now);
             let server = &self.server.id;
             let error = &failure.text;
             let Some(delay) = delay.filter(|_| !failure.is_permanent) else {
@@ -913,11 +919,11 @@ impl Run {
 
     fn found(&self, tools: Arc<ToolCache>) {
         let mut state = self.inner.state();
-        let is_current = |entry: &mut Entry| entry.identity == self.identity;
-        if !state.entry(&self.server.id).is_some_and(is_current) {
+        let id = self.server.id.clone();
+        let is_current = |entry: &mut Entry| entry.identity == tools.identity;
+        if !state.entry(&id).is_some_and(is_current) || state.caches.get(&id) == Some(&tools) {
             return;
         }
-        let id = self.server.id.clone();
         state.caches.insert(id.clone(), tools.clone());
         state.refresh();
         drop(state);

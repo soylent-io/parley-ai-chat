@@ -16,6 +16,8 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub input: Value,
+    /// Who runs it ([`ToolDef::origin`]), once that is known.
+    pub origin: String,
 }
 
 /// What the user says to a call.
@@ -59,8 +61,6 @@ pub struct ToolLoop {
     calls: VecDeque<(ToolCall, Option<String>)>,
     /// The first of them. Otherwise it waits for the user.
     is_running: bool,
-    /// Who would run it ([`ToolDef::origin`]), as the user was asked.
-    origin: String,
 }
 
 impl ToolLoop {
@@ -70,7 +70,6 @@ impl ToolLoop {
             left: limit,
             calls: VecDeque::new(),
             is_running: false,
-            origin: String::new(),
         }
     }
 
@@ -114,7 +113,7 @@ impl ToolLoop {
         // While the card was asking, the tool may have gone or been replaced.
         let refused = match tools.iter().find(|tool| tool.spec.name == call.name) {
             None => Some(UNKNOWN),
-            Some(tool) if tool.origin != self.origin => Some(REPLACED),
+            Some(tool) if tool.origin != call.origin => Some(REPLACED),
             Some(_) => None,
         };
         if let Some(reason) = refused {
@@ -157,7 +156,7 @@ impl ToolLoop {
     }
 
     fn advance(&mut self, mut results: Vec<MessagePart>, tools: &[ToolDef]) -> Progress {
-        while let Some((call, invalid)) = self.calls.front() {
+        while let Some((call, invalid)) = self.calls.front_mut() {
             let id = &call.id;
             if self.left == 0 {
                 results.extend(self.drain(
@@ -184,7 +183,7 @@ impl ToolLoop {
                 continue;
             }
             self.is_running = tool.is_some_and(|tool| tool.approval == Approval::AlwaysAllow);
-            self.origin = tool.map_or_default(|tool| tool.origin.clone());
+            call.origin = tool.map_or_default(|tool| tool.origin.clone());
             let next = if self.is_running {
                 Next::Run(call.clone())
             } else {
@@ -200,14 +199,13 @@ impl ToolLoop {
 
     /// Ends the turn: results for the calls that have none.
     pub fn stop(&mut self) -> Vec<MessagePart> {
-        let running = self.running().map(|call| call.id.clone());
-        let mut results = Vec::new();
-        if let Some(id) = running {
-            results.push(failed(&id, STOPPED_RUNNING, ToolOutcome::Stopped));
+        let running = self.running();
+        let running = running.map(|call| failed(&call.id, STOPPED_RUNNING, ToolOutcome::Stopped));
+        if running.is_some() {
             self.calls.pop_front();
         }
-        results.extend(self.drain(STOPPED, ToolOutcome::Stopped));
-        results
+        let waiting = self.drain(STOPPED, ToolOutcome::Stopped);
+        running.into_iter().chain(waiting).collect()
     }
 
     fn drain(&mut self, reason: &str, outcome: ToolOutcome) -> Vec<MessagePart> {
@@ -257,6 +255,7 @@ fn calls(reply: &Message) -> impl Iterator<Item = (ToolCall, Option<String>)> {
             id: call.id.to_owned(),
             name: call.name.to_owned(),
             input: call.input.clone(),
+            origin: String::new(),
         };
         (call, invalid)
     })
@@ -293,7 +292,7 @@ mod tests {
     fn tools(always: &[&str]) -> Vec<ToolDef> {
         let registry = FakeToolRegistry::new(&["a", "b"]);
         for name in always {
-            registry.set_approval(name, Approval::AlwaysAllow);
+            registry.set_approval(name, "fake", Approval::AlwaysAllow);
         }
         registry.tools(&ToolOverrides::default()).to_vec()
     }
@@ -358,6 +357,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             input: json!({"id": id.parse::<u32>().unwrap()}),
+            origin: "fake".into(),
         })
     }
 

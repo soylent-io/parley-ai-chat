@@ -25,18 +25,23 @@ impl ToolSpec {
     }
 }
 
-const MAX_NAME: usize = 64;
+/// Of a name; all its characters are ASCII.
+pub const MAX_NAME: usize = 64;
+
+/// Every provider accepts it in a name.
+pub fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
 
 /// What to send for the name of a call in the history: models make up names which
 /// providers refuse.
 pub(crate) fn valid_name(name: &str) -> Cow<'_, str> {
-    let is_valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if name.is_empty() {
         "unknown".into()
-    } else if name.len() <= MAX_NAME && name.chars().all(is_valid) {
+    } else if name.len() <= MAX_NAME && name.chars().all(is_name_char) {
         name.into()
     } else {
-        let valid = name.chars().map(|c| if is_valid(c) { c } else { '_' });
+        let valid = name.chars().map(|c| if is_name_char(c) { c } else { '_' });
         valid.take(MAX_NAME).collect::<String>().into()
     }
 }
@@ -114,17 +119,19 @@ pub trait ToolRegistry: Send + Sync {
     /// gives up.
     async fn prepare(&self, _chat: &ToolOverrides) {}
 
-    /// Runs a tool the user allowed. It must end, and an error must say so if the
+    /// Runs a tool the user allowed, if it still is of this [`ToolDef::origin`]. It must end, and an error must say so if the
     /// tool may have run. Dropping the future cancels the call.
     async fn call(
         &self,
         session: SessionId,
         name: &str,
+        origin: &str,
         input: Value,
     ) -> Result<ToolOutput, ToolError>;
 
-    /// The user's choice for the tool, from now on; the registry stores it.
-    fn set_approval(&self, name: &str, approval: Approval);
+    /// The user's choice for the tool of this origin, from now on; the registry stores
+    /// it.
+    fn set_approval(&self, name: &str, origin: &str, approval: Approval);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -267,6 +274,7 @@ mod fake {
             &self,
             _session: SessionId,
             name: &str,
+            _origin: &str,
             input: Value,
         ) -> Result<ToolOutput, ToolError> {
             let answer = {
@@ -280,7 +288,7 @@ mod fake {
             answer.result
         }
 
-        fn set_approval(&self, name: &str, approval: Approval) {
+        fn set_approval(&self, name: &str, _origin: &str, approval: Approval) {
             let mut state = self.state();
             for tool in state.tools.iter_mut().filter(|t| t.spec.name == name) {
                 tool.approval = approval;
@@ -333,7 +341,7 @@ mod tests {
                 result: Ok(ToolOutput::text("late")),
             },
         );
-        let call = |name| fake.call(session, name, json!({"q": 1}));
+        let call = |name| fake.call(session, name, "fake", json!({"q": 1}));
         assert_eq!(call("a").await, Ok(ToolOutput::text("one")));
         assert_eq!(call("a").await, Err(failed));
         assert_eq!(call("a").await, Ok(ToolOutput::text(r#"{"q":1}"#)));
@@ -341,7 +349,7 @@ mod tests {
         assert_eq!(call("b").await, Ok(ToolOutput::text("late")));
         assert_eq!(start.elapsed(), Duration::from_secs(3));
         assert_eq!(fake.calls().len(), 4);
-        fake.set_approval("b", Approval::AlwaysAllow);
+        fake.set_approval("b", "fake", Approval::AlwaysAllow);
         let approvals: Vec<_> = fake
             .tools(&ToolOverrides::default())
             .iter()

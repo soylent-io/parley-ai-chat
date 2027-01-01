@@ -1,6 +1,9 @@
 //! With a fake transport and paused time.
 
-use parley_core::mcp::{McpTool, StartPolicy, Transport};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use parley_core::mcp::McpTool;
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -144,8 +147,16 @@ fn names(mcp: &Mcp, chat: &ToolOverrides) -> Vec<String> {
     tools.iter().map(|tool| tool.spec.name.clone()).collect()
 }
 
+fn origin(mcp: &Mcp, name: &str) -> String {
+    let tools = mcp.tools(&chat());
+    let tool = tools.iter().find(|tool| tool.spec.name == name);
+    tool.map_or_default(|tool| tool.origin.clone())
+}
+
 async fn call(mcp: &Mcp, name: &str) -> Result<ToolOutput, String> {
-    let result = mcp.call(SessionId::generate(), name, json!({})).await;
+    let origin = origin(mcp, name);
+    let result = mcp.call(SessionId::generate(), name, &origin, json!({}));
+    let result = result.await;
     result.map_err(|error| error.to_string())
 }
 
@@ -190,7 +201,7 @@ async fn servers_start_when_their_tools_are_needed() {
     assert_eq!(result, Ok(ToolOutput::text("files: b")));
     assert_eq!(
         call(&mcp, "files__c").await,
-        Err("Unknown tool files__c".into())
+        Err("Not run: files__c was changed or removed".into())
     );
     assert_eq!(world.starts(), 1);
 
@@ -547,9 +558,11 @@ fn an_approval_is_for_one_program() {
             .collect()
     };
     assert_eq!(approvals(&mcp), [Approval::Ask; 2]);
-    mcp.set_approval("files__a", Approval::AlwaysAllow);
+    let origin = origin(&mcp, "files__a");
+    mcp.set_approval("files__a", "another", Approval::AlwaysAllow);
+    assert_eq!(approvals(&mcp), [Approval::Ask; 2]);
+    mcp.set_approval("files__a", &origin, Approval::AlwaysAllow);
     assert_eq!(approvals(&mcp), [Approval::AlwaysAllow, Approval::Ask]);
-    let origin = mcp.tools(&chat())[0].origin.clone();
     let saved = std::iter::from_fn(|| events.try_recv().ok()).last();
     let expected = Event::Approval {
         server: files.id.clone(),
@@ -575,13 +588,14 @@ fn an_approval_is_for_one_program() {
     assert_ne!(mcp.tools(&chat())[0].origin, origin);
 }
 
-#[test]
-fn output_is_told_once_until_read() {
+#[tokio::test(start_paused = true)]
+async fn output_is_told_once_until_read() {
     let (mcp, _world, mut events) = setup();
     let files = server("files");
     mcp.configure(std::slice::from_ref(&files));
     let output = mcp.0.state().entry(&files.id).unwrap().output.clone();
-    let mut told = || {
+    let mut told = async || {
+        tokio::time::sleep(OUTPUT_PAUSE * 2).await;
         let events = std::iter::from_fn(|| events.try_recv().ok());
         events
             .filter(|event| matches!(event, Event::Output(_)))
@@ -589,8 +603,8 @@ fn output_is_told_once_until_read() {
     };
     output.push("1".into());
     output.push("2".into());
-    assert_eq!(told(), 1);
+    assert_eq!(told().await, 1);
     assert_eq!(mcp.output(&files.id), ["1", "2"]);
     output.push("3".into());
-    assert_eq!(told(), 1);
+    assert_eq!(told().await, 1);
 }

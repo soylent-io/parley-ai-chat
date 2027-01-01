@@ -1367,6 +1367,8 @@ impl Chat {
         let stopped = *stopped;
         let is_prepared = std::mem::replace(&mut active.is_prepared, true);
         let must_prepare = !is_prepared && self.tools.must_prepare(&active.settings.tools);
+        let reply = begun.reply.id;
+        let unprepared = must_prepare.then(|| Box::new(active.settings.tools.clone()));
         let sent = match sent.take() {
             Some(Sent::New(sent)) => sent,
             Some(Sent::Edit(_)) | None => Unsent::default(),
@@ -1397,22 +1399,13 @@ impl Chat {
         if stopped {
             effects.extend(self.finish(session, MessageStatus::Stopped));
         } else {
-            effects.extend(self.prepare_step(session));
+            effects.extend(match unprepared {
+                Some(tools) => Some(Effect::PrepareTools(session, reply, tools)),
+                None => self.start_step(session),
+            });
             effects.push(Effect::Changed(session));
         }
         effects
-    }
-
-    fn prepare_step(&mut self, session: SessionId) -> Option<Effect> {
-        let active = self.replies.get(&session)?;
-        match &active.state {
-            State::Streaming(streaming) if streaming.is_preparing => {
-                let tools = Box::new(active.settings.tools.clone());
-                let reply = streaming.message.id;
-                Some(Effect::PrepareTools(session, reply, tools))
-            }
-            _ => self.start_step(session),
-        }
     }
 
     fn tools_ready(&mut self, session: SessionId, reply: MessageId) -> Vec<Effect> {
@@ -1550,36 +1543,20 @@ impl Chat {
         let Some(progress) = active.calls.step_ended(&streaming.message, &tools) else {
             return self.finish(session, MessageStatus::Complete);
         };
-        let Some(ActiveReply {
-            state: State::Streaming(streaming),
-            work,
-            endpoint,
-            model,
-            settings,
-            next_tools,
-            is_prepared,
-            calls,
-        }) = self.replies.remove(&session)
-        else {
+        let Some(mut active) = self.replies.remove(&session) else {
+            return vec![];
+        };
+        let State::Streaming(streaming) = active.state else {
             return vec![];
         };
         let now = self.clock.now();
         let history = streaming.history.clone();
         let (reply, thinking, save) = streaming.end(MessageStatus::Complete, now);
-        let mut effects = Vec::from_iter(work.map(Effect::EndStream));
+        let mut effects = Vec::from_iter(active.work.take().map(Effect::EndStream));
         effects.push(save);
         let mut history = Arc::unwrap_or_clone(history);
         history.push(reply.clone());
-        let active = ActiveReply {
-            endpoint,
-            model,
-            settings,
-            next_tools,
-            is_prepared,
-            calls,
-            state: State::Calling(Calling::new(&reply, history, now)),
-            work: None,
-        };
+        active.state = State::Calling(Calling::new(&reply, history, now));
         self.replies.insert(session, active);
         if let Some(open) = self.open_as(session) {
             effects.extend(open.show(&reply, thinking));

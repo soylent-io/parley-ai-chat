@@ -124,8 +124,10 @@ pub(crate) fn find(command: &str, path: &OsStr, cwd: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     struct Fake(Duration, std::io::Result<&'static str>);
 
+    #[cfg(unix)]
     #[async_trait::async_trait]
     impl Shell for Fake {
         async fn output(&self, command: &str) -> std::io::Result<String> {

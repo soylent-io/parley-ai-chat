@@ -43,11 +43,10 @@ async fn main() {
     }
     if has("--ignore-end") {
         #[cfg(unix)]
-        {
+        let _term = {
             use tokio::signal::unix::{SignalKind, signal};
-            let _term = signal(SignalKind::terminate()).expect("a handler");
-            tokio::time::sleep(Duration::from_secs(300)).await;
-        }
+            signal(SignalKind::terminate()).expect("a handler")
+        };
         tokio::time::sleep(Duration::from_secs(300)).await;
     }
 }
