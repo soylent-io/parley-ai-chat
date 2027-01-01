@@ -720,13 +720,15 @@ fn words(content: &str) -> usize {
         .count()
 }
 
-/// Whether a star means "times": "a * b" and "a*b". Others format text.
+/// Whether a star means "times": "a * b" and "a*b". Others format text or start a list
+/// item.
 fn has_product(content: &str) -> bool {
     content.match_indices('*').any(|(at, _)| {
         let before = content[..at].chars().next_back();
         let after = content[at + 1..].chars().next();
         let both = |is: fn(char) -> bool| before.is_some_and(is) && after.is_some_and(is);
-        both(char::is_whitespace) || both(char::is_alphanumeric)
+        let is_bullet = content[..at].trim_end_matches([' ', '\t']).ends_with('\n');
+        !is_bullet && both(char::is_whitespace) || both(char::is_alphanumeric)
     })
 }
 
@@ -935,6 +937,7 @@ mod tests {
             "Joe's – $$ – Italian\nAnna's – $$ – French",
             "**Joe's** – $$ – Italian\n**Anna's** – $$ – French",
             "Joe's – $$ – *Italian*\nAnna's – $$ – *French*",
+            "Most are $$ – moderate:\n* Joe's $$ – Italian\n  * Anna's $$ – French",
             "Joe's: $$ (Italian), Anna's: $$ (French)",
             "Joe's ($$), Anna's ($$)",
             "$ = cheap, $$ = moderate",
