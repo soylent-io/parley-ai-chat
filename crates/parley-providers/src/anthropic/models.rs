@@ -50,29 +50,34 @@ fn model(entry: &Value) -> Option<ModelInfo> {
 /// What the list says; what it leaves out is taken from `known`.
 fn listed_capabilities(listed: &Value, mut known: Capabilities) -> Capabilities {
     let supports = |name: &str| listed.get(name)?.get("supported")?.as_bool();
-    let thinking_types = match (supports("thinking"), listed.pointer("/thinking/types")) {
-        (Some(false), _) => BTreeSet::new(),
-        (Some(true), Some(types)) => supported(types),
-        _ => known.thinking_types.clone(),
-    };
+    let thinking_types = match supports("thinking") {
+        Some(false) => Some(BTreeSet::new()),
+        Some(true) => supported(&listed["thinking"]["types"]),
+        None => None,
+    }
+    .unwrap_or_else(|| known.thinking_types.clone());
     let efforts = match supports("effort") {
-        Some(false) => BTreeSet::new(),
+        Some(false) => Some(BTreeSet::new()),
         Some(true) => supported(&listed["effort"]),
-        None => known.reasoning.clone(),
-    };
+        None => None,
+    }
+    .unwrap_or_else(|| known.reasoning.clone());
     known.images = supports("image_input").unwrap_or(known.images);
     known.pdf = supports("pdf_input").unwrap_or(known.pdf);
     set_thinking(&mut known, thinking_types, efforts);
     known
 }
 
-/// The names with `supported: true` that Parley knows.
-fn supported<T: DeserializeOwned + Ord>(names: &Value) -> BTreeSet<T> {
-    let names = names.as_object().into_iter().flatten();
-    names
+/// The names with `supported: true` that Parley knows, or `None` if no name is
+/// described.
+fn supported<T: DeserializeOwned + Ord>(names: &Value) -> Option<BTreeSet<T>> {
+    let names = names.as_object()?;
+    names.values().find(|entry| entry.is_object())?;
+    let supported = names
+        .iter()
         .filter(|(_, entry)| entry["supported"] == true)
-        .filter_map(|(name, _)| serde_json::from_value(name.as_str().into()).ok())
-        .collect()
+        .filter_map(|(name, _)| serde_json::from_value(name.as_str().into()).ok());
+    Some(supported.collect())
 }
 
 /// `efforts` are those of `output_config.effort`.
@@ -146,13 +151,11 @@ pub(crate) fn thinks_by_default(model: &str) -> bool {
 fn family(model: &str) -> Option<(&str, (u32, u32))> {
     // `anthropic/claude-…` and `us.anthropic.claude-…` behind gateways.
     let (_, rest) = model.split_once("claude-")?;
-    let name = rest
-        .split('-')
-        .find(|word| word.starts_with(|c: char| c.is_ascii_alphabetic()));
-    let mut numbers = rest
-        .split(['-', '.'])
+    let words = || rest.split(|c: char| !c.is_ascii_alphanumeric());
+    let name = words().find(|word| word.starts_with(|c: char| c.is_ascii_alphabetic()));
+    let mut numbers = words()
         // Not a date.
-        .filter(|word| word.len() <= 2)
+        .filter(|word| (1..=2).contains(&word.len()))
         .map_while(|word| word.parse().ok());
     let major = numbers.next();
     let version = major.map_or((u32::MAX, 0), |major| (major, numbers.next().unwrap_or(0)));
@@ -175,6 +178,13 @@ mod tests {
             ("claude-3-5-sonnet-20241022", Some(("sonnet", (3, 5)))),
             ("claude-3-haiku-20240307", Some(("haiku", (3, 0)))),
             ("anthropic/claude-sonnet-4.6", Some(("sonnet", (4, 6)))),
+            ("claude-opus-4-8@default", Some(("opus", (4, 8)))),
+            ("claude-sonnet-4@20250514", Some(("sonnet", (4, 0)))),
+            (
+                "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+                Some(("haiku", (4, 5))),
+            ),
+            ("claude-opus-5-5[1m]", Some(("opus", (5, 5)))),
             ("claude-mythos-preview", Some(("mythos", (u32::MAX, 0)))),
             ("qwen3-max", None),
         ] {
@@ -245,6 +255,23 @@ mod tests {
             [Adaptive, Enabled, Disabled].into()
         );
         assert_eq!(capabilities.max_output_tokens, None);
+    }
+
+    #[test]
+    fn support_without_details() {
+        for details in [
+            json!({"supported": true}),
+            json!({"supported": true, "types": null}),
+        ] {
+            let entry = json!({
+                "id": "claude-opus-5-6",
+                "capabilities": {"thinking": details, "effort": {"supported": true}},
+            });
+            let capabilities = model(&entry).unwrap().capabilities.unwrap();
+            let known = known_capabilities("claude-opus-5-6");
+            assert_eq!(capabilities.thinking_types, known.thinking_types);
+            assert_eq!(capabilities.reasoning, known.reasoning);
+        }
     }
 
     #[test]

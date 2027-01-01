@@ -15,8 +15,11 @@ pub(crate) const VERSION: &str = "2023-06-01";
 /// The base URL with the path of the API version, which the user may have
 /// entered too. Both end with `/`.
 pub(crate) fn api_url(base_url: &str) -> String {
-    let base = base_url.strip_suffix("v1/").unwrap_or(base_url);
-    format!("{base}v1/")
+    if base_url.ends_with("/v1/") {
+        base_url.to_owned()
+    } else {
+        format!("{base_url}v1/")
+    }
 }
 
 #[cfg(test)]
@@ -35,6 +38,7 @@ mod tests {
                 "https://api.anthropic.com/v1/",
             ),
             ("http://gateway/claude/", "http://gateway/claude/v1/"),
+            ("http://gateway/claude-v1/", "http://gateway/claude-v1/v1/"),
         ] {
             assert_eq!(api_url(base_url), expected);
         }

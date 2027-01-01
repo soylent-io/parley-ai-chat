@@ -112,9 +112,9 @@ pub(crate) fn chat_options(
         }
         PresetId::Ollama => effort.map(|e| ollama_effort(e, &capabilities.reasoning)),
         PresetId::Groq | PresetId::Custom => effort.map(genai_effort),
-        // Else genai would read one from the end of the model id. What it sends
-        // for this is replaced by `anthropic_options`.
-        PresetId::Anthropic => Some(GenaiEffort::Zero),
+        // See `anthropic_options`. Without one, genai would read an effort from
+        // the end of the model id.
+        PresetId::Anthropic => has_effort_suffix(&request.model).then_some(GenaiEffort::Zero),
     };
     if has_think_tags(preset.id, &request.model) {
         extra.insert("reasoning_format".into(), "parsed".into());
@@ -138,7 +138,7 @@ pub(crate) fn chat_options(
 /// effort word off its end (`qwen/qwen3-max`). The extra body overrides both.
 fn keep_model_id(model: &str, has_effort: bool) -> Map<String, Value> {
     let mut extra = Map::new();
-    let has_suffix = !has_effort && GenaiEffort::from_model_name(model).0.is_some();
+    let has_suffix = !has_effort && has_effort_suffix(model);
     if has_suffix {
         extra.insert("reasoning_effort".into(), Value::Null);
     }
@@ -146,6 +146,10 @@ fn keep_model_id(model: &str, has_effort: bool) -> Map<String, Value> {
         extra.insert("model".into(), model.into());
     }
     extra
+}
+
+fn has_effort_suffix(model: &str) -> bool {
+    GenaiEffort::from_model_name(model).0.is_some()
 }
 
 fn genai_effort(effort: ReasoningEffort) -> GenaiEffort {

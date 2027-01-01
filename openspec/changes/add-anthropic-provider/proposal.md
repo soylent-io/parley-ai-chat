@@ -21,10 +21,11 @@ Anthropic is the one preset that does not speak OpenAI Chat Completions. genai's
 - `anthropic-protocol`: talking to the Anthropic Messages API: request configuration, streaming events, thinking, errors and models.
 
 ### Modified Capabilities
-<!-- none -->
+- `provider-endpoints`: the Anthropic preset; the form says what a preset costs, as not every provider has a free tier.
+- `chat-protocol`: what differs for Anthropic in the request mapping, and the resend without rejected thinking.
 
 ## Impact
 
 - `crates/parley-providers/src/anthropic/` (`mod.rs`, `options.rs`, `thinking.rs`, `models.rs`), fixtures under `tests/fixtures/anthropic/`.
-- `parley-core`: `ChatEvent::ThinkingBlocks`, `Capabilities.thinking_types`; the stored thinking part gets an optional `redacted`.
+- `parley-core`: `ChatEvent::ThinkingBlocks`, `Capabilities.thinking_types` and `temperature_with_thinking`; the stored thinking part gets an optional `redacted`.
 - Preset table and `protocol_for` gain the Anthropic entry; no new dependencies.

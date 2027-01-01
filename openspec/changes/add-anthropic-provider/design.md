@@ -22,7 +22,7 @@ Decision: keep `2023-06-01`. It is the version genai's adapter and tests are bui
 - `max_tokens` is required by the API and always sent by genai: Parley passes `params.max_tokens`, else the model's `max_tokens` from the models list, else genai's per-family default (4K–128K). Replies stream, so large values are safe.
 
 ### Thinking and effort
-genai maps its `ReasoningEffort` by tables of model names. They are wrong for current models: Off sends `disabled`, which Opus 5.5/5.6 and Sonnet 5.5/5.6 reject, or nothing for Fable, and an unknown newer Sonnet would get a token budget. So genai gets the effort `Zero`, which also keeps it from reading one from the end of the model id; `anthropic_options` builds `thinking` and `output_config` from the capabilities and sends them as `extra_body`, which genai merges last. `capture_reasoning_content` is always on, because genai keeps signatures only then.
+genai maps its `ReasoningEffort` by tables of model names. They are wrong for current models: Off sends `disabled`, which Opus 5.5/5.6 and Sonnet 5.5/5.6 reject, or nothing for Fable, and an unknown newer Sonnet would get a token budget. So genai gets no effort, or `Zero` if the model id ends in an effort word, which genai would else read and cut off; `anthropic_options` builds `thinking` and `output_config` from the capabilities and sends them as `extra_body`, which genai merges last. `capture_reasoning_content` is always on, because genai keeps signatures only then.
 
 `Capabilities.thinking_types` holds the forms the models list reports (`adaptive`, `enabled`, `disabled`, `between_tools`):
 
