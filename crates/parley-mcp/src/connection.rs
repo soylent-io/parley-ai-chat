@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use parley_core::mcp::{EnvVar, McpServer, McpTool, ToolCache, Transport};
 use parley_core::net::is_local;
+use parley_core::schema::{Removed, keep_referenced};
 use parley_core::text::shortened;
 use parley_core::tools::{ToolError, ToolOutput};
 use reqwest::header::{HeaderName, HeaderValue};
@@ -495,12 +496,17 @@ fn schema(mut schema: Map<String, Value>) -> Value {
         // What the root says holds for all branches.
         properties.entry(name).or_insert(variant);
     }
-    let Value::Object(mut schema) = root else {
-        unreachable!("made from an object");
-    };
-    schema.retain(|key, _| !REFUSED_AT_ROOT.contains(&key.as_str()));
-    schema.insert("properties".into(), properties.into());
-    schema.into()
+    let mut schema = root;
+    let mut removed = vec![];
+    if let Value::Object(schema) = &mut schema {
+        for keyword in REFUSED_AT_ROOT {
+            let value = schema.remove(keyword);
+            removed.extend(value.map(|value| Removed::keyword(keyword, value)));
+        }
+        schema.insert("properties".into(), properties.into());
+    }
+    keep_referenced(&mut schema, removed);
+    schema
 }
 
 /// Adds the different schemas of each property in the unions of `schema`.
@@ -790,6 +796,23 @@ mod tests {
             (
                 json!({"properties": {"a": {}}, "required": ["a"]}),
                 json!({"type": "object", "properties": {"a": {}}, "required": ["a"]}),
+            ),
+            (
+                json!({"oneOf": [
+                    {"properties": {"a": {"type": "string"}}},
+                    {"properties": {"b": {"$ref": "#/oneOf/0/properties/a"}}},
+                ]}),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "a": {"type": "string"},
+                        "b": {"$ref": "#/$defs/part_1/oneOf/0/properties/a"},
+                    },
+                    "$defs": {"part_1": {"oneOf": [
+                        {"properties": {"a": {"type": "string"}}},
+                        {"properties": {"b": {"$ref": "#/$defs/part_1/oneOf/0/properties/a"}}},
+                    ]}},
+                }),
             ),
             (
                 json!({

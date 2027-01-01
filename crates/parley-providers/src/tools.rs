@@ -9,6 +9,7 @@ use genai::chat::{
 };
 use parley_core::endpoint::{PresetId, Protocol};
 use parley_core::llm::{ChatEvent, ChatMessage, ErrorKind, Part, ProviderError};
+use parley_core::schema::{Removed, keep_referenced};
 use parley_core::tools::ToolSpec;
 use serde_json::{Map, Value};
 
@@ -42,12 +43,20 @@ fn remove_refused_properties(schema: &mut Value) {
         let is_valid = |c: char| c.is_ascii_alphanumeric() || "_.-".contains(c);
         (1..=MAX_NAME).contains(&name.len()) && name.chars().all(is_valid)
     };
+    let mut removed = vec![];
     if let Some(Value::Object(properties)) = schema.get_mut("properties") {
-        properties.retain(|name, _| is_accepted(name));
+        properties.retain(|name, property| {
+            let is_accepted = is_accepted(name);
+            if !is_accepted {
+                removed.push(Removed::property(name, property.take()));
+            }
+            is_accepted
+        });
     }
     if let Some(Value::Array(required)) = schema.get_mut("required") {
         required.retain(|name| name.as_str().is_none_or(is_accepted));
     }
+    keep_referenced(schema, removed);
 }
 
 /// A call of an assistant message, after what has to go back before it.
@@ -389,13 +398,20 @@ mod tests {
         let long = "a".repeat(65);
         let given = json!({
             "type": "object",
-            "properties": {"$filter": {}, "@type": {}, "a.b-c_1": {"properties": {"$x": {}}}, "": {}, &long: {}},
+            "properties": {
+                "$filter": {"type": "string"},
+                "@type": {},
+                "a.b-c_1": {"properties": {"$x": {"$ref": "#/properties/$filter"}}},
+                "": {},
+                &long: {},
+            },
             "required": ["$filter", "a.b-c_1"],
         });
         let kept = json!({
             "type": "object",
-            "properties": {"a.b-c_1": {"properties": {"$x": {}}}},
+            "properties": {"a.b-c_1": {"properties": {"$x": {"$ref": "#/$defs/part_1"}}}},
             "required": ["a.b-c_1"],
+            "$defs": {"part_1": {"type": "string"}},
         });
         for (is_claude, expected) in [(true, kept), (false, given.clone())] {
             let spec = ToolSpec {

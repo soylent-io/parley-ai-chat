@@ -118,7 +118,7 @@ Tool names sent to providers SHALL be unique across servers, start with a per-se
 - **THEN** it is sent as `<prefix>__files_read` and calls reach `files.read`
 
 ### Requirement: Tool parameters accepted by providers
-A tool whose parameters a provider does not accept SHALL NOT make requests fail. The schema sent SHALL be an object without unions at its root, with the properties of all their branches. Claude models SHALL NOT be sent properties whose names Anthropic refuses.
+A tool whose parameters a provider does not accept SHALL NOT make requests fail. The schema sent SHALL be an object without unions at its root, with the properties of all their branches. Claude models SHALL NOT be sent properties whose names Anthropic refuses. References within the schema SHALL still lead to what they meant.
 
 #### Scenario: Union at the root
 - **WHEN** a tool's schema has `anyOf` at its root with the properties `id` and `url` in its branches

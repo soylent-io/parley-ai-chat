@@ -19,6 +19,7 @@ pub mod os;
 mod redacted;
 #[cfg(any(test, feature = "test-support"))]
 pub mod samples;
+pub mod schema;
 pub mod search;
 pub mod session_list;
 pub mod settings;
