@@ -37,6 +37,7 @@ pub fn view<'a>(
     open: &'a OpenChat,
     settings: &'a Settings,
     models: &'a Models,
+    has_menu: bool,
 ) -> Element<'a, Message> {
     let readiness = open.readiness(settings);
     let is_replying = chat.is_replying(open.id);
@@ -47,7 +48,6 @@ pub fn view<'a>(
         Readiness::Loading | Readiness::Ready => None,
     };
     let enabled = problem.is_none();
-    let has_menu = chat.menu(open).is_some();
     let (enter, escape) = if has_menu {
         let pick = Action::Sheet(SheetAction::PickRow(None));
         (pick, Some(Action::Sheet(SheetAction::CloseMenu)))
@@ -143,8 +143,7 @@ pub fn view<'a>(
 }
 
 fn add_context<'a>(chat: &Chat, open: &OpenChat, is_enabled: bool) -> Element<'a, Message> {
-    let servers = chat.servers(open);
-    let can_add = is_enabled && servers.iter().any(|server| server.has_resources);
+    let can_add = is_enabled && chat.has_resources(open);
     let add = Message::Chat(Action::Sheet(SheetAction::Open));
     small_button("Add context")
         .style(quiet)

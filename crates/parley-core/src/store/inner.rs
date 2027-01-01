@@ -291,11 +291,7 @@ impl StoreInner {
         if let Some(first) = turn.delete_from {
             unused.extend(delete_messages(&tx, id, first)?);
         }
-        let inserted = insert_messages(&tx, id, turn.inserted, now)?;
-        let user = turn
-            .user
-            .map(|user| insert_message(&tx, id, user, now))
-            .transpose()?;
+        let messages = insert_messages(&tx, id, turn.messages, now)?;
         let reply = NewMessage {
             role: Role::Assistant,
             parts: vec![],
@@ -308,11 +304,7 @@ impl StoreInner {
         if clear_wal {
             self.remove_files(&unused);
         }
-        Ok(BegunTurn {
-            inserted,
-            user,
-            reply,
-        })
+        Ok(BegunTurn { messages, reply })
     }
 
     pub fn list_sessions(

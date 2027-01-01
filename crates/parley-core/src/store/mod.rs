@@ -231,9 +231,8 @@ pub struct NewTurn {
     pub delete_from: Option<MessageId>,
     /// Change a message that stays.
     pub edit: Option<MessageEdit>,
-    /// Come before the user's.
-    pub inserted: Vec<NewMessage>,
-    pub user: Option<NewMessage>,
+    /// The user's, or those of a prompt; the last is answered. None to answer again.
+    pub messages: Vec<NewMessage>,
     /// Writes the reply.
     pub model: String,
 }
@@ -261,8 +260,7 @@ impl MessageEdit {
 /// What [`Store::begin_turn`] added.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BegunTurn {
-    pub inserted: Vec<Message>,
-    pub user: Option<Message>,
+    pub messages: Vec<Message>,
     /// Empty, with status `Streaming`.
     pub reply: Message,
 }

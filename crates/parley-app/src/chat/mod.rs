@@ -52,7 +52,7 @@ use crate::reveal::{Place, reveal};
 use crate::services::Services;
 
 pub use attachments::{
-    Check, Chip, ImageSize, Pasted, Preview, SentFile, Shown, Source, Thumbnail,
+    Check, Chip, ImageSize, Pasted, Preview, SentFile, Shown, Source, Thumbnail, opened,
 };
 use attachments::{
     Composing, Unsent, all_stored, discard, discard_files, load_image, load_text, read_shown,
@@ -66,7 +66,7 @@ pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
 pub use sheet::{
     Context, Fetched, Field, Form, Menu, MenuView, PROMPT_ID, PROMPTS_ID, PromptForm, Request,
-    Review, Reviewed, Row, SHEET_ID, Sheet, SheetAction, source_text,
+    Review, Reviewed, Row, SHEET_ID, Sheet, SheetAction, source_text, with_server,
 };
 use tools::Calling;
 pub use tools::{
@@ -182,9 +182,8 @@ pub enum Event {
     Attached(SessionId, u64, Vec<Result<Attachment, String>>),
     /// `None` if it cannot be read.
     ImageLoaded(SessionId, AttachmentId, ImageSize, Option<Handle>),
-    TextLoaded(SessionId, AttachmentId, Shown),
     /// For the preview with this number.
-    ResourceRead(SessionId, u64, Shown),
+    PreviewLoaded(SessionId, u64, Shown),
     /// For the request with this number.
     Fetched(SessionId, u64, Fetched),
     /// The model does not get everything; the text is for the user.
@@ -257,7 +256,7 @@ pub enum Effect {
     /// Delete attachments that will not be sent.
     Discard(Vec<AttachmentId>),
     LoadImage(SessionId, Attachment, ImageSize),
-    LoadText(SessionId, Attachment),
+    LoadText(SessionId, u64, Attachment),
     /// For the preview with this number.
     ReadResource(SessionId, u64, Box<ResourceRef>),
     /// With its number.
@@ -562,13 +561,13 @@ impl OpenChat {
     }
 
     fn image_loaded(&mut self, id: AttachmentId, size: ImageSize, image: Option<Handle>) {
-        match (size, image) {
-            (ImageSize::Thumbnail, image) => {
+        match size {
+            ImageSize::Thumbnail => {
                 if let Some(file) = self.files.get_mut(&id) {
                     file.thumbnail = image.map_or(Thumbnail::None, Thumbnail::Ready);
                 }
             }
-            (ImageSize::Preview, image) => {
+            ImageSize::Preview => {
                 let preview = self.preview.as_mut().filter(|preview| preview.is_of(id));
                 let Some(preview) = preview else {
                     return;
@@ -582,8 +581,17 @@ impl OpenChat {
         }
     }
 
-    fn show_in_preview(&mut self, is_it: impl Fn(&Preview) -> bool, shown: Shown) {
-        if let Some(preview) = self.preview.as_mut().filter(|preview| is_it(preview)) {
+    fn paste(&mut self, text: String) {
+        // An empty one would delete what is selected.
+        if !text.is_empty() {
+            let paste = text_editor::Edit::Paste(Arc::new(text));
+            self.composer.perform(text_editor::Action::Edit(paste));
+            self.text_changed();
+        }
+    }
+
+    fn show_in_preview(&mut self, number: u64, shown: Shown) {
+        if let Some(preview) = self.preview.as_mut().filter(|p| p.number == number) {
             preview.shown = shown;
         }
     }
@@ -599,7 +607,7 @@ impl OpenChat {
         sent.or_else(|| unsent.find(|file| file.id == id))
     }
 
-    fn open_preview(&mut self, id: AttachmentId) -> Option<Effect> {
+    fn open_preview(&mut self, id: AttachmentId, number: u64) -> Option<Effect> {
         let file = self.file(id)?.clone();
         let (shown, load) = match file.kind {
             AttachmentKind::Image => {
@@ -612,13 +620,16 @@ impl OpenChat {
                 let load = Effect::LoadImage(self.id, file.clone(), ImageSize::Preview);
                 (shown, load)
             }
-            AttachmentKind::Text => (Shown::Loading, Effect::LoadText(self.id, file.clone())),
+            AttachmentKind::Text => (
+                Shown::Loading,
+                Effect::LoadText(self.id, number, file.clone()),
+            ),
             AttachmentKind::Pdf | AttachmentKind::Other => return None,
         };
         self.preview = Some(Preview {
             name: file.file_name.clone(),
             file: Some(file),
-            number: 0,
+            number,
             shown,
         });
         Some(load)
@@ -768,7 +779,10 @@ impl Chat {
     /// Something was written and not sent in some chat; it is kept only in memory.
     pub fn has_unsent(&self) -> bool {
         let is_composing = self.open.as_ref().is_some_and(|open| {
-            has_text(&open.composer) || !open.chips.is_empty() || open.pastes > 0
+            has_text(&open.composer)
+                || !open.chips.is_empty()
+                || open.pastes > 0
+                || open.sheet.as_ref().is_some_and(Sheet::is_unsaved)
         });
         is_composing
             || !self.editors.is_empty()
@@ -1123,6 +1137,7 @@ impl Chat {
 
     /// Attachments and what is shown of them.
     fn act_on_files(&mut self, action: Action) -> Vec<Effect> {
+        let number = self.next_number();
         let Some(open) = &mut self.open else {
             return vec![];
         };
@@ -1141,25 +1156,24 @@ impl Chat {
                 self.is_drop_target = false;
                 self.attach(id, vec![Source::File(path)])
             }
-            Action::OpenPreview(image) => open.open_preview(image).into_iter().collect(),
+            Action::OpenPreview(image) => open.open_preview(image, number).into_iter().collect(),
             Action::ShowText(name, text) => {
                 open.preview = Some(Preview {
                     file: None,
-                    number: 0,
+                    number,
                     name,
                     shown: Shown::text(&text),
                 });
                 vec![]
             }
             Action::OpenResource(resource) => {
-                self.requests += 1;
                 open.preview = Some(Preview {
                     file: None,
-                    number: self.requests,
+                    number,
                     name: resource.name.clone(),
                     shown: Shown::Loading,
                 });
-                vec![Effect::ReadResource(id, self.requests, resource)]
+                vec![Effect::ReadResource(id, number, resource)]
             }
             Action::ClosePreview => {
                 open.preview = None;
@@ -1230,12 +1244,7 @@ impl Chat {
         let send = open.pastes == 0 && std::mem::take(&mut open.send_pasted);
         match pasted {
             Pasted::Text(text) => {
-                // An empty one would delete what is selected.
-                if !text.is_empty() {
-                    let paste = text_editor::Edit::Paste(Arc::new(text));
-                    open.composer.perform(text_editor::Action::Edit(paste));
-                    open.text_changed();
-                }
+                open.paste(text);
                 if send { self.send(settings) } else { vec![] }
             }
             // Enter pressed meanwhile is ignored: the files have to be read first.
@@ -1307,12 +1316,11 @@ impl Chat {
             open.messages.truncate(first);
         }
         let mut sent_files = Vec::new();
-        let mut inserted = vec![];
-        let (user, edit) = match &turn.sent {
+        let (messages, edit) = match &turn.sent {
             Some(Sent::New(user)) => {
                 sent_files.extend(stored(&user.chips).cloned());
                 let ids = sent_files.iter().map(|file| file.id).collect();
-                (Some(NewMessage::from_user(&user.text, ids)), None)
+                (vec![NewMessage::from_user(&user.text, ids)], None)
             }
             Some(Sent::Edit(edit)) => {
                 sent_files.extend(open.attachments(&edit.attachments).cloned());
@@ -1320,22 +1328,20 @@ impl Chat {
                     view.message.parts = edit.parts();
                     view.message.attachments.clone_from(&edit.attachments);
                 }
-                (None, Some(edit.clone()))
+                (vec![], Some(edit.clone()))
             }
             Some(Sent::Prompt(review)) => {
                 sent_files.extend(review.files().cloned());
-                inserted = review.new_messages();
-                (inserted.pop(), None)
+                (review.new_messages(), None)
             }
-            None => (None, None),
+            None => (vec![], None),
         };
         let new = NewTurn {
             settings: (resolved != session).then(|| resolved.clone()),
             title: turn.title,
             delete_from: turn.delete_from,
             edit,
-            inserted,
-            user,
+            messages,
             model: model.clone(),
         };
         let check = Check::new(target.endpoint, &model, sent_files).map(Box::new);
@@ -1408,15 +1414,9 @@ impl Chat {
             }
             Event::Pasted(session, pasted) => self.pasted(session, pasted, settings),
             Event::Attached(session, chip, results) => self.attached(session, chip, results),
-            Event::TextLoaded(session, id, shown) => {
+            Event::PreviewLoaded(session, number, shown) => {
                 if let Some(open) = self.open_as(session) {
-                    open.show_in_preview(|preview| preview.is_of(id), shown);
-                }
-                vec![]
-            }
-            Event::ResourceRead(session, number, shown) => {
-                if let Some(open) = self.open_as(session) {
-                    open.show_in_preview(|preview| preview.number == number, shown);
+                    open.show_in_preview(number, shown);
                 }
                 vec![]
             }
@@ -1579,9 +1579,7 @@ impl Chat {
             Some(Sent::Edit(_)) | None => vec![],
         };
         let mut history = std::mem::take(history);
-        let new = begun.inserted.into_iter().chain(begun.user);
-        let new: Vec<_> = new.collect();
-        history.extend(new.iter().cloned());
+        history.extend(begun.messages.iter().cloned());
         active.state = State::Streaming(Streaming {
             message: begun.reply.clone(),
             history: Arc::new(history),
@@ -1596,7 +1594,7 @@ impl Chat {
                 // What is being loaded may be behind.
                 effects.extend(self.load());
             } else {
-                for message in new.into_iter().chain([begun.reply]) {
+                for message in begun.messages.into_iter().chain([begun.reply]) {
                     open.add(message);
                 }
                 effects.extend(open.add_files(files));
@@ -1991,22 +1989,16 @@ fn fetch(effect: Effect, store: &Store, services: &Services) -> Task<Message> {
                 Message::ChatEvent(Event::ImageLoaded(session, id, size, image))
             })
         }
-        Effect::LoadText(session, file) => {
+        Effect::LoadText(session, number, file) => {
             let text = load_text(store.attachment_path(&file));
             Task::perform(text, move |shown| {
-                Message::ChatEvent(Event::TextLoaded(session, file.id, shown))
+                Message::ChatEvent(Event::PreviewLoaded(session, number, shown))
             })
         }
         Effect::ReadResource(session, number, resource) => {
-            let ResourceRef {
-                server_id,
-                uri,
-                name,
-                ..
-            } = *resource;
-            let read = read_shown(services.mcp.clone(), server_id, uri, name);
+            let read = read_shown(services.mcp.clone(), *resource);
             Task::perform(read, move |shown| {
-                Message::ChatEvent(Event::ResourceRead(session, number, shown))
+                Message::ChatEvent(Event::PreviewLoaded(session, number, shown))
             })
         }
         Effect::Request(session, number, request) => {

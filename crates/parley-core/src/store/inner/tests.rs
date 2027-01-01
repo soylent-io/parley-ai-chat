@@ -502,7 +502,7 @@ fn turn_is_begun_as_a_whole() {
     let turn = |title: &str| NewTurn {
         settings: Some(settings.clone()),
         title: Some(title.into()),
-        user: Some(user("hi", &[])),
+        messages: vec![user("hi", &[])],
         model: "m2".into(),
         ..NewTurn::default()
     };
@@ -510,7 +510,7 @@ fn turn_is_begun_as_a_whole() {
     let begun = f.store.begin_turn(id, turn("auto")).unwrap();
     assert_eq!(begun.reply.status, MessageStatus::Streaming);
     assert_eq!(begun.reply.model.as_deref(), Some("m2"));
-    let messages = [begun.user.unwrap(), begun.reply];
+    let messages = [begun.messages[0].clone(), begun.reply];
     assert_eq!(f.store.list_messages(id).unwrap(), messages);
     let session = f.store.session(id).unwrap();
     assert_eq!(session.settings, settings);
@@ -536,7 +536,7 @@ fn turn_replaces_messages() {
         ..NewTurn::default()
     };
     let begun = f.store.begin_turn(id, turn(first.id)).unwrap();
-    assert_eq!(begun.user, None);
+    assert_eq!(begun.messages, []);
     let expected = [kept, begun.reply];
     assert_eq!(f.store.list_messages(id).unwrap(), expected);
     assert!(f.file(&shared).exists());
@@ -1025,14 +1025,12 @@ fn messages_of_a_prompt_are_added_together() {
     let title = f.store.session(id).unwrap().title;
     assert_eq!(title.as_deref(), Some("Title"));
     let turn = NewTurn {
-        inserted: first.to_vec(),
-        user: Some(from_prompt(Role::User, "c")),
+        messages: [first.to_vec(), vec![from_prompt(Role::User, "c")]].concat(),
         model: "m".into(),
         ..NewTurn::default()
     };
     let begun = f.store.begin_turn(id, turn).unwrap();
-    expected.extend(begun.inserted);
-    expected.extend(begun.user);
+    expected.extend(begun.messages);
     expected.push(begun.reply);
     assert_eq!(f.store.list_messages(id).unwrap(), expected);
     assert_eq!(expected[3].parts, first[1].parts);

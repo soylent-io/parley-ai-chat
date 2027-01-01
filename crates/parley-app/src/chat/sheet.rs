@@ -5,19 +5,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iced::widget::text_editor::{self, Edit};
-use parley_core::attachment::{MAX_COUNT, fits};
+use futures::{StreamExt as _, stream};
+use iced::widget::text_editor;
 use parley_core::chat::derive_title;
-use parley_core::domain::{Attachment, McpSource, Message as ChatMessage, MessagePart, Role};
+use parley_core::domain::{
+    Attachment, McpSource, Message as ChatMessage, MessagePart, Role, SessionId,
+};
 use parley_core::mcp::ServerId;
 use parley_core::settings::Settings;
 use parley_core::store::{NewMessage, Store};
 use parley_mcp::{
-    ChatServer, Completed, Completion, Listed, Mcp, Prompt, PromptContent, Resource, Resources,
-    ServerStatus, Template, file_name,
+    ChatServer, Completed, Completion, Listed, Mcp, Prompt, PromptContent, PromptMessage, Resource,
+    Resources, ServerStatus, Template,
 };
 
-use super::attachments::{Composing, Source, discard_files, ingest};
+use super::attachments::{Source, discard_files, ingest, no_room, read_and_ingest};
 use super::{Chat, Effect, OpenChat, Readiness, Sent, Turn};
 use crate::sidebar::Direction;
 
@@ -25,6 +27,10 @@ use crate::sidebar::Direction;
 const COMPLETE_AFTER: Duration = Duration::from_millis(250);
 /// How many values are suggested at once.
 const MAX_SUGGESTED: usize = 8;
+/// The text finds the others.
+const MAX_ROWS: usize = 200;
+/// So many linked resources of a prompt are read at once.
+const READERS: usize = 4;
 
 /// The first field of the sheet.
 pub const SHEET_ID: &str = "sheet-field";
@@ -98,6 +104,20 @@ pub enum Sheet {
     Review(Review),
 }
 
+impl Sheet {
+    /// The user would have to do something again.
+    pub(super) fn is_unsaved(&self) -> bool {
+        match self {
+            Self::Context(context) => {
+                let form = context.template.as_ref();
+                form.is_some_and(|(_, form)| form.values().next().is_some())
+            }
+            Self::Prompt(prompt) => prompt.is_running() || prompt.form.values().next().is_some(),
+            Self::Review(_) => true,
+        }
+    }
+}
+
 /// To choose a resource.
 #[derive(Debug, Default)]
 pub struct Context {
@@ -159,12 +179,16 @@ impl Form {
     }
 
     fn of_template(template: &Template) -> Result<Self, String> {
-        let fields = template.variables()?.into_iter().map(|variable| Field {
-            label: variable.name.clone(),
-            name: variable.name,
-            is_required: variable.is_required,
-            ..Field::default()
-        });
+        let fields = template
+            .variables
+            .clone()?
+            .into_iter()
+            .map(|variable| Field {
+                label: variable.name.clone(),
+                name: variable.name,
+                is_required: variable.is_required,
+                ..Field::default()
+            });
         let of = Completed::Template(template.uri.clone());
         Ok(Self::new(of, fields.collect()))
     }
@@ -172,7 +196,7 @@ impl Form {
     fn of_prompt(prompt: &Prompt) -> Self {
         let fields = prompt.arguments.iter().map(|argument| Field {
             name: argument.name.clone(),
-            label: argument.title.as_ref().unwrap_or(&argument.name).clone(),
+            label: argument.shown_name().to_owned(),
             description: argument.description.clone(),
             is_required: argument.is_required,
             value: String::new(),
@@ -321,7 +345,9 @@ pub struct MenuView {
 #[derive(Debug)]
 pub enum Row {
     Prompt {
-        server: ChatServer,
+        server: ServerId,
+        /// With that of the server.
+        name: String,
         prompt: Prompt,
     },
     /// Starts it; the error is that of the last time.
@@ -341,15 +367,16 @@ impl MenuView {
                         let note = format!("Only the first {count} prompts of {name} are listed.");
                         view.notes.push(note);
                     }
-                    let matching = list.items.iter().filter(|prompt| {
+                    let matching = list.items.iter().filter_map(|prompt| {
                         let name = format!("{}:{}", server.slug, prompt.name);
-                        contains(&name, &wanted)
-                            || prompt.title.as_ref().is_some_and(|t| contains(t, &wanted))
+                        matches(&wanted, [&name, prompt.shown_name()]).then(|| Row::Prompt {
+                            server: server.id.clone(),
+                            name,
+                            prompt: prompt.clone(),
+                        })
                     });
-                    view.rows.extend(matching.map(|prompt| Row::Prompt {
-                        server: server.clone(),
-                        prompt: prompt.clone(),
-                    }));
+                    let room = MAX_ROWS - view.rows.len();
+                    view.rows.extend(matching.take(room));
                 }
                 Some(None) => {
                     view.is_loading = true;
@@ -372,8 +399,10 @@ impl MenuView {
     }
 }
 
-fn contains(text: &str, lower: &str) -> bool {
-    text.to_lowercase().contains(lower)
+/// `wanted`: in lower case.
+fn matches<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut names = names.into_iter();
+    wanted.is_empty() || names.any(|name| name.to_lowercase().contains(wanted))
 }
 
 impl Context {
@@ -384,14 +413,7 @@ impl Context {
     ) -> impl Iterator<Item = &'a Resource> + use<'a> {
         let wanted = self.filter.trim().to_lowercase();
         let resources = all.resources.items.iter();
-        resources.filter(move |resource| {
-            let names = [
-                Some(&resource.name),
-                resource.title.as_ref(),
-                Some(&resource.uri),
-            ];
-            names.into_iter().flatten().any(|n| contains(n, &wanted))
-        })
+        resources.filter(move |of| matches(&wanted, [&of.name, of.shown_name(), &of.uri]))
     }
 
     /// As above, with their indexes.
@@ -401,14 +423,7 @@ impl Context {
     ) -> impl Iterator<Item = (usize, &'a Template)> + use<'a> {
         let wanted = self.filter.trim().to_lowercase();
         let templates = all.templates.items.iter().enumerate();
-        templates.filter(move |(_, template)| {
-            let names = [
-                Some(&template.name),
-                template.title.as_ref(),
-                Some(&template.uri),
-            ];
-            names.into_iter().flatten().any(|n| contains(n, &wanted))
-        })
+        templates.filter(move |(_, of)| matches(&wanted, [&of.name, of.shown_name(), &of.uri]))
     }
 }
 
@@ -455,7 +470,7 @@ impl OpenChat {
 }
 
 impl Chat {
-    fn next_number(&mut self) -> u64 {
+    pub(super) fn next_number(&mut self) -> u64 {
         self.requests += 1;
         self.requests
     }
@@ -464,6 +479,11 @@ impl Chat {
     pub fn servers(&self, open: &OpenChat) -> Vec<ChatServer> {
         let chosen = open.tool_choice();
         chosen.map_or_default(|chosen| self.mcp.servers(chosen))
+    }
+
+    pub fn has_resources(&self, open: &OpenChat) -> bool {
+        let chosen = open.tool_choice();
+        chosen.is_some_and(|chosen| self.mcp.has_resources(chosen))
     }
 
     /// `None` while there is nothing to choose.
@@ -734,13 +754,13 @@ impl Chat {
                     Effect::FocusComposer,
                 ]
             }
-            Row::Prompt { server, prompt } => {
+            Row::Prompt { server, prompt, .. } => {
                 open.menu = None;
                 open.composer = text_editor::Content::new();
                 let form = Form::of_prompt(&prompt);
                 let asks = !form.fields.is_empty();
                 open.sheet = Some(Sheet::Prompt(Box::new(PromptForm {
-                    server: server.id,
+                    server,
                     prompt,
                     form,
                     running: None,
@@ -805,36 +825,29 @@ impl Chat {
         vec![Effect::Request(session, number, request)]
     }
 
+    /// It has one message.
     fn insert_into_composer(&mut self, review: Review) -> Vec<Effect> {
         let Some(open) = &mut self.open else {
             return vec![];
         };
         let session = open.id;
-        let mut effects = vec![];
-        for Reviewed { text, files, .. } in review.messages {
-            if !text.is_empty() {
-                let paste = Edit::Paste(Arc::new(text));
-                open.composer.perform(text_editor::Action::Edit(paste));
-            }
-            let mut composing = Composing {
-                session,
-                chips: &mut open.chips,
-                error: &mut open.error,
-                last_chip: &mut self.last_chip,
-            };
-            effects.extend(composing.add(files));
+        let mut files = vec![];
+        for message in review.messages {
+            open.paste(message.text);
+            files.extend(message.files);
         }
-        effects.push(Effect::FocusComposer);
-        effects
+        let composing = self.composing(session);
+        let unused = composing.and_then(|mut composing| composing.add(files));
+        unused.into_iter().chain([Effect::FocusComposer]).collect()
     }
 
     pub(super) fn fetched(
         &mut self,
-        session: super::SessionId,
+        session: SessionId,
         number: u64,
         fetched: Fetched,
     ) -> Vec<Effect> {
-        let Some(open) = self.open.as_mut().filter(|open| open.id == session) else {
+        let Some(open) = self.open_as(session) else {
             return match fetched {
                 Fetched::Prompt(Ok(review)) => Vec::from_iter(review.discard()),
                 Fetched::Appended(Ok(_), _) => vec![Effect::Changed(session)],
@@ -871,12 +884,10 @@ impl Chat {
                 vec![]
             }
             Fetched::Prompt(result) => {
-                let Some(Sheet::Prompt(prompt)) = &mut open.sheet else {
-                    return Vec::from_iter(result.ok().and_then(|review| review.discard()));
+                let prompt = match &mut open.sheet {
+                    Some(Sheet::Prompt(prompt)) if prompt.running == Some(number) => prompt,
+                    _ => return Vec::from_iter(result.ok().and_then(|review| review.discard())),
                 };
-                if prompt.running != Some(number) {
-                    return Vec::from_iter(result.ok().and_then(|review| review.discard()));
-                }
                 prompt.running = None;
                 match result {
                     Ok(review) => open.sheet = Some(Sheet::Review(review)),
@@ -933,7 +944,7 @@ impl Chat {
 }
 
 impl Request {
-    pub async fn perform(self, session: super::SessionId, store: Store, mcp: Mcp) -> Fetched {
+    pub async fn perform(self, session: SessionId, store: Store, mcp: Mcp) -> Fetched {
         match self {
             Self::Resources(server) => Fetched::Resources(mcp.resources(&server).await),
             Self::Prompts(server) => {
@@ -978,70 +989,69 @@ async fn run_prompt(
     if given.is_empty() {
         return Err("The prompt has no messages.".into());
     }
-    let (mut messages, mut errors) = (vec![], vec![]);
-    for message in given {
-        let mut reviewed = Reviewed {
-            role: message.role,
-            text: String::new(),
-            files: vec![],
-        };
-        let items = match message.content {
-            PromptContent::Text(text) => {
-                reviewed.text = text;
-                vec![]
-            }
-            PromptContent::Item(item) => vec![Ok(item)],
-            PromptContent::Link(link) => {
-                let name = file_name(&link.uri, &link.name);
-                match mcp.read(&server, link.uri, &link.name).await {
-                    Ok(items) => items,
-                    Err(error) => vec![Err(format!("{name}: {error}"))],
-                }
-            }
-        };
-        for item in items {
-            let stored = match item {
-                Ok(item) => ingest(store, item).await,
-                Err(error) => Err(error),
-            };
-            match stored {
-                Ok(file) if has_room(&reviewed.files, &file) => reviewed.files.push(file),
-                Ok(file) => {
-                    errors.push(format!(
-                        "{}: The message has too many files.",
-                        file.file_name
-                    ));
-                    // If it fails, it is removed at a later start.
-                    let _ = store.discard_attachments(vec![file.id]).await;
-                }
-                Err(error) => errors.push(error),
-            }
-        }
-        messages.push(reviewed);
-    }
+    let reviewed = given
+        .into_iter()
+        .map(|message| reviewed(&server, message, store, mcp));
+    let reviewed: Vec<_> = stream::iter(reviewed).buffered(READERS).collect().await;
+    let (messages, errors): (Vec<_>, Vec<_>) = reviewed.into_iter().unzip();
     Ok(Review {
         server,
         name,
         messages,
-        errors,
+        errors: errors.concat(),
         storing: None,
     })
 }
 
-fn has_room(files: &[Attachment], new: &Attachment) -> bool {
-    files.len() < MAX_COUNT && fits(files.iter().map(|file| file.byte_size), new.byte_size)
+/// With what is missing.
+async fn reviewed(
+    server: &ServerId,
+    message: PromptMessage,
+    store: &Store,
+    mcp: &Mcp,
+) -> (Reviewed, Vec<String>) {
+    let (mut text, mut files, mut errors) = (String::new(), vec![], vec![]);
+    let stored = match message.content {
+        PromptContent::Text(given) => {
+            text = given;
+            vec![]
+        }
+        PromptContent::Item(item) => vec![ingest(store, item).await],
+        PromptContent::Link(link) => {
+            read_and_ingest(store, mcp, server, link.uri, &link.name).await
+        }
+    };
+    for file in stored {
+        match file {
+            Ok(file) => match no_room(files.len(), files.iter(), &file) {
+                None => files.push(file),
+                Some(error) => {
+                    errors.push(error);
+                    // If it fails, it is removed at a later start.
+                    let _ = store.discard_attachments(vec![file.id]).await;
+                }
+            },
+            Err(error) => errors.push(error),
+        }
+    }
+    let role = message.role;
+    (Reviewed { role, text, files }, errors)
 }
 
-/// How a server and its resource are named below a file. A server may be gone.
+/// How a server and its resource or prompt are named below a file.
 pub fn source_text(source: &McpSource, settings: &Settings) -> String {
-    let id = source.server();
-    let server = match settings.mcp_server(id) {
-        Some(server) => server.name.clone(),
-        None => format!("{} (removed)", id.as_str()),
-    };
     let what = match source {
         McpSource::McpResource { uri, .. } => uri,
         McpSource::McpPrompt { name, .. } => name,
+    };
+    with_server(source.server(), what, settings)
+}
+
+/// The server may be gone.
+pub fn with_server(id: &ServerId, what: &str, settings: &Settings) -> String {
+    let server = match settings.mcp_server(id) {
+        Some(server) => server.name.clone(),
+        None => format!("{} (removed)", id.as_str()),
     };
     format!("{server} · {what}")
 }

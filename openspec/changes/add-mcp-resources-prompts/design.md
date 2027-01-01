@@ -68,6 +68,9 @@ Nothing new reaches `parley-providers`: resource text is a text part, blobs are 
 
 - [Large resource lists] → filter field, 10-page cap, in-memory only.
 - [Prompt injection through resource or prompt content] → content is shown before sending (chips open a preview, prompts have a review step); nothing is attached or sent automatically.
+- [Many links in a result] → at most 100 resources per result are kept, 5 are shown while the card is closed.
+- [Updates restart Parley] → an open review, or a form with values, holds the restart like unsent text (`Chat::has_unsent`).
+- [Exports] → the JSON export does not have the sources or `ToolResult.resources` yet; the text of a result names the URIs.
 - [Stale context] → chips are snapshots by design; `docs/mcp.md` says so. The time of reading is not shown: it is that of the message, give or take.
 - [Servers without `completions`] → plain text fields.
 

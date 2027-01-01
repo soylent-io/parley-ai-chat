@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Font, Length, Theme, Widget, border};
-use parley_core::attachment::{Data, Item};
 use parley_core::chat::Decision;
 use parley_core::domain::{AttachmentId, MessageId, ResourceRef, ResultContent, ToolOutcome};
 use parley_core::settings::Settings;
@@ -13,7 +12,9 @@ use parley_core::text::{visible, visible_line};
 
 use super::attachments;
 use crate::app::Message;
-use crate::chat::{Action, Card, CardPart, CardState, MessageView, OpenChat, Source, source_text};
+use crate::chat::{
+    Action, Card, CardPart, CardState, MessageView, OpenChat, Source, opened, with_server,
+};
 use crate::ui::format;
 use crate::ui::icons::{self, icon_button_with};
 use crate::ui::selectable;
@@ -21,6 +22,8 @@ use crate::ui::style::{STYLE, body, muted, secondary, small, small_button};
 
 /// In bytes. More is shown on demand.
 const PREVIEW: usize = 4 * 1024;
+/// So many resources are shown without the details.
+const MAX_HIDDEN: usize = 5;
 
 pub fn view<'a>(
     open: &'a OpenChat,
@@ -79,11 +82,16 @@ pub fn view<'a>(
         CardState::Ended(_, content) => content,
         _ => &[],
     };
-    let resources = resources.iter();
-    let resources = resources.map(|of| resource(open, of, content, settings));
     // Also while the details are hidden: they are easy to miss otherwise.
-    let resources = (resources.len() > 0)
-        .then(|| Column::with_children(resources).spacing(STYLE.spacing / 2.0));
+    let count = if is_open { resources.len() } else { MAX_HIDDEN };
+    let (first, more) = resources.split_at(count.min(resources.len()));
+    let first = first.iter();
+    let first = first.map(|of| resource(open, of, content, settings));
+    let more = (!more.is_empty()).then(|| muted(format!("{} more in the details", more.len())));
+    let resources = (!resources.is_empty()).then(|| {
+        let first = Column::with_children(first).spacing(STYLE.spacing / 2.0);
+        column![first, more].spacing(STYLE.spacing / 2.0)
+    });
     let buttons = is_asking.then(|| approval(id, call, &name));
     container(column![header, resources, details, buttons].spacing(STYLE.spacing))
         .padding([6.0, 10.0])
@@ -181,14 +189,16 @@ fn resource<'a>(
     let embedded = resource.embedded.and_then(|place| content.get(place));
     let names = column![
         body(visible_line(&resource.name)),
-        muted(visible_line(&source_text(&resource.source(), settings)).into_owned()),
+        muted(
+            visible_line(&with_server(&resource.server_id, &resource.uri, settings)).into_owned()
+        ),
     ];
     row![
         container(names).width(Length::Fill),
         small_button("Attach")
             .style(secondary)
             .on_press_with(move || {
-                Message::Chat(Action::Attach(source(open, resource, embedded)))
+                Message::Chat(Action::Attach(Source::of_result(open, resource, embedded)))
             }),
         small_button("Open")
             .style(secondary)
@@ -197,52 +207,6 @@ fn resource<'a>(
     .spacing(STYLE.spacing)
     .align_y(Alignment::Center)
     .boxed()
-}
-
-/// From the result if it has the contents, else from the server.
-fn source(open: &OpenChat, of: &ResourceRef, embedded: Option<&ResultContent>) -> Source {
-    match embedded {
-        Some(ResultContent::Text { text }) => Source::Item(Box::new(Item {
-            file_name: parley_mcp::file_name(&of.uri, &of.name),
-            media_type: of.mime_type.clone(),
-            data: Data::Text(embedded_text(of, text).to_owned()),
-            source: Some(of.source()),
-        })),
-        Some(ResultContent::Attachment { id }) if let Some(file) = open.files.get(id) => {
-            let mut file = file.attachment.clone();
-            file.file_name = parley_mcp::file_name(&of.uri, &of.name);
-            Source::Stored(Box::new(file), of.source())
-        }
-        _ => Source::Resource {
-            server: of.server_id.clone(),
-            uri: of.uri.clone(),
-            name: of.name.clone(),
-        },
-    }
-}
-
-fn opened(of: &ResourceRef, embedded: Option<&ResultContent>) -> Action {
-    if is_web_link(&of.uri) {
-        return Action::OpenLink(of.uri.clone());
-    }
-    match embedded {
-        Some(ResultContent::Text { text }) => {
-            Action::ShowText(of.name.clone(), embedded_text(of, text).to_owned())
-        }
-        Some(ResultContent::Attachment { id }) => Action::OpenPreview(*id),
-        None => Action::OpenResource(Box::new(of.clone())),
-    }
-}
-
-fn embedded_text<'a>(of: &ResourceRef, text: &'a str) -> &'a str {
-    text.strip_prefix(&ResourceRef::heading(&of.uri))
-        .unwrap_or(text)
-}
-
-fn is_web_link(uri: &str) -> bool {
-    uri.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    })
 }
 
 /// A text with its title, a copy button and, if it is long, one for the rest,
@@ -289,35 +253,6 @@ fn section<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Only web pages leave Parley.
-    #[test]
-    fn what_open_does() {
-        let of = |uri: &str| ResourceRef {
-            server_id: "s".into(),
-            uri: uri.into(),
-            name: "n".into(),
-            mime_type: None,
-            embedded: None,
-        };
-        let id = AttachmentId::generate();
-        let text = ResultContent::Text {
-            text: "Resource file:///a:\nin".into(),
-        };
-        let image = ResultContent::Attachment { id };
-        for (uri, embedded, expected) in [
-            ("https://a.b/", Some(&text), "OpenLink(\"https://a.b/\")"),
-            ("HTTP://a.b/", None, "OpenLink(\"HTTP://a.b/\")"),
-            ("file:///a", Some(&text), "ShowText(\"n\", \"in\")"),
-            ("file:///a", None, "OpenResource("),
-            ("mailto:a@b.c", None, "OpenResource("),
-            ("javascript:x", None, "OpenResource("),
-            ("file:///a", Some(&image), "OpenPreview("),
-        ] {
-            let action = format!("{:?}", opened(&of(uri), embedded));
-            assert!(action.starts_with(expected), "{uri}: {action}");
-        }
-    }
 
     #[test]
     fn labels() {

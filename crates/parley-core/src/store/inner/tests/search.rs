@@ -143,14 +143,14 @@ fn index_follows_every_change() {
 
     let turn = NewTurn {
         delete_from: Some(message),
-        user: Some(user("question", &[])),
+        messages: vec![user("question", &[])],
         ..NewTurn::default()
     };
     let begun = f.store.begin_turn(session, turn).unwrap();
     assert_eq!(f.found("whole"), []);
     assert_eq!(f.found("question"), [session]);
     let edit = MessageEdit {
-        id: begun.user.unwrap().id,
+        id: begun.messages[0].id,
         text: "corrected".into(),
         attachments: vec![],
     };

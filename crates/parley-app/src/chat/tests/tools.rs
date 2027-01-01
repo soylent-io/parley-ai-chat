@@ -83,7 +83,7 @@ impl Fixture {
     }
 
     /// Presses a button of the waiting card, which is there for a while.
-    fn answer_card(&mut self, button: &str) {
+    pub fn answer_card(&mut self, button: &str) {
         self.clock.advance(TOO_EARLY);
         self.press_button(button);
     }

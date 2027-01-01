@@ -1,13 +1,13 @@
 //! Covers the chat to choose resources and prompts of MCP servers.
 
-use iced::widget::{Column, button, column, container, opaque, row, space, text, text_input};
+use iced::widget::{Column, button, column, container, opaque, row, text, text_input};
 use iced::{Alignment, Element, Length, Theme, Widget};
 use parley_core::domain::Role;
 use parley_core::settings::Settings;
-use parley_core::text::{visible, visible_line};
+use parley_core::text::{shortened, visible, visible_line};
 use parley_mcp::{ChatServer, Resource, Resources, ServerStatus, Template};
 
-use super::attachments;
+use super::{MAX_WIDTH, attachments};
 use crate::app::Message;
 use crate::chat::{
     Action, Chat, Context, Form, OpenChat, PromptForm, Review, Reviewed, SHEET_ID, Sheet,
@@ -21,8 +21,7 @@ use crate::ui::style::{
 
 /// Longer lists are hard to read, and slow to draw.
 const MAX_ROWS: usize = 200;
-const MAX_WIDTH: f32 = 720.0;
-/// The rest is in the server's own documentation.
+/// In characters. The rest is in the server's own documentation.
 const MAX_DESCRIPTION: usize = 300;
 
 fn send(action: SheetAction) -> Message {
@@ -35,35 +34,23 @@ pub fn view<'a>(
     sheet: &'a Sheet,
     settings: &'a Settings,
 ) -> Element<'a, Message> {
-    let (title, content, buttons) = match sheet {
-        Sheet::Context(chosen) => {
-            let servers = chat.servers(open);
-            let (content, buttons) = match &chosen.template {
-                Some((template, form)) => template_form(template, form),
-                None => (lists(chosen, servers), None),
-            };
-            ("Add context".into(), content, buttons)
-        }
-        Sheet::Prompt(prompt) => {
-            let title = prompt.prompt.title.as_ref().unwrap_or(&prompt.prompt.name);
-            let (content, button) = prompt_form(prompt);
-            (visible_line(title).into_owned(), content, Some(button))
-        }
+    // Each part has its own widgets.
+    let (part, title, (content, buttons)) = match sheet {
+        Sheet::Context(chosen) => match &chosen.template {
+            Some((template, form)) => (0, "Add context", template_form(template, form)),
+            None => (1, "Add context", (lists(chosen, chat.servers(open)), None)),
+        },
+        Sheet::Prompt(prompt) => (2, prompt.prompt.shown_name(), prompt_form(prompt)),
         Sheet::Review(review) => {
             let can_insert = chat.can_insert(open, review, settings);
-            let (content, button) = reviewed(review, settings, can_insert);
-            (
-                visible_line(&review.name).into_owned(),
-                content,
-                Some(button),
-            )
+            (3, &*review.name, reviewed(review, settings, can_insert))
         }
     };
     let close = small_button("Close")
         .style(secondary)
         .on_press(send(SheetAction::Close));
     let header = row![
-        container(text(title).size(STYLE.heading_size)).width(Length::Fill),
+        container(text(visible_line(title)).size(STYLE.heading_size)).width(Length::Fill),
         close
     ]
     .spacing(STYLE.spacing)
@@ -72,12 +59,6 @@ pub fn view<'a>(
         .spacing(STYLE.spacing * 1.5)
         .width(Length::Fill.max(MAX_WIDTH))
         .height(Length::Fill);
-    // Each has its own widgets.
-    let part = match sheet {
-        Sheet::Context(chosen) => u8::from(chosen.template.is_some()),
-        Sheet::Prompt(_) => 2,
-        Sheet::Review(_) => 3,
-    };
     let view = container(content)
         .center_x(Length::Fill)
         .height(Length::Fill)
@@ -125,9 +106,9 @@ fn listed_view<'a>(context: &'a Context, listed: &'a Resources) -> Element<'a, M
     let mut resources = context.resources(listed);
     rows.extend(resources.by_ref().take(MAX_ROWS).map(resource));
     let more = resources.count();
-    rows.extend(
-        (more > 0).then(|| muted(format!("{more} more: use the filter to find them.")).boxed()),
-    );
+    if more > 0 {
+        rows.push(muted(format!("{more} more: use the filter to find them.")).boxed());
+    }
     if listed.resources.is_cut {
         let count = listed.resources.items.len();
         rows.push(
@@ -143,12 +124,7 @@ fn listed_view<'a>(context: &'a Context, listed: &'a Resources) -> Element<'a, M
     let mut templates = context.templates(listed).peekable();
     if templates.peek().is_some() {
         rows.push(body("Templates").boxed());
-        rows.extend(
-            templates
-                .by_ref()
-                .take(MAX_ROWS)
-                .map(|(i, t)| template(i, t)),
-        );
+        rows.extend(templates.take(MAX_ROWS).map(|(i, t)| template(i, t)));
     }
     if listed.templates.is_cut {
         let count = listed.templates.items.len();
@@ -171,7 +147,7 @@ fn field<'a>(hint: &'a str, value: &'a str) -> text_input::TextInput<'a, Message
 }
 
 fn resource(resource: &Resource) -> Element<'_, Message> {
-    let title = resource.title.as_ref().unwrap_or(&resource.name);
+    let title = resource.shown_name();
     let size = resource.size.map(format::size);
     let details = [
         Some(visible_line(&resource.uri).into_owned()),
@@ -182,13 +158,10 @@ fn resource(resource: &Resource) -> Element<'_, Message> {
         size,
     ];
     let details: Vec<_> = details.into_iter().flatten().collect();
-    button(column![
+    entry(column![
         body(visible_line(title)),
         muted(details.join(" · "))
     ])
-    .style(quiet)
-    .width(Length::Fill)
-    .padding([4.0, 8.0])
     .on_press_with(|| {
         let (uri, name) = (resource.uri.clone(), resource.name.clone());
         send(SheetAction::Attach(uri, name))
@@ -196,34 +169,38 @@ fn resource(resource: &Resource) -> Element<'_, Message> {
     .boxed()
 }
 
+fn entry<'a, C: Widget<Message> + 'a>(content: C) -> button::Button<'a, Message, C> {
+    button(content)
+        .style(quiet)
+        .width(Length::Fill)
+        .padding([4.0, 8.0])
+}
+
 fn template(index: usize, template: &Template) -> Element<'_, Message> {
-    let title = template.title.as_ref().unwrap_or(&template.name);
-    let error = template.variables().err();
+    let title = template.shown_name();
+    let error = template.variables.as_ref().err();
     let choose = error
         .is_none()
         .then(|| send(SheetAction::ChooseTemplate(index)));
-    button(column![
+    entry(column![
         body(visible_line(title)),
         muted(visible_line(&template.uri)),
-        error.map(|error| small(visible(&error).into_owned()).style(text::danger)),
+        error.map(|error| small(visible(error)).style(text::danger)),
     ])
-    .style(quiet)
-    .width(Length::Fill)
-    .padding([4.0, 8.0])
     .on_press_maybe(choose)
     .boxed()
 }
 
 fn description(text: &str) -> Element<'_, Message> {
-    let end = text.floor_char_boundary(MAX_DESCRIPTION);
-    let more = if end < text.len() { "…" } else { "" };
-    muted(format!("{}{more}", visible(&text[..end]))).boxed()
+    let text = shortened(text, MAX_DESCRIPTION);
+    muted(visible(&text).into_owned()).boxed()
 }
 
+/// The content, and the buttons that stay in view below it.
 type Parts<'a> = (Element<'a, Message>, Option<Element<'a, Message>>);
 
 fn template_form<'a>(template: &'a Template, form: &'a Form) -> Parts<'a> {
-    let title = template.title.as_ref().unwrap_or(&template.name);
+    let title = template.shown_name();
     let content = column![
         body(visible_line(title)),
         muted(visible_line(&template.uri)),
@@ -233,17 +210,16 @@ fn template_form<'a>(template: &'a Template, form: &'a Form) -> Parts<'a> {
     .spacing(STYLE.spacing);
     let attach = form.is_complete().then(|| send(SheetAction::Submit));
     let buttons = row![
-        space::horizontal(),
         small_button("Back")
             .style(secondary)
             .on_press(send(SheetAction::Back)),
         small_button("Attach").on_press_maybe(attach),
     ]
     .spacing(STYLE.spacing);
-    (filling(content), Some(buttons.boxed()))
+    (filling(content), Some(at_end(buttons)))
 }
 
-fn prompt_form(prompt: &PromptForm) -> (Element<'_, Message>, Element<'_, Message>) {
+fn prompt_form(prompt: &PromptForm) -> Parts<'_> {
     let PromptForm {
         prompt: of, form, ..
     } = prompt;
@@ -256,7 +232,7 @@ fn prompt_form(prompt: &PromptForm) -> (Element<'_, Message>, Element<'_, Messag
     let can_run = form.is_complete() && !is_running;
     let label = if is_running { "Running…" } else { "Run" };
     let run = small_button(label).on_press_maybe(can_run.then(|| send(SheetAction::Submit)));
-    (filling(content), at_end(run))
+    (filling(content), Some(at_end(run)))
 }
 
 /// The content scrolls; what follows it stays in view.
@@ -317,11 +293,7 @@ fn fields(form: &Form, is_enabled: bool) -> Element<'_, Message> {
         .boxed()
 }
 
-fn reviewed<'a>(
-    review: &'a Review,
-    settings: &Settings,
-    can_insert: bool,
-) -> (Element<'a, Message>, Element<'a, Message>) {
+fn reviewed<'a>(review: &'a Review, settings: &Settings, can_insert: bool) -> Parts<'a> {
     let (hint, label) = if review.is_for_composer() {
         (
             "The server wrote this text. You can change it before you send it.",
@@ -344,7 +316,7 @@ fn reviewed<'a>(
     .spacing(STYLE.spacing);
     let insert = can_insert.then(|| send(SheetAction::Insert));
     let insert = small_button(label).on_press_maybe(insert);
-    (filling(content), at_end(insert))
+    (filling(content), Some(at_end(insert)))
 }
 
 fn one<'a>(message: &'a Reviewed, settings: &Settings) -> Element<'a, Message> {

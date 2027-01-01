@@ -5,22 +5,26 @@ use iced::keyboard::Modifiers;
 use iced::keyboard::key::Named;
 use parley_core::domain::{McpSource, MessagePart};
 use parley_core::llm::Part;
-use parley_core::mcp::{McpServer, Transport};
 use parley_core::samples::png;
 use parley_mcp::ServerStatus;
 use serde_json::{Value, json};
 use wiremock::MockServer;
 
+use super::servers::{http, local};
 use super::*;
 use crate::shortcut::Shortcut;
 use crate::sidebar::Direction;
 use crate::testing::mcp_server_with;
 
+fn encoded_png() -> String {
+    base64::engine::general_purpose::STANDARD.encode(png(4, 4))
+}
+
 fn answer(method: &str, params: &Value) -> Option<Value> {
     let text =
         |role: &str, text: &str| json!({"role": role, "content": {"type": "text", "text": text}});
     let image = || {
-        let data = base64::engine::general_purpose::STANDARD.encode(png(4, 4));
+        let data = encoded_png();
         json!({"role": "user", "content": {"type": "image", "data": data, "mimeType": "image/png"}})
     };
     Some(match method {
@@ -46,7 +50,7 @@ fn answer(method: &str, params: &Value) -> Option<Value> {
                     {"uri": "file:///more.txt", "text": "more"},
                 ]),
                 "file:///logo.png" => {
-                    let blob = base64::engine::general_purpose::STANDARD.encode(png(4, 4));
+                    let blob = encoded_png();
                     json!([{"uri": uri, "mimeType": "image/png", "blob": blob}])
                 }
                 "file:///big" => json!([{"uri": uri, "text": "x".repeat(1_100_001)}]),
@@ -84,7 +88,6 @@ fn answer(method: &str, params: &Value) -> Option<Value> {
             json!({ "messages": messages })
         }
         "tools/call" => {
-            let blob = || base64::engine::general_purpose::STANDARD.encode(png(4, 4));
             let site = json!({"type": "resource_link", "uri": "https://a.b/", "name": "site"});
             let text = json!({"type": "resource",
                 "resource": {"uri": "file:///in.txt", "text": "inside"}});
@@ -92,7 +95,7 @@ fn answer(method: &str, params: &Value) -> Option<Value> {
                 Some("site") => json!([site]),
                 Some("text") => json!([text]),
                 Some("image") => json!([{"type": "resource", "resource":
-                    {"uri": "file:///in.png", "mimeType": "image/png", "blob": blob()}}]),
+                    {"uri": "file:///in.png", "mimeType": "image/png", "blob": encoded_png()}}]),
                 _ => json!([
                     {"type": "resource_link", "uri": "file:///notes.md", "name": "notes"},
                     site,
@@ -112,11 +115,7 @@ fn sheet(action: SheetAction) -> Action {
 impl Fixture {
     async fn with_context() -> (Self, MockServer) {
         let server = mcp_server_with(&["find"], answer).await;
-        let transport = Transport::Http {
-            url: server.uri(),
-            headers: vec![],
-        };
-        let f = Self::with_servers(vec![McpServer::new("Files", transport)]).await;
+        let f = Self::with_servers(vec![http("Files", server.uri())]).await;
         f.accept_all();
         (f, server)
     }
@@ -147,7 +146,19 @@ impl Fixture {
             .await;
     }
 
-    fn open_menu(&mut self, text: &str) {
+    fn press_and_send(&mut self, key: Named) {
+        let (messages, _) = self.press(key, Modifiers::empty());
+        self.send_all(messages);
+    }
+
+    fn clear_text(&mut self) {
+        self.act(Action::Edit(text_editor::Action::SelectAll));
+        self.act(Action::Edit(text_editor::Action::Edit(
+            text_editor::Edit::Delete,
+        )));
+    }
+
+    fn type_keys(&mut self, text: &str) {
         // As a user: one key after the other.
         for key in text.chars() {
             self.act(Action::Edit(text_editor::Action::Edit(
@@ -158,7 +169,7 @@ impl Fixture {
 
     /// Runs the prompt without arguments up to its review.
     async fn review(&mut self, prompt: &str) {
-        self.open_menu("/");
+        self.type_keys("/");
         let start = "Start Files to load prompts";
         if self.finds(start) {
             self.press_button(start);
@@ -174,8 +185,7 @@ impl Fixture {
         self.ask("Hello").await;
         self.answer_calls(&[("files__find", arguments)]);
         self.until(|f| f.finds("Allow once")).await;
-        self.clock.advance(TOO_EARLY);
-        self.press_button("Allow once");
+        self.answer_card("Allow once");
         self.requested().await;
         self.answer_text("Done.");
         self.answer_done();
@@ -294,7 +304,7 @@ async fn servers_turned_off_have_no_context() {
     let id = f.server();
     f.act(Action::Use(id, None, false));
     assert!(f.click("Add context").is_empty());
-    f.open_menu("/");
+    f.type_keys("/");
     assert!(f.app.chat().menu(f.open()).is_none());
     f.act(sheet(SheetAction::PickRow(None)));
     f.requested().await;
@@ -303,20 +313,13 @@ async fn servers_turned_off_have_no_context() {
 
 #[tokio::test]
 async fn commands_are_confirmed_first() {
-    let transport = Transport::Stdio {
-        command: "parley-no-such-command".into(),
-        args: vec![],
-        cwd: None,
-        env: vec![],
-    };
-    let mut f = Fixture::with_servers(vec![McpServer::new("Local", transport)]).await;
+    let mut f = Fixture::with_servers(vec![local()]).await;
     f.press_button("Add context");
     f.press_button("Local (stopped)");
-    let asks = |f: &Fixture| f.finds("Run the command of “Local”?");
-    f.until(asks).await;
+    f.until(Fixture::asks).await;
     f.clock.advance(TOO_EARLY);
     f.send(Message::Shortcut(f.window, Shortcut::Escape));
-    assert!(!asks(&f) && f.open().sheet.is_some());
+    assert!(!f.asks() && f.open().sheet.is_some());
     let failed = |f: &Fixture| match &f.open().sheet {
         Some(Sheet::Context(context)) => matches!(context.listed, Some(Err(_))),
         _ => false,
@@ -326,10 +329,10 @@ async fn commands_are_confirmed_first() {
     assert!(f.open().sheet.is_none());
 
     // From the menu.
-    f.open_menu("/");
+    f.type_keys("/");
     assert_eq!(f.rows(), ["start Local"]);
     f.act(sheet(SheetAction::PickRow(None)));
-    f.until(asks).await;
+    f.until(Fixture::asks).await;
 }
 
 #[tokio::test]
@@ -394,44 +397,32 @@ async fn web_links_of_results_open_in_the_browser() {
 #[tokio::test]
 async fn the_menu_lists_prompts() {
     let (mut f, _server) = Fixture::with_context().await;
-    f.open_menu("/");
+    f.type_keys("/");
     assert_eq!(f.rows(), ["start Files"]);
     f.press_button("Start Files to load prompts");
     f.until(|f| f.rows().len() == 4).await;
-    f.open_menu("rev");
+    f.type_keys("rev");
     assert_eq!(f.rows(), ["review"]);
     assert!(f.finds("Review code") && f.finds("files:review"));
 
-    let (messages, _) = f.press(Named::Escape, Modifiers::empty());
-    for message in messages {
-        f.send(message);
-    }
+    f.press_and_send(Named::Escape);
     assert!(f.app.chat().menu(f.open()).is_none());
     assert_eq!(f.open().composer.text().trim_end(), "/rev");
-    f.open_menu("x");
+    f.type_keys("x");
     assert_eq!(f.rows(), Vec::<String>::new());
 
     // Only in an empty field.
-    f.act(Action::Edit(text_editor::Action::SelectAll));
-    f.act(Action::Edit(text_editor::Action::Edit(
-        text_editor::Edit::Delete,
-    )));
-    f.open_menu("/");
+    f.clear_text();
+    f.type_keys("/");
     f.until(|f| f.rows().len() == 4).await;
-    let (messages, _) = f.press(Named::ArrowDown, Modifiers::empty());
-    for message in messages {
-        f.send(message);
-    }
+    f.press_and_send(Named::ArrowDown);
     f.act(sheet(SheetAction::StepMenu(Direction::Next)));
     f.act(sheet(SheetAction::StepMenu(Direction::Previous)));
     let menu = f.app.chat().menu(f.open()).unwrap();
     assert_eq!(menu.selected, 1);
     // A text that is no prompt's name is sent.
-    f.open_menu("etc is full");
-    let (messages, _) = f.press(Named::Enter, Modifiers::empty());
-    for message in messages {
-        f.send(message);
-    }
+    f.type_keys("etc is full");
+    f.press_and_send(Named::Enter);
     f.requested().await;
     assert_eq!(f.texts()[0], "/etc is full");
 }
@@ -439,26 +430,26 @@ async fn the_menu_lists_prompts() {
 #[tokio::test]
 async fn one_message_goes_into_the_composer() {
     let (mut f, _server) = Fixture::with_context().await;
-    f.open_menu("/");
+    f.type_keys("/");
     f.press_button("Start Files to load prompts");
     f.until(|f| f.rows().len() == 4).await;
     f.press_button("files:review");
+    assert!(!f.app.chat().has_unsent());
     assert!(f.open().composer.is_empty());
     assert!(f.finds("language (required)") && f.finds("As you like"));
     assert!(f.click("Run").is_empty());
     f.act(sheet(SheetAction::Input(0, "Rust".into())));
+    // Updates wait for it, and for the review.
+    assert!(f.app.chat().has_unsent());
     f.press_button("Run");
     f.until(|f| f.finds("Review {\"language\":\"Rust\"}")).await;
-    assert!(f.open().composer.is_empty());
+    assert!(f.open().composer.is_empty() && f.app.chat().has_unsent());
     f.press_button("Insert");
     assert!(f.open().sheet.is_none() && f.open().messages.is_empty());
     let text = f.open().composer.text();
     assert_eq!(text.trim_end(), "Review {\"language\":\"Rust\"}");
 
-    f.act(Action::Edit(text_editor::Action::SelectAll));
-    f.act(Action::Edit(text_editor::Action::Edit(
-        text_editor::Edit::Delete,
-    )));
+    f.clear_text();
     f.review("picture").await;
     f.press_button("Insert");
     assert_eq!(f.chips(), ["image"]);
@@ -518,17 +509,12 @@ async fn a_last_answer_is_not_answered() {
 async fn what_is_not_used_is_removed() {
     let (mut f, _server) = Fixture::with_context().await;
     for leave in [
-        sheet(SheetAction::Close),
-        // Of another session.
-        Action::Stop,
+        Message::Chat(sheet(SheetAction::Close)),
+        Message::SessionOpened(None),
     ] {
         f.review("picture").await;
         f.take_effects();
-        if matches!(leave, Action::Stop) {
-            f.send(Message::SessionOpened(None));
-        } else {
-            f.act(leave);
-        }
+        f.send(leave);
         let effects = f.take_effects();
         assert!(
             effects

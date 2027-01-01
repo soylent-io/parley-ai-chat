@@ -136,12 +136,11 @@ fn resolve(
 
 /// The text of an MCP resource with where it is from; `None` for other attachments.
 fn resource_text(attachment: &Attachment, bytes: &[u8]) -> Option<String> {
-    let Some(McpSource::McpResource { uri, mime_type, .. }) = &attachment.source else {
+    let (AttachmentKind::Text, Some(McpSource::McpResource { uri, mime_type, .. })) =
+        (attachment.kind, &attachment.source)
+    else {
         return None;
     };
-    if attachment.kind != AttachmentKind::Text {
-        return None;
-    }
     let mime_type = mime_type.as_deref().unwrap_or(&attachment.media_type);
     Some(wrapped_resource(
         uri,

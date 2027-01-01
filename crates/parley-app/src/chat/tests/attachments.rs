@@ -6,7 +6,7 @@ use std::path::Path;
 
 use iced::keyboard::{Key, Modifiers};
 use parley_core::Redacted;
-use parley_core::attachment::MAX_COUNT;
+use parley_core::attachment::{Data, Item, MAX_COUNT};
 use parley_core::domain::AttachmentKind;
 use parley_core::llm::Part;
 use parley_core::samples::png;
@@ -182,7 +182,12 @@ fn pasted_bytes_are_not_logged() {
     let bytes = vec![123, 45];
     // As a whole: a random session id may contain "123".
     let logged = format!("{bytes:?}");
-    let image = Source::Image("a.png".into(), Redacted::new(bytes));
+    let image = Source::Item(Box::new(Item {
+        file_name: "a.png".into(),
+        media_type: None,
+        data: Data::Bytes(bytes),
+        source: None,
+    }));
     let message = Message::ChatEvent(Event::Pasted(
         SessionId::generate(),
         Pasted::Attachments(vec![image]),

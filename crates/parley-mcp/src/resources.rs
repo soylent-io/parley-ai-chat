@@ -2,8 +2,6 @@
 
 use std::collections::HashSet;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use iri_string::spec::IriSpec;
 use iri_string::template::UriTemplateStr;
 use iri_string::template::simple_context::SimpleContext;
@@ -13,6 +11,8 @@ use parley_core::mcp::ServerId;
 use parley_core::text::is_hidden;
 use percent_encoding::percent_decode_str;
 use rmcp::model::{self, ContentBlock, ResourceContents};
+
+use crate::content::{self, Undecoded};
 
 /// The largest kind of attachment is not larger.
 const MAX_BLOB: usize = 32_000_000;
@@ -79,17 +79,18 @@ pub struct Template {
     pub name: String,
     pub title: Option<String>,
     pub description: Option<String>,
-    pub mime_type: Option<String>,
+    /// Each once, in their order, or why it cannot be used, for the user.
+    pub variables: Result<Vec<Variable>, String>,
 }
 
 impl From<model::ResourceTemplate> for Template {
     fn from(template: model::ResourceTemplate) -> Self {
         Self {
+            variables: variables(&template.uri_template),
             uri: template.uri_template,
             name: template.name,
             title: template.title,
             description: template.description,
-            mime_type: template.mime_type,
         }
     }
 }
@@ -102,25 +103,28 @@ pub struct Variable {
     pub is_required: bool,
 }
 
-impl Template {
-    /// Each once, in their order. The error is for the user.
-    pub fn variables(&self) -> Result<Vec<Variable>, String> {
-        let template = self.parsed()?;
-        let optional: HashSet<&str> = optional_expressions(&self.uri)
-            .flat_map(|expression| expression.split(','))
-            .map(|variable| variable.split([':', '*']).next().unwrap_or_default())
-            .collect();
-        let mut seen = HashSet::new();
-        let names = template.variables().map(|name| name.as_str());
-        let variables = names
-            .filter(|name| seen.insert(*name))
-            .map(|name| Variable {
-                name: name.to_owned(),
-                is_required: !optional.contains(name),
-            });
-        Ok(variables.collect())
-    }
+fn parsed(uri: &str) -> Result<&UriTemplateStr, String> {
+    UriTemplateStr::new(uri).map_err(|error| format!("The template is not valid: {error}"))
+}
 
+fn variables(uri: &str) -> Result<Vec<Variable>, String> {
+    let template = parsed(uri)?;
+    let optional: HashSet<&str> = optional_expressions(uri)
+        .flat_map(|expression| expression.split(','))
+        .map(|variable| variable.split([':', '*']).next().unwrap_or_default())
+        .collect();
+    let mut seen = HashSet::new();
+    let names = template.variables().map(|name| name.as_str());
+    let variables = names
+        .filter(|name| seen.insert(*name))
+        .map(|name| Variable {
+            name: name.to_owned(),
+            is_required: !optional.contains(name),
+        });
+    Ok(variables.collect())
+}
+
+impl Template {
     /// The URI with these values. Empty ones are left out.
     pub fn expanded<'a>(
         &self,
@@ -132,14 +136,9 @@ impl Template {
                 context.insert(name, value);
             }
         }
-        let expanded = self.parsed()?.expand::<IriSpec, _>(&context);
+        let expanded = parsed(&self.uri)?.expand::<IriSpec, _>(&context);
         let uri = expanded.map_err(|error| format!("The template cannot be filled: {error}"))?;
         Ok(uri.to_string())
-    }
-
-    fn parsed(&self) -> Result<&UriTemplateStr, String> {
-        UriTemplateStr::new(&self.uri)
-            .map_err(|error| format!("The template is not valid: {error}"))
     }
 }
 
@@ -182,6 +181,19 @@ impl From<model::Prompt> for Prompt {
         }
     }
 }
+
+/// What the user sees: the title if there is one, else the name.
+macro_rules! shown_name {
+    ($($named:ty),*) => {$(
+        impl $named {
+            pub fn shown_name(&self) -> &str {
+                self.title.as_ref().unwrap_or(&self.name)
+            }
+        }
+    )*};
+}
+
+shown_name!(Resource, Template, Prompt, Argument);
 
 /// What to complete the value of an argument for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,15 +269,13 @@ pub(crate) fn item(
 }
 
 fn decoded(blob: &str) -> Result<Vec<u8>, String> {
-    let blob = blob.trim();
-    if blob.len() / 4 * 3 > MAX_BLOB + 2 {
-        let max = MAX_BLOB / 1_000_000;
-        return Err(format!("The contents are larger than {max} MB."));
-    }
-    let bytes = STANDARD
-        .decode(blob)
-        .or_else(|_| STANDARD_NO_PAD.decode(blob));
-    bytes.map_err(|_| "The contents are not valid.".into())
+    content::base64(blob, MAX_BLOB).map_err(|error| match error {
+        Undecoded::TooLarge => {
+            let max = MAX_BLOB / 1_000_000;
+            format!("The contents are larger than {max} MB.")
+        }
+        Undecoded::Invalid => "The contents are not valid.".into(),
+    })
 }
 
 /// The last segment of the URI's path, or the resource's name.
@@ -325,9 +335,9 @@ pub(crate) fn prompt_message(
             Err(error) => text(format!("[image omitted: {error}]")),
         },
         ContentBlock::Image(_) => text("[image omitted]".into()),
-        ContentBlock::Audio(_) => text("[audio omitted]".into()),
+        ContentBlock::Audio(_) => text(content::AUDIO.into()),
         ContentBlock::ResourceLink(link) if is_user => PromptContent::Link(link.into()),
-        ContentBlock::ResourceLink(link) => text(format!("Resource: {} {}", link.name, link.uri)),
+        ContentBlock::ResourceLink(link) => text(content::link(&link)),
         ContentBlock::Resource(resource) if is_user => {
             match item(server, resource.resource, "resource") {
                 Ok(item) => PromptContent::Item(item),
@@ -341,12 +351,10 @@ pub(crate) fn prompt_message(
                 text,
                 ..
             } => wrapped_resource(&uri, mime_type.as_deref().unwrap_or("text/plain"), &text),
-            ResourceContents::BlobResourceContents { uri, .. } => {
-                format!("[binary resource {uri} omitted]")
-            }
-            _ => "[resource omitted]".into(),
+            ResourceContents::BlobResourceContents { uri, .. } => content::omitted_blob(&uri),
+            _ => content::UNKNOWN_RESOURCE.into(),
         }),
-        _ => text("[unknown content omitted]".into()),
+        _ => text(content::UNKNOWN.into()),
     };
     PromptMessage { role, content }
 }
@@ -358,13 +366,7 @@ mod tests {
     use super::*;
 
     fn template(uri: &str) -> Template {
-        Template {
-            uri: uri.into(),
-            name: "t".into(),
-            title: None,
-            description: None,
-            mime_type: None,
-        }
+        model::ResourceTemplate::new(uri, "t").into()
     }
 
     #[test]
@@ -392,13 +394,13 @@ mod tests {
             ("x://plain", &[], "x://plain"),
         ] {
             let template = template(uri);
-            let found = template.variables().unwrap().into_iter();
+            let found = template.variables.clone().unwrap().into_iter();
             let found = found.map(|v| v.name + if v.is_required { "!" } else { "" });
             assert_eq!(found.collect::<Vec<_>>(), variables, "{uri}");
             assert_eq!(template.expanded(values).unwrap(), expected);
         }
         for uri in ["x://{a", "x://{}", "x://{a b}"] {
-            let error = template(uri).variables().unwrap_err();
+            let error = template(uri).variables.unwrap_err();
             assert!(error.starts_with("The template is not valid"), "{error}");
             assert!(template(uri).expanded(values).is_err());
         }

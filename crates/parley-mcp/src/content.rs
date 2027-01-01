@@ -7,7 +7,7 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use parley_core::domain::ResourceRef;
 use parley_core::mcp::ServerId;
 use parley_core::tools::{ToolContent, ToolOutput};
-use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
+use rmcp::model::{CallToolResult, ContentBlock, Resource, ResourceContents};
 
 use crate::resources::file_name;
 
@@ -15,7 +15,21 @@ use crate::resources::file_name;
 const MAX_TEXT: usize = 100 * 1024;
 const MAX_IMAGE: usize = 5 * 1024 * 1024;
 const MAX_IMAGES: usize = 5;
+/// More are not listed, only in the text.
+const MAX_RESOURCES: usize = 100;
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+pub const AUDIO: &str = "[audio omitted]";
+pub const UNKNOWN: &str = "[unknown content omitted]";
+pub const UNKNOWN_RESOURCE: &str = "[resource omitted]";
+
+pub fn link(to: &Resource) -> String {
+    format!("Resource: {} {}", to.name, to.uri)
+}
+
+pub fn omitted_blob(uri: &str) -> String {
+    format!("[binary resource {uri} omitted]")
+}
 
 pub fn output(result: CallToolResult, server: &ServerId) -> ToolOutput {
     let mut content = Vec::new();
@@ -28,6 +42,9 @@ pub fn output(result: CallToolResult, server: &ServerId) -> ToolOutput {
     };
     for block in result.content {
         let mut refer = |uri: &str, name: Option<String>, mime_type: Option<String>, embedded| {
+            if resources.len() == MAX_RESOURCES {
+                return;
+            }
             resources.push(ResourceRef {
                 server_id: server.clone(),
                 uri: uri.to_owned(),
@@ -41,9 +58,9 @@ pub fn output(result: CallToolResult, server: &ServerId) -> ToolOutput {
             ContentBlock::Text(text) => ToolContent::Text(text.text),
             ContentBlock::Image(block) => image(&block.data, block.mime_type)
                 .unwrap_or_else(|reason| ToolContent::Text(format!("[image omitted: {reason}]"))),
-            ContentBlock::Audio(_) => ToolContent::Text("[audio omitted]".into()),
+            ContentBlock::Audio(_) => ToolContent::Text(AUDIO.into()),
             ContentBlock::ResourceLink(link) => {
-                let text = format!("Resource: {} {}", link.name, link.uri);
+                let text = self::link(&link);
                 refer(&link.uri, Some(link.name), link.mime_type, None);
                 ToolContent::Text(text)
             }
@@ -65,26 +82,25 @@ pub fn output(result: CallToolResult, server: &ServerId) -> ToolOutput {
                 } => {
                     let image = image(&blob, mime_type.clone().unwrap_or_default()).ok();
                     refer(&uri, None, mime_type, place.filter(|_| image.is_some()));
-                    let omitted = || format!("[binary resource {uri} omitted]");
-                    image.unwrap_or_else(|| ToolContent::Text(omitted()))
+                    image.unwrap_or_else(|| ToolContent::Text(omitted_blob(&uri)))
                 }
-                _ => ToolContent::Text("[resource omitted]".into()),
+                _ => ToolContent::Text(UNKNOWN_RESOURCE.into()),
             },
-            _ => ToolContent::Text("[unknown content omitted]".into()),
+            _ => ToolContent::Text(UNKNOWN.into()),
         });
     }
     if let Some(structured) = result.structured_content.filter(|_| content.is_empty()) {
         content.push(ToolContent::Text(structured.to_string()));
     }
-    let content = truncated(content);
+    let (content, places) = truncated(content);
     for resource in &mut resources {
-        // Nothing of it may be left.
-        let has_it = |place: &usize| match content.get(*place) {
-            Some(ToolContent::Text(text)) => text.starts_with(&ResourceRef::heading(&resource.uri)),
-            Some(ToolContent::Image { .. }) => true,
-            None => false,
+        let place = resource.embedded.and_then(|place| places[place]);
+        // Nothing of a text may be left.
+        let has_it = |place: &usize| match &content[*place] {
+            ToolContent::Text(text) => text.starts_with(&ResourceRef::heading(&resource.uri)),
+            ToolContent::Image { .. } => true,
         };
-        resource.embedded = resource.embedded.filter(has_it);
+        resource.embedded = place.filter(has_it);
     }
     ToolOutput {
         content,
@@ -101,34 +117,54 @@ fn decoded(data: &str, media_type: &str, before: usize) -> Result<Vec<u8>, Strin
     if !IMAGE_TYPES.contains(&media_type) {
         return Err("unsupported format".into());
     }
-    if data.len() / 4 * 3 > MAX_IMAGE + 2 {
-        return Err("larger than 5 MB".into());
-    }
+    base64(data, MAX_IMAGE).map_err(|error| {
+        match error {
+            Undecoded::TooLarge => "larger than 5 MB",
+            Undecoded::Invalid => "invalid data",
+        }
+        .into()
+    })
+}
+
+pub enum Undecoded {
+    TooLarge,
+    Invalid,
+}
+
+/// At most `max` bytes, with or without padding.
+pub fn base64(data: &str, max: usize) -> Result<Vec<u8>, Undecoded> {
     let data = data.trim();
+    if data.len() / 4 * 3 > max + 2 {
+        return Err(Undecoded::TooLarge);
+    }
     let bytes = STANDARD
         .decode(data)
         .or_else(|_| STANDARD_NO_PAD.decode(data));
-    let bytes = bytes.map_err(|_| "invalid data".to_owned())?;
-    if bytes.len() > MAX_IMAGE {
-        return Err("larger than 5 MB".into());
+    let bytes = bytes.map_err(|_| Undecoded::Invalid)?;
+    if bytes.len() > max {
+        return Err(Undecoded::TooLarge);
     }
     Ok(bytes)
 }
 
 /// Cuts the text where all of it together is too long, and says so once.
-fn truncated(content: Vec<ToolContent>) -> Vec<ToolContent> {
+/// Also where each part is now, if it was kept.
+fn truncated(content: Vec<ToolContent>) -> (Vec<ToolContent>, Vec<Option<usize>>) {
     let mut room = MAX_TEXT;
     let mut left_out = 0;
     let mut kept = Vec::new();
+    let mut places = Vec::new();
     // Where the note goes: after the last text that was kept.
     let mut last_text = None;
     for part in content {
         let ToolContent::Text(mut text) = part else {
+            places.push(Some(kept.len()));
             kept.push(part);
             continue;
         };
         if left_out > 0 {
             left_out += text.chars().count();
+            places.push(None);
             continue;
         }
         if text.len() > room {
@@ -138,6 +174,7 @@ fn truncated(content: Vec<ToolContent>) -> Vec<ToolContent> {
         }
         room -= text.len();
         last_text = Some(kept.len());
+        places.push(last_text);
         kept.push(ToolContent::Text(text));
     }
     if left_out > 0
@@ -145,7 +182,7 @@ fn truncated(content: Vec<ToolContent>) -> Vec<ToolContent> {
     {
         let _ = write!(text, "\n[Truncated: {left_out} more characters]");
     }
-    kept
+    (kept, places)
 }
 
 #[cfg(test)]
@@ -169,6 +206,40 @@ mod tests {
 
     fn image(data: &str, media_type: &str) -> ContentBlock {
         ContentBlock::image(data, media_type)
+    }
+
+    /// Images stay when texts before them are left out.
+    #[test]
+    fn places_follow_what_is_left_out() {
+        let embedded =
+            |uri: &str, text: &str| ContentBlock::resource(ResourceContents::text(text, uri));
+        let blob = |uri: &str| {
+            ContentBlock::resource(ResourceContents::BlobResourceContents {
+                uri: uri.into(),
+                mime_type: Some("image/png".into()),
+                blob: "AAAA".into(),
+                meta: None,
+            })
+        };
+        let long = "x".repeat(MAX_TEXT + 1);
+        let blocks = vec![
+            embedded("a:cut", &long),
+            embedded("a:gone", "b"),
+            blob("a:1"),
+            blob("a:2"),
+        ];
+        let output = output(CallToolResult::success(blocks), &"s".into());
+        let places = output.resources.iter().map(|r| (&*r.uri, r.embedded));
+        let expected = [
+            ("a:cut", Some(0)),
+            ("a:gone", None),
+            ("a:1", Some(1)),
+            ("a:2", Some(2)),
+        ];
+        assert_eq!(places.collect::<Vec<_>>(), expected);
+        let many = vec![blob("a:1"); MAX_RESOURCES + 1];
+        let output = super::output(CallToolResult::success(many), &"s".into());
+        assert_eq!(output.resources.len(), MAX_RESOURCES);
     }
 
     #[test]

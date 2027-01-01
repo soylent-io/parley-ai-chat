@@ -6,20 +6,22 @@ use std::path::PathBuf;
 
 use iced::widget::image::Handle;
 use jiff::ZonedDateTime;
-use parley_core::Redacted;
 use parley_core::attachment::{
     self, AttachError, Content, Data, Item, MAX_COUNT, MAX_EDGE, MAX_TOTAL, fits,
 };
-use parley_core::domain::{Attachment, AttachmentId, AttachmentKind, McpSource, SessionId};
+use parley_core::domain::{
+    Attachment, AttachmentId, AttachmentKind, ResourceRef, ResultContent, SessionId,
+};
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::ModelInfo;
+use parley_core::markdown::is_web_link;
 use parley_core::mcp::ServerId;
 use parley_core::store::Store;
 use parley_core::text::visible;
 use parley_mcp::Mcp;
 use parley_platform::clipboard::Clip;
 
-use super::Effect;
+use super::{Action, Effect, OpenChat};
 use crate::services::Services;
 use crate::ui::format;
 
@@ -33,12 +35,10 @@ const MAX_PREVIEW: usize = 100_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     File(PathBuf),
-    /// A copied image: a PNG file with this name.
-    Image(String, Redacted<Vec<u8>>),
-    /// In the result of a tool.
+    /// A copied image, or contents in the result of a tool.
     Item(Box<Item>),
-    /// A stored image in the result of a tool, and what it is.
-    Stored(Box<Attachment>, McpSource),
+    /// To be stored again, as a file of its own.
+    Stored(Box<Attachment>),
     /// To be read from the server.
     Resource {
         server: ServerId,
@@ -51,10 +51,34 @@ impl Source {
     fn name(&self) -> String {
         match self {
             Self::File(path) => attachment::file_name(path),
-            Self::Image(name, _) => name.clone(),
             Self::Item(item) => item.file_name.clone(),
-            Self::Stored(file, _) => file.file_name.clone(),
+            Self::Stored(file) => file.file_name.clone(),
             Self::Resource { uri, name, .. } => parley_mcp::file_name(uri, name),
+        }
+    }
+
+    /// From the result of a tool if it has the contents, else from the server.
+    pub fn of_result(open: &OpenChat, of: &ResourceRef, embedded: Option<&ResultContent>) -> Self {
+        let file_name = parley_mcp::file_name(&of.uri, &of.name);
+        match embedded {
+            Some(ResultContent::Text { text }) => Self::Item(Box::new(Item {
+                file_name,
+                media_type: of.mime_type.clone(),
+                data: Data::Text(embedded_text(of, text).to_owned()),
+                source: Some(of.source()),
+            })),
+            Some(ResultContent::Attachment { id }) if let Some(file) = open.files.get(id) => {
+                Self::Stored(Box::new(Attachment {
+                    file_name,
+                    source: Some(of.source()),
+                    ..file.attachment.clone()
+                }))
+            }
+            _ => Self::Resource {
+                server: of.server_id.clone(),
+                uri: of.uri.clone(),
+                name: of.name.clone(),
+            },
         }
     }
 
@@ -67,52 +91,68 @@ impl Source {
                 let stored = attachment::ingest_file(&store, &path).await;
                 return vec![stored.map_err(|error| not_attached(&name, &error))];
             }
-            Self::Image(name, png) => Item {
-                file_name: name,
-                media_type: None,
-                data: Data::Bytes(png.into_inner()),
-                source: None,
-            },
             Self::Item(item) => *item,
-            Self::Stored(file, source) => {
-                let path = store.attachment_path(&file);
-                match tokio::fs::read(path).await {
-                    Ok(bytes) => Item {
-                        file_name: name,
-                        media_type: Some(file.media_type),
-                        data: Data::Bytes(bytes),
-                        source: Some(source),
-                    },
-                    Err(error) => return vec![Err(not_attached(&name, &error.into()))],
-                }
-            }
-            Self::Resource {
-                server,
-                uri,
-                name: resource,
-            } => {
-                let items = match mcp.read(&server, uri, &resource).await {
-                    Ok(items) if items.is_empty() => vec![Err("The resource is empty.".into())],
-                    Ok(items) => {
-                        let mut stored = vec![];
-                        for item in items {
-                            stored.push(match item {
-                                Ok(item) => ingest(&store, item).await,
-                                Err(error) => Err(error),
-                            });
-                        }
-                        return stored;
-                    }
-                    Err(error) => vec![Err(error)],
-                };
-                let named = items.into_iter();
-                return named
-                    .map(|item: Result<_, String>| item.map_err(|e| format!("{name}: {e}")))
-                    .collect();
+            Self::Stored(file) => match tokio::fs::read(store.attachment_path(&file)).await {
+                Ok(bytes) => Item {
+                    file_name: name,
+                    media_type: Some(file.media_type),
+                    data: Data::Bytes(bytes),
+                    source: file.source,
+                },
+                Err(error) => return vec![Err(not_attached(&name, &error.into()))],
+            },
+            Self::Resource { server, uri, name } => {
+                return read_and_ingest(&store, &mcp, &server, uri, &name).await;
             }
         };
         vec![ingest(&store, item).await]
     }
+}
+
+fn embedded_text<'a>(of: &ResourceRef, text: &'a str) -> &'a str {
+    text.strip_prefix(&ResourceRef::heading(&of.uri))
+        .unwrap_or(text)
+}
+
+/// What "Open" does with what a tool gave or refers to. Only web pages leave Parley.
+pub fn opened(of: &ResourceRef, embedded: Option<&ResultContent>) -> Action {
+    if is_web_link(&of.uri) {
+        return Action::OpenLink(of.uri.clone());
+    }
+    match embedded {
+        Some(ResultContent::Text { text }) => {
+            Action::ShowText(of.name.clone(), embedded_text(of, text).to_owned())
+        }
+        Some(ResultContent::Attachment { id }) => Action::OpenPreview(*id),
+        None => Action::OpenResource(Box::new(of.clone())),
+    }
+}
+
+/// Each of the contents of a resource. No more than a message can have.
+pub(super) async fn read_and_ingest(
+    store: &Store,
+    mcp: &Mcp,
+    server: &ServerId,
+    uri: String,
+    name: &str,
+) -> Vec<Result<Attachment, String>> {
+    let shown = parley_mcp::file_name(&uri, name);
+    let items = match mcp.read(server, uri, name).await {
+        Ok(items) => items,
+        Err(error) => return vec![Err(format!("{shown}: {error}"))],
+    };
+    let is_cut = items.len() > MAX_COUNT;
+    let mut stored = vec![];
+    for item in items.into_iter().take(MAX_COUNT) {
+        stored.push(match item {
+            Ok(item) => ingest(store, item).await,
+            Err(error) => Err(error),
+        });
+    }
+    if is_cut {
+        stored.push(Err(format!("{shown}: {}", too_many())));
+    }
+    stored
 }
 
 fn not_attached(name: &str, error: &AttachError) -> String {
@@ -143,7 +183,12 @@ impl Pasted {
             Clip::Files(paths) => paths.into_iter().map(Source::File).collect(),
             Clip::Image(png) => {
                 let name = now.strftime("pasted-image-%Y%m%d-%H%M%S.png");
-                vec![Source::Image(name.to_string(), png)]
+                vec![Source::Item(Box::new(Item {
+                    file_name: name.to_string(),
+                    media_type: None,
+                    data: Data::Bytes(png.into_inner()),
+                    source: None,
+                }))]
             }
         })
     }
@@ -216,6 +261,26 @@ fn too_many() -> String {
     format!("A message can have at most {MAX_COUNT} attachments.")
 }
 
+/// Why a message with these files cannot have another one. `count`: also of those
+/// that are not stored yet.
+pub(super) fn no_room<'a>(
+    count: usize,
+    files: impl Iterator<Item = &'a Attachment>,
+    new: &Attachment,
+) -> Option<String> {
+    if count >= MAX_COUNT {
+        return Some(too_many());
+    }
+    let fits = fits(files.map(|file| file.byte_size), new.byte_size);
+    (!fits).then(|| {
+        format!(
+            "{}: The attachments of a message can have at most {} together.",
+            new.file_name,
+            format::size(MAX_TOTAL)
+        )
+    })
+}
+
 /// The attachments of a message being written, and what went wrong with them.
 pub(super) struct Composing<'a> {
     pub session: SessionId,
@@ -284,17 +349,7 @@ impl Composing<'_> {
 
     /// Gives the file back if there is no room for it.
     fn insert(&mut self, index: usize, file: Attachment) -> Option<Attachment> {
-        if self.chips.len() >= MAX_COUNT {
-            add_error(self.error, &too_many());
-            return Some(file);
-        }
-        let sizes = stored(self.chips).map(|file| file.byte_size);
-        if !fits(sizes, file.byte_size) {
-            let error = format!(
-                "{}: The attachments of a message can have at most {} together.",
-                file.file_name,
-                format::size(MAX_TOTAL)
-            );
+        if let Some(error) = no_room(self.chips.len(), stored(self.chips), &file) {
             add_error(self.error, &error);
             return Some(file);
         }
@@ -358,7 +413,7 @@ pub enum ImageSize {
 pub struct Preview {
     /// `None` for a resource that is only shown.
     pub file: Option<Attachment>,
-    /// Of the request that reads the resource.
+    /// Of the request that loads it.
     pub(super) number: u64,
     pub name: String,
     pub shown: Shown,
@@ -392,11 +447,14 @@ impl Shown {
 }
 
 /// Reads a resource only to show it.
-pub(super) async fn read_shown(mcp: Mcp, server: ServerId, uri: String, name: String) -> Shown {
-    let items = mcp.read(&server, uri, &name).await;
+pub(super) async fn read_shown(mcp: Mcp, of: ResourceRef) -> Shown {
+    let items = mcp.read(&of.server_id, of.uri, &of.name).await;
+    // There is at least one.
     let item = items.and_then(|items| {
-        let first = items.into_iter().next();
-        first.unwrap_or_else(|| Err("The resource is empty.".into()))
+        items
+            .into_iter()
+            .next()
+            .unwrap_or(Err("The resource is empty.".into()))
     });
     let content = match item {
         Ok(item) => attachment::content(item).await,
@@ -472,5 +530,39 @@ impl Check {
         let protocol = services.protocol(&self.endpoint, listed).await.ok()?;
         let capabilities = protocol.attachment_support(&self.model).await;
         attachment::refusals(&self.model, &capabilities, &self.attachments)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only web pages leave Parley.
+    #[test]
+    fn what_open_does() {
+        let of = |uri: &str| ResourceRef {
+            server_id: "s".into(),
+            uri: uri.into(),
+            name: "n".into(),
+            mime_type: None,
+            embedded: None,
+        };
+        let id = AttachmentId::generate();
+        let text = ResultContent::Text {
+            text: "Resource file:///a:\nin".into(),
+        };
+        let image = ResultContent::Attachment { id };
+        for (uri, embedded, expected) in [
+            ("https://a.b/", Some(&text), "OpenLink(\"https://a.b/\")"),
+            ("HTTP://a.b/", None, "OpenLink(\"HTTP://a.b/\")"),
+            ("file:///a", Some(&text), "ShowText(\"n\", \"in\")"),
+            ("file:///a", None, "OpenResource("),
+            ("mailto:a@b.c", None, "OpenResource("),
+            ("javascript:x", None, "OpenResource("),
+            ("file:///a", Some(&image), "OpenPreview("),
+        ] {
+            let action = format!("{:?}", opened(&of(uri), embedded));
+            assert!(action.starts_with(expected), "{uri}: {action}");
+        }
     }
 }

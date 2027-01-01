@@ -20,7 +20,7 @@ use parley_core::settings::Settings;
 use super::MainView;
 use super::style::{STYLE, muted, scrolled, secondary, slot, small};
 use crate::app::Message;
-use crate::chat::{Action, Chat, Event, MESSAGES_ID, OpenChat, Position};
+use crate::chat::{Action, Chat, Event, MESSAGES_ID, MenuView, OpenChat, Position};
 
 /// Longer lines are hard to read.
 const MAX_WIDTH: f32 = 720.0;
@@ -42,13 +42,12 @@ pub fn view<'a>(
     let error = error.map(|error| small(error).style(text::danger));
     let notice = open.notice.as_ref();
     let notice = notice.map(muted);
+    let menu = chat.menu(open);
     let bottom = column![
         slot(notice, STYLE.spacing),
         slot(error, STYLE.spacing),
-        composer::view(chat, open, settings, models)
+        composer::view(chat, open, settings, models, menu.is_some())
     ];
-    let preview = open.preview.as_ref();
-    let sheet = open.sheet.as_ref();
     let (over_messages, over_preview) = if chat.is_covered() {
         (None, notices)
     } else {
@@ -56,11 +55,12 @@ pub fn view<'a>(
     };
     let chat_view = column![
         header::view(view, open),
-        message_list(chat, open, settings, &view.theme, over_messages),
+        message_list(chat, open, settings, &view.theme, over_messages, menu),
         centered(bottom),
     ];
+    let sheet = open.sheet.as_ref();
     let sheet = sheet.map(|sheet| sheet::view(chat, open, sheet, settings));
-    let preview = preview.map(attachments::preview);
+    let preview = open.preview.as_ref().map(attachments::preview);
     let drop_target = chat.is_drop_target.then(attachments::drop_target);
     // Always a stack, so the widgets below keep their state.
     stack![
@@ -87,6 +87,7 @@ fn message_list<'a>(
     settings: &'a Settings,
     theme: &Theme,
     notices: Option<Element<'a, Message>>,
+    menu: Option<MenuView>,
 ) -> Element<'a, Message> {
     let content = container(messages::view(chat, open, settings, theme))
         .center_x(Length::Fill)
@@ -117,7 +118,7 @@ fn message_list<'a>(
             .padding([6.0, 14.0])
             .on_press(Message::Chat(Action::JumpToLatest))
     });
-    let menu = chat.menu(open).map(prompt_menu::view);
+    let menu = menu.map(prompt_menu::view);
     // As wide as the composer.
     let menu = menu.map(|menu| {
         container(container(menu).width(Length::Fill.max(MAX_WIDTH)))

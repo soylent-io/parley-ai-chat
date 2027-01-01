@@ -33,7 +33,7 @@ use rmcp::transport::{IntoTransport, StreamableHttpClientTransport};
 use rmcp::{ClientHandler, RoleClient};
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OnceCell};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -141,41 +141,29 @@ pub(crate) struct Offers {
 }
 
 /// What a server lists, until that changes.
-struct Known<T>(Mutex<(u64, Option<Arc<T>>)>);
+struct Known<T>(Mutex<Arc<OnceCell<Arc<T>>>>);
 
 impl<T> Default for Known<T> {
     fn default() -> Self {
-        Self(Mutex::new((0, None)))
+        Self(Mutex::default())
     }
 }
 
 impl<T> Known<T> {
-    fn state(&self) -> MutexGuard<'_, (u64, Option<Arc<T>>)> {
+    fn cell(&self) -> MutexGuard<'_, Arc<OnceCell<Arc<T>>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// What is being listed now may be outdated already: it goes to the old cell.
     fn clear(&self) {
-        let mut state = self.state();
-        state.0 += 1;
-        state.1 = None;
+        *self.cell() = Arc::default();
     }
 
     /// The known ones, or what `list` gives.
     async fn get(&self, list: impl Future<Output = Result<T, String>>) -> Result<Arc<T>, String> {
-        let before = {
-            let state = self.state();
-            if let Some(known) = &state.1 {
-                return Ok(known.clone());
-            }
-            state.0
-        };
-        let listed = Arc::new(list.await?);
-        let mut state = self.state();
-        // Otherwise it may be outdated already.
-        if state.0 == before {
-            state.1 = Some(listed.clone());
-        }
-        Ok(listed)
+        let cell = self.cell().clone();
+        let listed = cell.get_or_try_init(|| async { Ok(Arc::new(list.await?)) });
+        listed.await.cloned()
     }
 }
 
@@ -193,6 +181,23 @@ struct Client {
     lists: Arc<Lists>,
 }
 
+impl Client {
+    fn changed(&self, list: List) {
+        match list {
+            List::Tools => self.tools_changed.notify_one(),
+            List::Resources => self.lists.resources.clear(),
+            List::Prompts => self.lists.prompts.clear(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum List {
+    Tools,
+    Resources,
+    Prompts,
+}
+
 impl ClientHandler for Client {
     fn get_info(&self) -> ClientConfig {
         let info = Implementation::new("Parley", env!("CARGO_PKG_VERSION"));
@@ -200,15 +205,15 @@ impl ClientHandler for Client {
     }
 
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        self.tools_changed.notify_one();
+        self.changed(List::Tools);
     }
 
     async fn on_resource_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        self.lists.resources.clear();
+        self.changed(List::Resources);
     }
 
     async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        self.lists.prompts.clear();
+        self.changed(List::Prompts);
     }
 }
 
@@ -422,29 +427,19 @@ async fn listen(peer: Peer<RoleClient>, client: Client) {
     if filter == SubscriptionFilter::default() {
         return;
     }
-    let Client {
-        tools_changed,
-        lists,
-    } = client;
     loop {
         match peer.listen(filter.clone()).await {
             Ok(mut changes) => {
                 // What changed before is not told.
-                lists.resources.clear();
-                lists.prompts.clear();
+                client.changed(List::Resources);
+                client.changed(List::Prompts);
                 while let Ok(Some(change)) = changes.next().await {
-                    match change {
-                        ServerNotification::ToolListChangedNotification(_) => {
-                            tools_changed.notify_one();
-                        }
-                        ServerNotification::ResourceListChangedNotification(_) => {
-                            lists.resources.clear();
-                        }
-                        ServerNotification::PromptListChangedNotification(_) => {
-                            lists.prompts.clear();
-                        }
-                        _ => {}
-                    }
+                    client.changed(match change {
+                        ServerNotification::ToolListChangedNotification(_) => List::Tools,
+                        ServerNotification::ResourceListChangedNotification(_) => List::Resources,
+                        ServerNotification::PromptListChangedNotification(_) => List::Prompts,
+                        _ => continue,
+                    });
                 }
             }
             Err(error) => {
@@ -710,8 +705,7 @@ impl Call for Caller {
             )),
             // What the server says about the call.
             Err(ServiceError::McpError(error)) => {
-                let text = short(&self.secrets.redact(&error.message));
-                Err(ToolError::Failed(text))
+                Err(ToolError::Failed(self.shown(&error.message)))
             }
             Err(error) => Err(self.failed(server, &error)),
         }
@@ -745,8 +739,9 @@ impl Call for Caller {
             }
         });
         let listed = async {
-            let resources = resources.await?;
-            let templates = match templates.await {
+            let (resources, templates) = tokio::join!(resources, templates);
+            let resources = resources?;
+            let templates = match templates {
                 // Having resources does not mean to know of templates.
                 Err(ServiceError::McpError(error)) if error.code == ErrorCode::METHOD_NOT_FOUND => {
                     Listed::default()
@@ -807,6 +802,9 @@ impl Call for Caller {
         let params = ReadResourceRequestParams::new(uri);
         let read = self.answer(self.peer.read_resource_once(params), limit);
         match read.await? {
+            ReadResourceResponse::Complete(result) if result.contents.is_empty() => {
+                Err("The resource is empty".into())
+            }
             ReadResourceResponse::Complete(result) => {
                 let contents = result.contents.into_iter();
                 let items = contents.map(|contents| resources::item(&self.server, contents, name));
@@ -868,6 +866,11 @@ where
 }
 
 impl Caller {
+    /// Of an error.
+    fn shown(&self, text: &str) -> String {
+        short(&self.secrets.redact(text))
+    }
+
     /// The error is for the user.
     async fn answer<T>(
         &self,
@@ -882,8 +885,8 @@ impl Caller {
             ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
                 "The server stopped before it answered".into()
             }
-            ServiceError::McpError(error) => short(&self.secrets.redact(&error.message)),
-            error => short(&self.secrets.redact(&root(error))),
+            ServiceError::McpError(error) => self.shown(&error.message),
+            error => self.shown(&root(error)),
         })
     }
 
@@ -898,10 +901,7 @@ impl Caller {
             ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
                 unknown(&format!("{server} stopped before it answered."))
             }
-            error => {
-                let text = short(&self.secrets.redact(&root(error)));
-                unknown(&format!("{server}: {text}."))
-            }
+            error => unknown(&format!("{server}: {}.", self.shown(&root(error)))),
         }
     }
 }

@@ -2,8 +2,16 @@
 
 /// Links that may be opened: web and mail.
 pub fn is_allowed_link(url: &str) -> bool {
+    is_web_link(url) || has_scheme(url, &["mailto"])
+}
+
+pub fn is_web_link(url: &str) -> bool {
+    has_scheme(url, &["http", "https"])
+}
+
+fn has_scheme(url: &str, allowed: &[&str]) -> bool {
     url.split_once(':').is_some_and(|(scheme, _)| {
-        ["http", "https", "mailto"]
+        allowed
             .iter()
             .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
     })
