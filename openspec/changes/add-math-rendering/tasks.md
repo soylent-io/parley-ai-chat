@@ -24,4 +24,4 @@
 
 - [x] 4.1 Switch `export::pdf` from pulldown-cmark `ENABLE_MATH` to `math::scan`; verify change 10's PDF math tests still pass and new unit tests that `\(x\)` and `\[x\]` become math and "$5 and $10" stays text in the document model
 - [x] 4.2 Document math support (delimiters, prices, inline approximation, errors, Copy LaTeX, light/dark) in `docs/chat.md`; verify the examples in a test that renders the app's view
-- [ ] 4.3 Measure memory (`PARLEY_BACKGROUND=1`, `cargo xtask footprint --math-chat`) with a chat of ≥ 100 display formulas and with a chat without math; verify the math-free chat shows no increase over the version before, the math chat stays within the cache limits plus Typst's working set, and record both in `docs/footprint.md`
+- [x] 4.3 Measure memory (`PARLEY_BACKGROUND=1`, `cargo xtask footprint --math-chat`) with a chat of ≥ 100 display formulas and with a chat without math; verify the math-free chat shows no increase over the version before, the math chat stays within the cache limits plus Typst's working set, and record both in `docs/footprint.md`

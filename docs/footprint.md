@@ -58,6 +58,7 @@ Result (before iced 0.15): the software renderer stays. Its own memory with the 
 | macOS 26.7.3 x86_64, with the chat pane, no messages | 95.2 MB | 95.2 MB | 0.01 % | The same; physical footprint 28.1 MB in both states. |
 | macOS 26.7.3 x86_64, with a long chat open (`--long-chat`) | 151.1 MB | 76.6 MB | 0.00 % | The same; physical footprint 80.9 MB and 65.2 MB. macOS had reclaimed some of the memory in the second state. |
 | macOS 26.7.3 x86_64, with a chat of 10 images open (`--image-chat`) | 132.2 MB | 131.8 MB | 0.00 % | The same; physical footprint 33.6 MB and 33.2 MB. The same build without messages: RSS 95.6 MB and 81.1 MB, physical footprint 28.3 MB and 28.6 MB. |
+| macOS 26.7.3 x86_64, with a chat of 150 formulas open (`--math-chat`) | 98.3 MB | 82.3 MB | 0.08 % | The same; physical footprint 50.8 MB and 49.6 MB, 18 MB more than without formulas: Typst, its fonts and the pictures, which stay until Parley quits. The same build without messages: RSS 72.3 MB and 56.3 MB, physical footprint 32.9 MB and 32.8 MB; the version before formulas: 73.8 MB and 58.5 MB, 35.4 MB in both states. Idle CPU over 20 s. |
 | macOS 26.7.3 x86_64, before the tray icon | 90.6 MB | 90.7 MB | 0.01 % | The same; physical footprint 26.5 MB in both states. |
 | Windows 11 x64 | — | — | — | not measured yet |
 | Linux x86_64 | — | — | — | not measured yet |
