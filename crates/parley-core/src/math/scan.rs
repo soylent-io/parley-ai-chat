@@ -12,7 +12,7 @@ pub(super) const MAX_HELD: usize = 64;
 /// The same for `\(`, which is hardly ever anything else.
 const MAX_HELD_PARENTHESIS: usize = 256;
 /// Without them, words are only text.
-const MATH_SIGNS: [char; 10] = ['\\', '^', '_', '{', '}', '=', '+', '<', '>', '*'];
+const MATH_SIGNS: [char; 9] = ['\\', '^', '_', '{', '}', '=', '+', '<', '>'];
 /// Words that are math.
 const FUNCTIONS: [&str; 20] = [
     "arg", "cos", "cosh", "cot", "deg", "det", "dim", "exp", "gcd", "inf", "ker", "lim", "log",
@@ -711,15 +711,23 @@ fn is_prose(content: &str, letters: usize) -> bool {
 fn words(content: &str) -> usize {
     let content = content.trim_start();
     let content = content.strip_prefix('=').unwrap_or(content);
-    // Two stars are bold text.
-    let mut parts = content.split("**");
-    if parts.any(|part| part.contains(MATH_SIGNS)) {
+    if content.contains(MATH_SIGNS) || has_product(content) {
         return 0;
     }
     content
         .split(|c: char| !c.is_lowercase())
         .filter(|word| word.chars().count() > 2 && !FUNCTIONS.contains(word))
         .count()
+}
+
+/// Whether a star means "times": "a * b" and "a*b". Others format text.
+fn has_product(content: &str) -> bool {
+    content.match_indices('*').any(|(at, _)| {
+        let before = content[..at].chars().next_back();
+        let after = content[at + 1..].chars().next();
+        let both = |is: fn(char) -> bool| before.is_some_and(is) && after.is_some_and(is);
+        both(char::is_whitespace) || both(char::is_alphanumeric)
+    })
 }
 
 /// No formula starts so: what is before belongs to other text.
@@ -736,7 +744,9 @@ fn is_beside_text(content: &str) -> bool {
 /// Two cells of a table have the delimiters.
 fn is_between_cells(content: &str) -> bool {
     content.trim_end().ends_with('|') && content.matches('|').count() % 2 == 1
-        || content.starts_with(' ') && content.trim_start().starts_with('|')
+        || content.starts_with(' ')
+            && content.trim_start().starts_with('|')
+            && (!content.contains('\\') || content.contains('$'))
 }
 
 /// "5 to" and ".50-"
@@ -882,6 +892,9 @@ mod tests {
             ("- $$\n  x\n  - y\n  $$", vec!["[x\n  - y]"]),
             ("| $$P(A|B)$$ | $$|x|$$ |\n|-|-|", vec!["[P(A|B)]", "[|x|]"]),
             (r"| $\|v\|$ |", vec!["|v|"]),
+            (r"| $$ |x| = \sqrt{x^2} $$ |", vec![r"[|x| = \sqrt{x^2}]"]),
+            (r"| $$ | $\alpha$ | $$ |", vec![r"\alpha"]),
+            ("so $$ length * width $$", vec!["[length * width]"]),
             (r"$\|v\|$", vec![r"\|v\|"]),
             ("**$a$** *$b$*", vec!["a", "b"]),
             ("[$a$](https://a.example)", vec!["a"]),
@@ -921,6 +934,7 @@ mod tests {
             "1. $$ x\n2. $$ y",
             "Joe's – $$ – Italian\nAnna's – $$ – French",
             "**Joe's** – $$ – Italian\n**Anna's** – $$ – French",
+            "Joe's – $$ – *Italian*\nAnna's – $$ – *French*",
             "Joe's: $$ (Italian), Anna's: $$ (French)",
             "Joe's ($$), Anna's ($$)",
             "$ = cheap, $$ = moderate",
