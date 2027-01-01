@@ -2,14 +2,18 @@
 
 ## Context
 
-Chat view, streaming and the custom `markdown::Viewer` come from change 8; Typst, `mitex`, the minimal `World`, fonts and the formula safety check from change 10 (PDF export). Threads and the "never log message content" rule are in `openspec/references/architecture.md`. Requirements are in `specs/math-rendering/spec.md`.
+Chat view, streaming and the custom `markdown::Viewer` come from change 8; the crate `parley-typst` (closed `World`, fonts, `mitex` conversion and the formula safety check) from change 10 (PDF export). Threads and the "never log message content" rule are in `openspec/references/architecture.md`. Requirements are in `specs/math-rendering/spec.md`.
 
-Facts this design relies on. The app has moved to our iced 0.15-dev fork since: check those about iced again before implementing. (Checked against iced 0.14.0 / iced_widget 0.14.2, pulldown-cmark 0.13.6 and the crates on crates.io/docs.rs):
-- iced's Markdown parser calls pulldown-cmark with tables, strikethrough, task lists and metadata blocks only; `Options::ENABLE_MATH` is **not** set and cannot be set from outside. So `$x$` stays text, `\(`/`\[` lose their backslash (CommonMark escapes), and `_`/`*` inside formulas become emphasis. Math must be taken out of the text before it reaches `markdown::Content`.
-- `markdown::Content::push_str` is append-only (it re-parses only the last top-level item). `Item::Image { url, .. }` is rendered through `Viewer::image(&self, settings, url, title, alt)`, which may return any `Element`. A Markdown image alone in its paragraph (blank lines around it) becomes its own `Item::Image`, also inside list items and quotes. Text before an image in the same paragraph would be swallowed into its alt text, so the image must be alone.
-- iced `svg` feature: `svg::Handle::from_memory(bytes)`, `svg(handle).width(..).height(..)`, `svg::Style { color }`; the vello-cpu backend (iced 0.15-dev, checked at our fork's rev `fb26494c`) rasterizes SVG at the window's physical scale and caches rasters for drawn handles only (trimmed each frame).
-- `typst-svg` 0.15.1: `typst_svg::svg(&Page, &SvgOptions) -> String`; glyphs become paths, so the output needs no fonts at display time. `typst-render` 0.15.1 would give a `tiny_skia::Pixmap` at a fixed `pixel_per_pt` instead.
-- `mitex` 0.2.4 (`convert_math(input, spec) -> Result<String, String>`), Apache-2.0; already used by change 10.
+Facts this design relies on, checked on 2027-01-01 against our iced fork at `eedfbc04`, Typst 0.15.1 and the code of 26.12.0-rc3:
+- iced parses Markdown with pulldown-cmark 0.12, without `ENABLE_MATH`, and that cannot be set from outside. So `$x$` stays text, `\(`/`\[` lose their backslash, and `_`/`*` inside formulas become emphasis. Math must be taken out before the text reaches `markdown::Content`.
+- `Content::push_str` is append-only. An image becomes its own `Item::Image` beside its paragraph's other text, whose order is lost, so a formula's image must be alone in its paragraph. This works at the top level, in list items and in quotes. `Viewer::image(&self, settings, url, title, alt)` returns any widget. The app shows images as their description and uses `Content::images()` nowhere.
+- All messages are built on every redraw, also those out of view, so `view` does not tell what is seen. iced's `sensor` does: its `on_show` fires when a widget comes near the viewport, and again when its key changes.
+- iced `svg` feature: the vello-cpu backend rasterizes an SVG at the physical size, truncated to whole pixels, draws it with nearest-neighbour sampling, and keeps rasters only while they are drawn. So a picture is sharp only if its physical size is whole and it starts on a physical pixel.
+- Selecting text goes through `ui/selectable.rs`. Only widgets with its state take part.
+- The chat font is the generic `fonts::CHAT`, and message text always uses advanced shaping, so characters it lacks come from other fonts.
+- `parley-typst` has everything task 2.1 wanted to move. Its check refuses macros (`\newcommand`, `\def`): expanding them may never end.
+- The PDF export already tells prices and shell variables from math (`is_formula`), better than this design's first rules: `3$\times$3` and `H$_2$O` are math.
+- `typst-svg` 0.15.1: `typst_svg::svg(&Page, &SvgOptions) -> String`; glyphs become paths, so the output needs no fonts.
 
 ## Goals / Non-Goals
 
@@ -21,7 +25,8 @@ Facts this design relies on. The app has moved to our iced 0.15-dev fork since: 
 **Non-Goals:**
 - Real inline layout of typeset formulas inside text lines (iced rich text cannot embed widgets).
 - Math in user messages (shown as typed, change 8), in thinking text or in tool output.
-- Editing/selecting formulas; MathML or accessibility output.
+- Editing formulas, selecting a part of a typeset one; MathML or accessibility output.
+- Macros (`\newcommand`, `\def`): refused by the check of change 10.
 - Binary size measurement (maintainer decision: not measured for this change).
 
 ## Decisions
@@ -32,7 +37,7 @@ Facts this design relies on. The app has moved to our iced 0.15-dev fork since: 
 |---|---|---|---|
 | Shared with PDF | Same converter, check, fonts, look | Second engine and font set (KaTeX fonts) | Second engine, own font (Latin Modern Math) |
 | Quality | Typst math layout, New Computer Modern Math | KaTeX-like, good | Basic |
-| Coverage | Common LaTeX math incl. `aligned`, `matrix`, `cases`, `\color`, `\newcommand` (mitex) | KaTeX syntax (what models emit), widest | ~60 commands (pulldown-latex 0.7) |
+| Coverage | Common LaTeX math incl. `aligned`, `matrix`, `cases`, `\color` (mitex); no macros | KaTeX syntax (what models emit), widest | ~60 commands (pulldown-latex 0.7) |
 | Colour | Theme text colour set in the Typst page; `\color` works | Black glyphs; tint via `svg::Style::color` loses `\color` | Theme colour |
 | Latency | Compile per formula: cold start (fonts, library) estimated 100–300 ms, then a few ms; off the main thread, cached | Sub-millisecond | Fast |
 | Extra binary | `typst-svg` only (Typst already embedded by change 10) | Parser, layout, fonts | Widget, font, pulldown-latex |
@@ -42,34 +47,29 @@ Typst wins on consistency with the PDF (a formula looks the same on screen and o
 
 SVG over `typst-render` raster: one SVG per (formula, colour, size) serves every scale factor (macOS Retina 2×, Windows 125/150 %, Wayland fractional scaling) because iced rasterizes it at the physical size; a raster would need the scale factor in the key and re-renders on monitor changes.
 
-### Shared crate `parley-typst`
-Change 10 keeps all Typst code in `parley-pdf`. This change moves the parts both users need into `parley-typst` (no UI, no store) and makes `parley-pdf` depend on it:
-- `fonts`: embedded typst-assets fonts plus the once-per-app-session system scan (`FontBook` + paths cached), lazily loaded font bytes; `uncovered_chars(text, book)`.
-- `world::FixedWorld`: a `World` over a fixed in-memory file map (`main`, JSON data, bundled `/mitex/*.typ`, optional extra files such as attachments); everything else, including packages, `FileError::NotFound`; fixed `today`.
-- `math::check(latex) -> Result<CheckedFormula, MathError>`: `mitex::convert_math`, 4 KB cap, `parse_math`, code-call allowlist (change 10's rules unchanged).
-- `math::render_svg(&CheckedFormula, &FormulaStyle) -> Result<RenderedFormula, MathError>` (new): compiles the bundled `formula.typ`, which reads `/formula.json` (`{src, color, size_pt, display}`) and renders `math.equation(block: display, eval(src, mode: "math", scope: mitex-scope))` on a page with `width: auto, height: auto, margin: 2pt, fill: none`, text `fill` = theme colour, `size` = chat body size (1 pt ↦ 1 logical px). Returns the SVG string and its size in logical px. `comemo::evict(10)` after each batch. Change 10's "isolated test compile" of a checked formula becomes a call to this function.
-No model text ever becomes Typst source except the checked formula through `eval`, exactly as in change 10.
-
-If change 10 already ships `parley-typst`, task 1.1 only adds `render_svg` and the `formula.typ` template.
+### `parley-typst`
+The crate exists. New in `math`:
+- `render_svg(&CheckedFormula, &FormulaStyle, &Arc<Fonts>) -> Result<RenderedFormula, MathError>`: compiles the bundled `formula.typ` with `{src, display, size, color}` from `/formula.json` on a page of the formula's size without a fill, and returns the SVG and its size (1 pt ↦ 1 logical px). Width and height are rounded up to multiples of 4, so they are whole at every scale factor in steps of 25 %.
+- `MathRenderer`, the trait the app uses, and `Typesetter`, its implementation: checks, renders, and searches the system's fonts only for a formula with characters the embedded ones lack.
+- `Worker`-side helpers stay in the app; `run`'s stack size is shared, as deep formulas recurse.
+No model text becomes Typst source except the checked formula through `eval`, as in change 10.
 
 ### Detection (`parley-core::math::scan`, pure)
-The scanner walks the assistant Markdown line by line and returns segments `Text`, `Inline{src, delim}`, `Display{src, delim, prefix}`. Rules:
-1. **Code is never math**: fenced blocks (```` ``` ````/`~~~`, closed by a fence of the same character at least as long), indented code (≥ 4 spaces or a tab after a blank line, unless the previous non-blank line belongs to a list item; best effort), and inline code spans (a backtick run matched by a run of the same length on the same line; an unmatched run disables math detection for the rest of that line).
-2. **Escapes**: a delimiter preceded by an odd number of backslashes is not a delimiter (`\$` is a dollar; `\\(` is a LaTeX line break followed by `(`).
-3. **Display** `$$…$$` and `\[…\]`: may span lines; content non-empty; ends at the first matching closer; a blank line before the closer cancels it (text stays as written). At the end of a finished message an unclosed opener is shown as source (code style).
-4. **Inline** `\(…\)`: on one line, content non-empty.
-5. **Inline** `$…$` (pandoc's rules plus one): the opening `$` is followed by a non-space and not preceded by a letter, digit or `$`; the closing `$` is preceded by a non-space and not followed by a digit; on one line; content non-empty. So "$5 and $10", "$5,000–$10,000", "$5/$10" and "US$5" stay text; "$x$", "$2x+1$", "$\alpha$." are math.
-6. Math is detected in paragraphs, headings, list items, quotes and table cells. `|` inside inline math in a table row does not split the cell (the math is replaced before iced sees the row).
+`scan(text, is_complete)` returns the text cut into `Text` and `Formula { source, raw, display, .. }` segments and, while streaming, what is held back. Where code, HTML and link targets are comes from pulldown-cmark, the parser iced uses too, so both agree. Rules:
+1. **Code is never math**: fenced and indented code, code spans, HTML, link targets and autolinks.
+2. **Escapes**: a delimiter after an odd number of backslashes is none.
+3. **Display** `$$…$$` and `\[…\]`: may span lines; not empty; a blank line before the closer cancels it. Runs of three or more dollars are text. `\[1\]` (only digits, commas and the like) and `\[…\](` are escaped brackets, not math. At the end of a finished reply an unclosed opener is shown as source.
+4. **Inline** `\(…\)`: on one line, not empty.
+5. **Inline** `$…$`, on one line: no space after the opening and before the closing `$`; the next unescaped `$` closes or the first one is text. Next to a letter or digit before it, or a digit after it, only if the source is clearly LaTeX (a command, `^`, `{` or a leading `_`). Shell variables (`$HOME:$PATH`, `${A}/${B}`) are text. These are the rules of the PDF export, moved here.
+6. Math is found in paragraphs, headings, list items, quotes and table cells. `|` inside inline math in a table row does not split the cell.
 
-Table-driven tests cover each rule with positive and negative cases, including the currency examples, escaped dollars, code spans/blocks containing `$`, and mixed delimiters.
-
-### Feeding iced: `MathStream` (incremental, pure)
-Each assistant `MessageView` owns a `MathStream` between the raw text and its `markdown::Content`. `push(delta) -> Vec<Output>` emits append-only Markdown plus new `MathBlock`s; `finish()` flushes at the end of the stream (Done, Stop, Failed) and when a stored message is loaded (whole text at once).
-- **Display math** becomes `![formula](parley-math:<n>)` alone in its paragraph: text before it on the same line is ended with a newline and a blank line, text after it starts a new paragraph, each new line carrying the line's container prefix (quote markers kept, list-marker width as spaces), so formulas inside lists and quotes stay there. Block `n` (source, delimiter kind) is stored in `MessageView.math`.
-- **Inline math** becomes its Unicode approximation, Markdown-escaped and wrapped in `*…*` (italics); without an approximation, an inline code span of the source (backtick fence longer than any run in it).
-- **Hold-back**: text is emitted as soon as it cannot change meaning. Only an unresolved candidate is held: from a `$` / `\(` opener to its closer or the end of the line (one character for a possible closing `$` followed by a digit), and from a display opener to its closer or a blank line. A held display candidate is shown below the message's Markdown as a muted monospace preview of its source ("source until closed"); when it closes the preview is replaced by the formula.
-- Invariant (property test): for any split of a text into chunks, `push`×n + `finish` yields the same Markdown and blocks as one `push` + `finish`.
-- The raw text is unchanged: message Copy, Save as Markdown and exports keep the original LaTeX (change 8/10 read the raw text, not the converted Markdown).
+### Feeding iced: `math::to_markdown` (pure)
+`to_markdown(text, is_complete) -> Converted { markdown, formulas, pending }` converts the whole text each time; that takes well under a millisecond for usual replies, and nothing at all without a delimiter. Instead of an incremental `MathStream` with its own state, the message view pushes only what is new if the Markdown before it is unchanged, and else parses it again. A finished reply is always parsed as a whole, as today, so it never depends on the pieces.
+- **Display math** becomes `![formula](parley-math:<n>)` alone in its paragraph, with the prefix of the quotes and list items it is in. Inside a heading, a table or emphasis it is treated as inline math.
+- **Inline math** becomes its Unicode approximation, escaped and in italics, or its source as inline code.
+- **Hold-back**: text from an unresolved opener on is not emitted. For a display formula it is shown below the reply as a muted source preview. For an inline one it is held until the line ends or 64 bytes came, so prices do not stall the text.
+- Property test: for texts without an inline formula longer than that, every prefix gives Markdown that the longer text's Markdown starts with.
+- The raw text is unchanged: Copy, Save as Markdown and the exports keep the LaTeX.
 
 ### Inline approximation (`parley-core::math::unicode::approximate(src) -> Option<String>`, pure)
 Token-based converter over a small LaTeX subset; any unknown command or environment returns `None`.
@@ -83,14 +83,17 @@ Token-based converter over a small LaTeX subset; any unknown command or environm
 - Result longer than 3× the source or containing a lone `\` → `None`.
 
 ### Display view and worker
-- **View**: change 8's `Viewer::image` checks the URL first: `parley-math:<n>` → the formula view; anything else → change 8's behaviour (`parley-math:` URLs are also skipped wherever `Content::images()` is used). The formula view is a centred `svg` with the rendered size (`width`/`height` in logical px) inside a horizontal `scrollable` for wide formulas, plus a small muted "Copy LaTeX" button (copies the trimmed source without delimiters). While rendering: the muted source preview. On error: the source in the code style of change 8 with a small warning-coloured "!" and a tooltip "Formula could not be rendered: <short reason>".
-- **Cache** (`MathCache` in the app): key = (source hash, text colour RGBA8, size, display flag); value = `Rendered{svg::Handle, size, bytes}` or `Failed(MathError)` (failures are cached, so a bad formula is not retried). LRU with limits 256 entries and 4 MB of SVG bytes; the handle is created once (hashing SVG bytes per frame is avoided). Rasters live in iced's renderer cache only while drawn.
-- **Worker**: one `std::thread` "math-render", started on the first display formula (chats without math never load Typst or fonts), owning the `parley-typst` fonts and the formula `World`. Jobs arrive over a channel, are de-duplicated by key and run newest-session-first; results return through a `Subscription` into `update`, which fills the cache. Each job is wrapped in `catch_unwind`; a panic becomes `MathError::Internal` and the worker continues. Logging names only the error kind, never the formula (message content).
-- **Requests**: `update` enqueues a job when a `MathBlock` is created (stream or load) and when the theme or text size changes (all blocks of the open session, last message first). On a theme change the stale image stays visible until the new one arrives (no layout jump; key for the new colour misses, old entry ages out of the LRU). Recency is updated from `view` (a `RefCell` touch, like iced's span caches), so evicted entries are ones not drawn lately; a miss in `view` (evicted formula scrolled back into sight) shows the source preview and is recorded in a `RefCell` set that `update` drains on the next message (scroll, worker result) and enqueues.
-- **System fonts**: the worker uses embedded fonts; only a formula with characters they do not cover (e.g. CJK in `\text{…}`) triggers the shared system font scan (once per app session, as for PDF).
+- **View**: `Viewer::image` shows `parley-math:<n>` as the formula, anything else as before. A formula is a centred picture in a horizontal `scrollable`, with a "Copy LaTeX" icon button beside it while the mouse is over it (as the buttons of messages). Before it is rendered: the source, muted. On error: the source in code style with a "!" and a tooltip with the reason.
+- **Picture** (`selectable::Picture`): draws the SVG on whole physical pixels. It takes part in selecting as one unit and is copied as its source with delimiters, so a selection across formulas pastes as Markdown. Inline formulas are copied as they are shown.
+- **Cache** (`Formulas` in `Chat`): key = source, kind, text colour; the text size is constant. Value = handle and size, or the error (also cached). LRU with 256 entries and 4 MB of SVG.
+- **When**: after each update, the formulas of the open chat not yet asked for in this colour are requested, the last message first, while the main window is open. Those that come near the viewport (`sensor`) are requested again if they were evicted, before all others. Only these count as used: a formula rendered ahead enters the LRU at its old end, so a long chat does not evict what is seen.
+- **Size**: each formula in a message remembers its size, so one that was evicted leaves its space and nothing moves.
+- **Theme change**: the old colour's picture stays until the new one is there.
+- **Scrolling**: while the view follows the end, it stays at the end when formulas arrive; a match of a search that is being shown is scrolled to again.
+- **Worker**: one thread, started with the first formula, with the stack `parley-typst` needs. Jobs come through a queue, the newest first; results return through the `Task` that asked (no `Subscription` needed). Each job is in `catch_unwind`. Typst's caches are trimmed when the queue is empty. Only the kind of an error is logged.
 
 ### PDF uses the same detection
-`export::pdf_document` (change 10) currently relies on pulldown-cmark `ENABLE_MATH`, which knows only `$`/`$$` and has no currency rule. This change switches it to `math::scan` (math segments are taken out before pulldown-cmark, as on screen), so the PDF and the screen agree on what is a formula. Change 10's checks and fallback are unchanged.
+`export::pdf` used pulldown-cmark's `ENABLE_MATH` with rules of its own on top. It now takes the formulas out with `math::scan` and leaves a placeholder (a noncharacter with the formula's number) for each. Checks and fallback are unchanged.
 
 ## Platform differences
 
@@ -98,10 +101,10 @@ None in behaviour: fonts for formulas are embedded, SVG is rasterized by iced on
 
 ## Risks / Trade-offs
 
-- [False positives with `$` in prose] → conservative rules, table-driven tests; the raw text and Copy are unchanged, so nothing is lost.
-- [Display math inside lists/quotes relies on prefix handling] → covered by scanner tests; worst case the formula is shown at the item's start.
-- [Cold Typst start delays the first formula] → off the main thread, source preview meanwhile; measured in task 2.4 (target: first formula ≤ 500 ms, warm ≤ 30 ms per formula on the reference Mac).
-- [Memory: Typst memo caches, fonts, SVGs] → `comemo::evict` after batches, LRU limits, worker only started when needed; RSS measured with a math-heavy chat in task 4.3.
-- [mitex coverage gaps] → fallback to source with error mark; fixture test counts rendered vs. failed formulas; RaTeX as replacement behind `MathRenderer`.
+- [False positives with `$` in prose] → the rules above, table-driven tests; the raw text and Copy are unchanged, so nothing is lost.
+- [Display math inside lists/quotes relies on prefixes] → tests through iced's own parser.
+- [Cold Typst start delays the first formula] → off the main thread, source meanwhile; measured in task 2.4 (targets: first formula ≤ 500 ms, warm ≤ 30 ms on the reference Mac).
+- [Memory: Typst caches, fonts, SVGs] → trimmed caches, LRU limits, worker only when needed; measured in task 4.3.
+- [Formulas above the viewport change their height once when a chat is opened] → rendered at once, last message first; following and search matches are corrected, free scrolling during that moment is not.
+- [mitex coverage gaps] → source with error mark; the fixture test counts them; RaTeX could replace it behind `MathRenderer`.
 - [Inline approximation is imperfect] → italics signal math; unknown commands fall back to source, never to a wrong-looking result.
-- [Moving Typst code into `parley-typst` touches PDF export] → move only, `parley-pdf` tests must stay green unchanged.

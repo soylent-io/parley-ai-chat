@@ -7,7 +7,7 @@ Shows LaTeX math in assistant replies on screen: display formulas typeset, inlin
 ## ADDED Requirements
 
 ### Requirement: Math detection
-LaTeX math in assistant replies SHALL be detected with the delimiters `$…$` and `\(…\)` (inline) and `$$…$$` and `\[…\]` (display). Text inside inline code, fenced code blocks and indented code blocks MUST NOT be treated as math, and a delimiter preceded by an unescaped backslash MUST NOT be treated as a delimiter. User messages and thinking text MUST NOT be converted.
+LaTeX math in assistant replies SHALL be detected with the delimiters `$…$` and `\(…\)` (inline) and `$$…$$` and `\[…\]` (display). Text inside inline code, fenced code blocks, indented code blocks, HTML and link targets MUST NOT be treated as math, and a delimiter preceded by an unescaped backslash MUST NOT be treated as a delimiter. User messages and thinking text MUST NOT be converted.
 
 #### Scenario: Dollar inside code
 - **WHEN** a reply contains the inline code `` `echo $HOME$PATH` `` and a fenced shell block with `$1`
@@ -18,18 +18,22 @@ LaTeX math in assistant replies SHALL be detected with the delimiters `$…$` an
 - **THEN** the first is shown as inline math and the second as a display formula
 
 ### Requirement: Currency is not math
-An inline `$` formula SHALL only be recognised when the opening `$` is followed by a non-space character and not preceded by a letter, digit or `$`, and the closing `$` is preceded by a non-space character and not followed by a digit.
+An inline `$` formula SHALL only be recognised when the opening `$` is followed and the closing `$` preceded by a non-space character, both on one line. When a letter or digit comes before the opening `$` or a digit after the closing one, it SHALL only be recognised if its source is clearly LaTeX (a command, `^`, `{` or a leading `_`). Shell variables such as `$HOME:$PATH` SHALL be shown as text.
 
 #### Scenario: Currency amounts
 - **WHEN** a reply contains "It costs $5 and $10 with tax"
 - **THEN** the text is shown as written with both dollar signs
+
+#### Scenario: Formula inside a word
+- **WHEN** a reply contains `3$\times$3` or `H$_2$O`
+- **THEN** the formulas are shown as math
 
 #### Scenario: Price range
 - **WHEN** a reply contains "between $5,000-$10,000 or US$5"
 - **THEN** the text is shown as written
 
 ### Requirement: Display math
-Display formulas SHALL be typeset and shown as an image between the surrounding Markdown blocks, at the position of the formula (also inside list items and quotes), in the theme's text colour and at the chat text size, sharp at every display scale. A formula wider than the chat column SHALL scroll horizontally. Typesetting MUST NOT run on the UI thread.
+Display formulas SHALL be typeset and shown as an image between the surrounding Markdown blocks, at the position of the formula (also inside list items and quotes), in the theme's text colour and at the chat text size, sharp at every display scale. A display formula inside a heading, a table or emphasised text SHALL be shown as inline math. A formula wider than the chat column SHALL scroll horizontally. Typesetting MUST NOT run on the UI thread.
 
 #### Scenario: Fraction and root
 - **WHEN** a reply contains `$$\frac{a}{b} + \sqrt{x^2}$$`
@@ -69,11 +73,15 @@ A display formula that cannot be converted, fails the safety check or fails to t
 - **THEN** the source is shown in code style with an error mark and the rest of the reply renders normally
 
 ### Requirement: Copy with math
-The message Copy button SHALL copy the reply's original Markdown including the LaTeX source. Each display formula SHALL have a "Copy LaTeX" button that copies its source without delimiters.
+The message Copy button SHALL copy the reply's original Markdown including the LaTeX source. Each display formula SHALL have a "Copy LaTeX" button, shown while the mouse is over the formula, that copies its source without delimiters. Selecting text across a display formula SHALL select the formula as a whole and copy its source with delimiters.
 
 #### Scenario: Copy LaTeX
 - **WHEN** the user presses "Copy LaTeX" on the formula `$$ E = mc^2 $$`
 - **THEN** the clipboard contains `E = mc^2`
+
+#### Scenario: Select across a formula
+- **WHEN** the user selects from the paragraph before `$$E = mc^2$$` to the one after it and copies
+- **THEN** the clipboard contains both paragraphs with `$$E = mc^2$$` between them
 
 #### Scenario: Copy message with math
 - **WHEN** the user copies a reply that contains `\(x^2\)`

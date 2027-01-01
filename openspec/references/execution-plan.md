@@ -4,7 +4,7 @@ Ordered list of OpenSpec changes. Implement in table order (numbers are stable I
 
 Status legend: ⬜ not started · ⏳ in progress · ✅ done
 
-**Current target: M3** (changes 1–5, 7–11, 13–15 and 24, without 6 and 12). Stop when they are merged; 6, 12 and 16–23 wait until the maintainer moves the target.
+**Current target: M3** (changes 1–5, 7–11, 13–15 and 24, without 6 and 12). Stop when they are merged; 6, 12 and 16–23 wait until the maintainer moves the target. Exception: the maintainer approved 22 beyond M3 on 2027-01-01.
 
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
@@ -24,7 +24,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 24 | ✅ | [add-tray](../changes/archive/2026-12-25-add-tray/proposal.md) | Tray icon on macOS, Windows and Linux with Open Parley, Settings…, About Parley, Quit; closing the window keeps the app running in the tray; from Lurky. Open: icon, menu and clicks on macOS (light and dark menu bar), Windows 11 (also no dead icon after quit), KDE, GNOME with and without the AppIndicator extension | 3 |
 | 16 | ⬜ | [add-auto-update](../changes/add-auto-update/proposal.md) | Signed update manifest, periodic check, install per platform | 15 |
 | 12 | ⬜ | [add-system-prompts](../changes/add-system-prompts/proposal.md) | Prompt library, default prompt, per-session system prompt | 8 |
-| 22 | ⬜ | [add-math-rendering](../changes/add-math-rendering/proposal.md) | LaTeX math in replies on screen: display math as typeset images, inline math as Unicode approximation; light/dark aware; shared `parley-typst` with PDF export | 8, 10 |
+| 22 | ⏳ | [add-math-rendering](../changes/add-math-rendering/proposal.md) | LaTeX math in replies on screen: display math as typeset images, inline math as Unicode approximation; light/dark aware; shared `parley-typst` with PDF export | 8, 10 |
 | 6 | ⬜ | [add-anthropic-provider](../changes/add-anthropic-provider/proposal.md) | Anthropic preset via genai: API version, thinking/effort, signed thinking, errors | 5 |
 | 23 | ⬜ | [add-paid-presets](../changes/add-paid-presets/proposal.md) | OpenAI, DeepSeek and Qwen presets (paid APIs) | 5 |
 | 17 | ⬜ | [add-tool-calling](../changes/add-tool-calling/proposal.md) | Tool definitions and tool calls via genai for every provider, tool messages in the store, tool loop with approval and limits, tool call display in the chat | 6, 8 |
