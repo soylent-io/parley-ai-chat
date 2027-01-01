@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 use crate::anthropic::options::anthropic_options;
 use crate::anthropic::{self, thinking};
 use crate::preset::{PresetInfo, gemini_version, has_think_tags};
-use crate::tools::{call_parts, genai_tools, replace_made_up_ids, result_messages};
+use crate::tools::{call_parts, genai_tools, replace_ids, result_messages};
 
 /// Reasoning models can be silent for minutes.
 const READ_TIMEOUT: Duration = Duration::from_secs(300);
@@ -194,11 +194,13 @@ fn gemini_effort(effort: Option<ReasoningEffort>) -> GenaiEffort {
     }
 }
 
+/// Also the index of the first message after the last one of the user, where the
+/// running turn begins.
 pub(crate) fn to_genai_request(
     mut request: ChatRequest,
     capabilities: &Capabilities,
     preset: &PresetInfo,
-) -> Result<GenaiRequest, ProviderError> {
+) -> Result<(GenaiRequest, usize), ProviderError> {
     let system = request
         .system
         .map(|s| s.trim().to_owned())
@@ -209,20 +211,28 @@ pub(crate) fn to_genai_request(
         (None, system)
     };
 
+    let is_anthropic = preset.protocol == Protocol::Anthropic;
     if preset.id != PresetId::Gemini {
-        replace_made_up_ids(&mut request.messages);
+        replace_ids(&mut request.messages, is_anthropic);
     }
     let tools = genai_tools(request.tools)?;
     let mut messages = Vec::with_capacity(request.messages.len());
+    let mut turn_start = 0;
     for message in request.messages {
         if message.role == Role::Tool {
-            messages.extend(result_messages(message.parts)?);
+            messages.extend(result_messages(message.parts, preset.protocol)?);
             continue;
         }
         let mut parts = Vec::new();
         for part in message.parts {
             match part {
                 Part::Text(text) if text.is_empty() => {}
+                // Rejected, though Claude may write such a block.
+                Part::Text(text) if is_anthropic && text.trim().is_empty() => {}
+                // Claude gets its reply back unchanged.
+                Part::Text(text) if is_anthropic && message.role == Role::Assistant => {
+                    parts.push(ContentPart::Text(text));
+                }
                 Part::Text(text) => add_text(&mut parts, text),
                 Part::Attachment(attachment) => match file_text(&attachment) {
                     Some(text) => add_text(&mut parts, text),
@@ -243,7 +253,7 @@ pub(crate) fn to_genai_request(
                     signature: Some(signature),
                     redacted,
                     model: Some(model),
-                } if preset.protocol == Protocol::Anthropic && model == request.model => {
+                } if is_anthropic && model == request.model => {
                     parts.extend(thinking::parts(ThinkingBlock {
                         text,
                         signature,
@@ -266,27 +276,35 @@ pub(crate) fn to_genai_request(
         if parts.is_empty() {
             continue;
         }
-        messages.push(match message.role {
+        match message.role {
             Role::User => {
                 if let Some(system) = inline_system.take() {
                     parts.insert(0, ContentPart::Text(format!("{system}\n\n")));
                 }
-                GenaiMessage::user(MessageContent::from_parts(parts))
+                messages.push(GenaiMessage::user(MessageContent::from_parts(parts)));
+                turn_start = messages.len();
             }
-            Role::Assistant => GenaiMessage::assistant(MessageContent::from_parts(parts)),
+            Role::Assistant if is_anthropic => {
+                let split = thinking::split(&parts).into_iter();
+                let split = split.map(MessageContent::from_parts);
+                messages.extend(split.map(GenaiMessage::assistant));
+            }
+            Role::Assistant => {
+                messages.push(GenaiMessage::assistant(MessageContent::from_parts(parts)));
+            }
             // Above.
-            Role::Tool => continue,
-        });
+            Role::Tool => {}
+        }
     }
 
     let mut genai = GenaiRequest::new(messages);
     if !tools.is_empty() {
         genai = genai.with_tools(tools);
     }
-    Ok(match system {
-        Some(system) => genai.with_system(system),
-        None => genai,
-    })
+    if let Some(system) = system {
+        genai = genai.with_system(system);
+    }
+    Ok((genai, turn_start))
 }
 
 /// Joined with a text before it: Ollama would get both without a space between.
@@ -586,7 +604,9 @@ mod tests {
         capabilities: &Capabilities,
         preset: PresetId,
     ) -> Vec<String> {
-        let genai = to_genai_request(request.clone(), capabilities, info(preset)).unwrap();
+        let genai = to_genai_request(request.clone(), capabilities, info(preset))
+            .unwrap()
+            .0;
         let mut lines: Vec<_> = genai
             .system
             .iter()
@@ -683,7 +703,9 @@ mod tests {
             ..ChatRequest::default()
         };
         let preset = info(PresetId::Gemini);
-        let genai = to_genai_request(request, &Capabilities::default(), preset).unwrap();
+        let genai = to_genai_request(request, &Capabilities::default(), preset)
+            .unwrap()
+            .0;
         let parts = genai.messages.into_iter().next().unwrap().content;
         let parts: Vec<_> = parts
             .into_iter()

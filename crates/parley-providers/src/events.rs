@@ -4,15 +4,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use genai::chat::{ChatStreamEvent, StopReason as GenaiStop, StreamEnd, Usage as GenaiUsage};
-use parley_core::endpoint::{PresetId, Protocol};
+use parley_core::endpoint::PresetId;
 use parley_core::llm::{
     BlockedPart, ChatEvent, ErrorKind, NetworkError, ProviderError, StopReason, Usage,
 };
 use serde_json::Value;
 
+use crate::anthropic::layout::Layout;
 use crate::anthropic::thinking;
 use crate::errors::{Failure, blocked, classify_response};
-use crate::preset::info;
 use crate::tools::Calls;
 
 /// Gemini's calls failed, and it sent nothing else.
@@ -88,19 +88,22 @@ pub(crate) struct EventMapper {
     signatures: Vec<String>,
     /// `None` if the request offers no tools.
     calls: Option<Calls>,
-    /// Bytes of thinking so far.
-    thought: usize,
+    /// The last text was thinking.
+    thinks: bool,
+    /// For Anthropic.
+    layout: Option<Layout>,
     /// Anthropic signs each block at its end; the next one is a new paragraph.
     block_ended: bool,
 }
 
 impl EventMapper {
-    pub(crate) fn new(preset: PresetId, has_tools: bool) -> Self {
+    pub(crate) fn new(preset: PresetId, has_tools: bool, layout: Option<Layout>) -> Self {
         Self {
             preset,
             signatures: Vec::new(),
             calls: has_tools.then(|| Calls::new(preset)),
-            thought: 0,
+            thinks: false,
+            layout,
             block_ended: false,
         }
     }
@@ -108,10 +111,13 @@ impl EventMapper {
     pub(crate) fn map(&mut self, event: ChatStreamEvent) -> Step {
         match event {
             ChatStreamEvent::Chunk(chunk) if !chunk.content.is_empty() => {
+                (self.thinks, self.block_ended) = (false, false);
+                self.note_text(&chunk.content);
                 Step::Event(ChatEvent::TextDelta(chunk.content))
             }
             ChatStreamEvent::ReasoningChunk(chunk) if !chunk.content.is_empty() => {
-                self.thought += chunk.content.len();
+                self.thinks = true;
+                self.note_text(&chunk.content);
                 let text = if std::mem::take(&mut self.block_ended) {
                     format!("\n\n{}", chunk.content)
                 } else {
@@ -120,7 +126,7 @@ impl EventMapper {
                 Step::Event(ChatEvent::ThinkingDelta(text))
             }
             ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
-                self.block_ended = self.is_anthropic() && self.thought > 0;
+                self.block_ended = self.layout.is_some() && self.thinks;
                 self.signatures.push(chunk.content);
                 Step::Nothing
             }
@@ -165,13 +171,11 @@ impl EventMapper {
         };
         let signature = signatures.find(|signature| !of_call(signature));
         // Anthropic's are in the blocks.
-        let signature = signature.filter(|_| !self.is_anthropic());
-        let blocks = if self.is_anthropic() {
-            let content = end.captured_content.clone().unwrap_or_default();
-            thinking::blocks(content, self.thought)
-        } else {
-            Vec::new()
-        };
+        let signature = signature.filter(|_| self.layout.is_none());
+        let blocks = self.layout.as_ref().map_or_default(|layout| {
+            let content = end.captured_content.as_ref();
+            layout.finish(content.map_or_default(thinking::blocks))
+        });
         let is_cut = stop_reason == StopReason::MaxTokens;
         let calls = self.calls.as_mut().map(|calls| calls.end(end, is_cut));
         let calls = calls.unwrap_or_default();
@@ -183,15 +187,17 @@ impl EventMapper {
         };
         let mut events = Vec::with_capacity(calls.len() + 3);
         events.extend(signature.map(ChatEvent::ThinkingSignature));
-        events.extend((!blocks.is_empty()).then_some(ChatEvent::ThinkingBlocks(blocks)));
         events.extend(calls);
+        events.extend((!blocks.is_empty()).then_some(ChatEvent::Blocks(blocks)));
         events.extend(usage.map(ChatEvent::Usage));
         events.push(ChatEvent::Done { stop_reason });
         Step::End(events)
     }
 
-    fn is_anthropic(&self) -> bool {
-        info(self.preset).protocol == Protocol::Anthropic
+    fn note_text(&self, text: &str) {
+        if let Some(layout) = &self.layout {
+            layout.add(text);
+        }
     }
 
     fn closed_early(&self, usage: Option<&GenaiUsage>) -> bool {
@@ -240,7 +246,7 @@ mod tests {
 
     #[test]
     fn deltas_pass_and_empty_chunks_do_not() {
-        let mut mapper = EventMapper::new(PresetId::Groq, false);
+        let mut mapper = EventMapper::new(PresetId::Groq, false, None);
         for (event, expected) in [
             (ChatStreamEvent::Start, Step::Nothing),
             (ChatStreamEvent::Heartbeat, Step::Nothing),
@@ -271,7 +277,7 @@ mod tests {
             ("load", StopReason::Other("load".into())),
             ("tool_calls", StopReason::Other("tool_calls".into())),
         ] {
-            let step = EventMapper::new(PresetId::Groq, false).map(end(Some(raw)));
+            let step = EventMapper::new(PresetId::Groq, false, None).map(end(Some(raw)));
             let done = ChatEvent::Done {
                 stop_reason: expected,
             };
@@ -279,7 +285,7 @@ mod tests {
         }
         for raw in ["content_filter", "SAFETY", "RECITATION"] {
             let Step::Failed(failure) =
-                EventMapper::new(PresetId::Gemini, false).map(end(Some(raw)))
+                EventMapper::new(PresetId::Gemini, false, None).map(end(Some(raw)))
             else {
                 panic!("{raw}");
             };
@@ -307,7 +313,7 @@ mod tests {
             ("stop", StopReason::ToolUse),
             ("length", StopReason::MaxTokens),
         ] {
-            let mut mapper = EventMapper::new(PresetId::Groq, true);
+            let mut mapper = EventMapper::new(PresetId::Groq, true, None);
             let content = vec![ContentPart::ToolCall(call("1", None))];
             let step = mapper.map(ChatStreamEvent::End(StreamEnd {
                 captured_stop_reason: Some(raw.to_owned().into()),
@@ -332,7 +338,7 @@ mod tests {
 
     #[test]
     fn signatures_of_calls_are_not_those_of_the_thinking() {
-        let mut mapper = EventMapper::new(PresetId::Gemini, true);
+        let mut mapper = EventMapper::new(PresetId::Gemini, true, None);
         for signature in ["thinking", "call"] {
             mapper.map(ChatStreamEvent::ThoughtSignatureChunk(chunk(signature)));
         }
@@ -355,12 +361,12 @@ mod tests {
 
     #[test]
     fn calls_without_tools_are_ignored_and_broken_ones_fail() {
-        let mut mapper = EventMapper::new(PresetId::Gemini, false);
+        let mut mapper = EventMapper::new(PresetId::Gemini, false, None);
         let tool_call = call("1", None);
         let chunk = ChatStreamEvent::ToolCallChunk(ToolChunk { tool_call });
         assert_eq!(mapper.map(chunk), Step::Nothing);
         for raw in BROKEN_CALL {
-            let step = EventMapper::new(PresetId::Gemini, true).map(end(Some(raw)));
+            let step = EventMapper::new(PresetId::Gemini, true, None).map(end(Some(raw)));
             let Step::Failed(failure) = step else {
                 panic!("{raw}");
             };
@@ -377,28 +383,29 @@ mod tests {
         };
         let closed = || Step::Failed(Failure::network(NetworkError::Closed));
         assert_eq!(
-            EventMapper::new(PresetId::Custom, false).map(end(None)),
+            EventMapper::new(PresetId::Custom, false, None).map(end(None)),
             done()
         );
         assert_eq!(
-            EventMapper::new(PresetId::Gemini, false).map(end(None)),
+            EventMapper::new(PresetId::Gemini, false, None).map(end(None)),
             closed()
         );
         assert_eq!(
-            EventMapper::new(PresetId::Ollama, false).map(end(None)),
+            EventMapper::new(PresetId::Ollama, false, None).map(end(None)),
             closed()
         );
 
-        let step = EventMapper::new(PresetId::Ollama, false).map(ChatStreamEvent::End(StreamEnd {
-            captured_usage: Some(GenaiUsage::default()),
-            ..StreamEnd::default()
-        }));
+        let step =
+            EventMapper::new(PresetId::Ollama, false, None).map(ChatStreamEvent::End(StreamEnd {
+                captured_usage: Some(GenaiUsage::default()),
+                ..StreamEnd::default()
+            }));
         assert!(matches!(step, Step::End(_)));
     }
 
     #[test]
     fn last_signature_comes_once_before_usage_and_done() {
-        let mut mapper = EventMapper::new(PresetId::Gemini, false);
+        let mut mapper = EventMapper::new(PresetId::Gemini, false, None);
         for signature in ["one", "two"] {
             let event = ChatStreamEvent::ThoughtSignatureChunk(chunk(signature));
             assert_eq!(mapper.map(event), Step::Nothing);

@@ -4,15 +4,19 @@
 
 use futures::StreamExt;
 use parley_core::Redacted;
+use parley_core::chat::{apply, build_request};
+use parley_core::domain::{MessagePart, ResultContent, SessionSettings, ToolOutcome};
 use parley_core::endpoint::{Endpoint, PresetId};
+use parley_core::export::samples::message;
 use parley_core::llm::{
-    ChatEvent, ChatMessage, ChatProtocol, ChatRequest, ModelInfo, Params, Part, ReasoningEffort,
-    Role, ThinkingBlock,
+    Block, ChatEvent, ChatMessage, ChatProtocol, ChatRequest, ModelInfo, Params, Part,
+    ReasoningEffort, Role, ThinkingBlock,
 };
 use parley_core::require_env;
 use parley_core::tools::ToolSpec;
 use parley_providers::{Shared, default_model, preset, protocol_for};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 struct Reply {
@@ -45,7 +49,7 @@ fn question(model: &str, reasoning: Option<ReasoningEffort>) -> ChatRequest {
 }
 
 /// Lets the model call a tool and answer with its result.
-async fn check_tools(protocol: &dyn ChatProtocol, model: &str) {
+async fn check_tools(protocol: &dyn ChatProtocol, model: &str, reasoning: Option<ReasoningEffort>) {
     if !protocol.capabilities(model).tools {
         eprintln!("skipped: {model} has no tools");
         return;
@@ -60,54 +64,55 @@ async fn check_tools(protocol: &dyn ChatProtocol, model: &str) {
             "additionalProperties": false,
         }),
     };
-    let ask = "Use the tool to get the secret word, then say it.";
-    let mut request = ChatRequest {
-        messages: vec![ChatMessage::text(Role::User, ask)],
-        tools: vec![echo],
-        ..question(model, None)
+    let session = SessionSettings {
+        params: question(model, reasoning).params,
+        ..SessionSettings::default()
     };
-    request.system = None;
+    let ask = "Use the tool to get the secret word, then say it.";
+    let mut history = vec![message(Role::User, ask)];
     for step in 0..3 {
-        let (mut text, mut calls, mut results) = (String::new(), vec![], vec![]);
-        let mut stream = protocol.stream(request.clone());
+        // As in the app.
+        let (capabilities, files) = (protocol.capabilities(model), BTreeMap::new());
+        let tools = std::slice::from_ref(&echo);
+        let request = build_request(model, &session, &capabilities, tools, &history, &files);
+        let mut reply = message(Role::Assistant, "");
+        reply.parts.clear();
+        reply.model = Some(model.to_owned());
+        let mut stream = protocol.stream(request);
         while let Some(event) = stream.next().await {
-            match event.expect("reply failed") {
-                ChatEvent::TextDelta(delta) => text.push_str(&delta),
-                ChatEvent::ToolCall {
-                    id,
-                    name,
-                    input,
-                    signatures,
-                    ..
-                } => {
+            apply(&mut reply, event.expect("reply failed"));
+        }
+        for part in &reply.parts {
+            match part {
+                MessagePart::Thinking { signature, .. } => {
+                    eprintln!("{model}: signed thinking: {}", signature.is_some());
+                }
+                MessagePart::ToolUse { signatures, .. } => {
                     eprintln!("{model}: call with {} signatures", signatures.len());
-                    results.push(Part::ToolResult {
-                        tool_use_id: id.clone(),
-                        name: name.clone(),
-                        content: vec![Part::Text("marzipan".into())],
-                        is_error: false,
-                    });
-                    calls.push(Part::ToolUse {
-                        id,
-                        name,
-                        input,
-                        signatures,
-                    });
                 }
                 _ => {}
             }
         }
-        if calls.is_empty() {
+        let calls = reply.tool_calls();
+        let results: Vec<_> = calls
+            .map(|call| MessagePart::ToolResult {
+                tool_use_id: call.id.to_owned(),
+                content: vec![ResultContent::Text {
+                    text: "marzipan".into(),
+                }],
+                is_error: false,
+                outcome: ToolOutcome::default(),
+            })
+            .collect();
+        if results.is_empty() {
+            let text = reply.text();
             assert!(step > 0, "no call: {text}");
             assert!(text.to_lowercase().contains("marzipan"), "{text}");
             return;
         }
-        if !text.is_empty() {
-            calls.insert(0, Part::Text(text));
-        }
-        for (role, parts) in [(Role::Assistant, calls), (Role::Tool, results)] {
-            request.messages.push(ChatMessage { role, parts });
-        }
+        let mut result = message(Role::Tool, "");
+        result.parts = results;
+        history.extend([reply, result]);
     }
     panic!("no answer");
 }
@@ -129,7 +134,13 @@ async fn ask(protocol: &dyn ChatProtocol, request: ChatRequest) -> Reply {
             ChatEvent::TextDelta(text) => reply.text.push_str(&text),
             ChatEvent::ThinkingDelta(text) => reply.thinking.push_str(&text),
             ChatEvent::ThinkingSignature(signature) => reply.signature = Some(signature),
-            ChatEvent::ThinkingBlocks(blocks) => reply.blocks = blocks,
+            ChatEvent::Blocks(blocks) => {
+                let thinking = blocks.into_iter().filter_map(|block| match block {
+                    Block::Thinking(block) => Some(block),
+                    _ => None,
+                });
+                reply.blocks = thinking.collect();
+            }
             ChatEvent::Usage(u) => usage = u.output_tokens.is_some(),
             ChatEvent::Done { .. } => done = true,
             _ => {}
@@ -176,7 +187,7 @@ async fn gemini() {
         model: Some(model.to_owned()),
     };
     ask_again(&*protocol, request, vec![thinking], reply.text).await;
-    check_tools(&*protocol, model).await;
+    check_tools(&*protocol, model, None).await;
 }
 
 /// A second turn after a reply with this thinking and text.
@@ -194,7 +205,7 @@ async fn ask_again(
     ask(protocol, request).await;
 }
 
-/// Uses the cheapest models. Tool calls are tested with group 4 of change 6.
+/// Uses the cheapest models.
 #[tokio::test]
 #[ignore = "needs ANTHROPIC_API_KEY"]
 async fn anthropic() {
@@ -214,6 +225,7 @@ async fn anthropic() {
         };
         check(&*protocol, &listed.id).await;
         check_thinking_goes_back(&*protocol, &listed.id).await;
+        check_tools(&*protocol, &listed.id, Some(ReasoningEffort::High)).await;
     }
 }
 
@@ -257,7 +269,7 @@ async fn groq() {
         eprintln!("{}: {:?}", model.id, model.capabilities);
     }
     check(&*protocol, "openai/gpt-oss-20b").await;
-    check_tools(&*protocol, "openai/gpt-oss-20b").await;
+    check_tools(&*protocol, "openai/gpt-oss-20b", None).await;
 }
 
 #[tokio::test]
@@ -272,7 +284,7 @@ async fn openrouter() {
     check(&*protocol, "openrouter/free").await;
     let has_tools = |m: &&ModelInfo| m.free && m.capabilities.as_ref().is_some_and(|c| c.tools);
     match models.iter().find(has_tools) {
-        Some(model) => check_tools(&*protocol, &model.id).await,
+        Some(model) => check_tools(&*protocol, &model.id, None).await,
         None => eprintln!("skipped: no free model with tools"),
     }
 }
@@ -293,5 +305,5 @@ async fn ollama() {
         return;
     };
     check(&*protocol, model).await;
-    check_tools(&*protocol, model).await;
+    check_tools(&*protocol, model, None).await;
 }

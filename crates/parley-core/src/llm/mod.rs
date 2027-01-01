@@ -34,11 +34,11 @@ pub type ApiKey = Redacted<String>;
 /// 1. [`ChatEvent::ThinkingDelta`] and [`ChatEvent::TextDelta`], never empty, in
 ///    the order the provider sent them, and between them one
 ///    [`ChatEvent::ToolCallStart`] per tool call as soon as its name is known,
-/// 2. at most one [`ChatEvent::ThinkingSignature`] or
-///    [`ChatEvent::ThinkingBlocks`],
+/// 2. at most one [`ChatEvent::ThinkingSignature`],
 /// 3. one [`ChatEvent::ToolCall`] per tool call, each after its start,
-/// 4. at most one [`ChatEvent::Usage`],
-/// 5. [`ChatEvent::Done`],
+/// 4. at most one [`ChatEvent::Blocks`],
+/// 5. at most one [`ChatEvent::Usage`],
+/// 6. [`ChatEvent::Done`],
 ///
 /// and ends after `Done` or after the first `Err`. An error may follow deltas:
 /// the text received so far stays valid. A reply stopped by a content filter
@@ -117,7 +117,7 @@ pub enum Part {
     /// protocol decides whether to send it.
     Thinking {
         text: String,
-        /// From [`ChatEvent::ThinkingSignature`] or [`ChatEvent::ThinkingBlocks`].
+        /// From [`ChatEvent::ThinkingSignature`] or [`ChatEvent::Blocks`].
         signature: Option<String>,
         /// The provider returned this block encrypted; `signature` has all of it.
         redacted: bool,
@@ -249,9 +249,9 @@ pub enum ChatEvent {
         /// Opaque; to be stored with the call.
         signatures: Vec<String>,
     },
-    /// All thinking of the reply, for providers that want it back block by block.
-    /// Replaces the thinking received as deltas.
-    ThinkingBlocks(Vec<ThinkingBlock>),
+    /// The whole reply in its order, for providers that want it back block by block.
+    /// Replaces the thinking and the text received as deltas.
+    Blocks(Vec<Block>),
     Usage(Usage),
     /// The reply is complete.
     Done {
@@ -259,7 +259,17 @@ pub enum ChatEvent {
     },
 }
 
+/// See [`ChatEvent::Blocks`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    Thinking(ThinkingBlock),
+    Text(String),
+    /// The next call.
+    ToolUse,
+}
+
 /// Opaque except for `text`; store it with the message in [`Part::Thinking`].
+/// Without a signature if the reply was cut off in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThinkingBlock {
     /// Empty if the provider does not show it.

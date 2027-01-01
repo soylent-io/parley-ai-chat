@@ -4,6 +4,7 @@
 //! them from the models list instead and sends them as extra body fields, so
 //! that new models work without a new genai.
 
+pub(crate) mod layout;
 pub(crate) mod models;
 pub(crate) mod options;
 pub(crate) mod thinking;
