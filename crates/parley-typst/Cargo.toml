@@ -19,5 +19,9 @@ typst-kit = { version = "=0.15.1", default-features = false, features = ["embedd
 typst-layout.workspace = true
 typst-svg.workspace = true
 
+[dev-dependencies]
+# That of Typst.
+comemo = "0.5"
+
 [lints]
 workspace = true

@@ -1,10 +1,10 @@
-# Spec Delta
+# anthropic-protocol Specification
 
 ## Purpose
 
 Connects Parley to Anthropic's Messages API so Claude models stream replies, including their thinking, with the same events and errors as the other providers.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Anthropic endpoint
 The Anthropic preset SHALL be available in Settings → Providers with base URL `https://api.anthropic.com` and a required key. Requests SHALL send the key in `x-api-key` and an `anthropic-version` header.
@@ -67,7 +67,7 @@ Whenever thinking runs, the system SHALL request summarized thinking so it can b
 - **THEN** the body has `thinking: {type: "between_tools"}` and no effort
 
 ### Requirement: Thinking blocks resent to the same model
-Thinking blocks with signatures, and redacted thinking blocks, from earlier assistant replies SHALL be sent back unchanged when the next request uses the same model on an Anthropic endpoint, and SHALL be dropped otherwise. If Anthropic rejects them because the conversation before them changed, the request SHALL be sent once more without any thinking blocks.
+Thinking blocks with signatures, and redacted thinking blocks, from earlier assistant replies SHALL be sent back unchanged when the next request uses the same model on an Anthropic endpoint, and SHALL be dropped otherwise. They SHALL keep their place between the text and the tool calls of the reply. If Anthropic rejects them, the request SHALL be sent again without the thinking blocks of earlier turns, and without any if there are none or it is rejected again.
 
 #### Scenario: Same model
 - **WHEN** the history contains a reply with a signed thinking block from the requested model
@@ -81,6 +81,14 @@ Thinking blocks with signatures, and redacted thinking blocks, from earlier assi
 - **WHEN** Anthropic answers 400 because a thinking block is bound to a different conversation
 - **THEN** the same request is sent without thinking blocks and its reply streams normally
 
+#### Scenario: Conversation changed during a tool turn
+- **WHEN** the rejected request has thinking blocks of earlier turns and of the running turn
+- **THEN** the next request has those of the running turn only, and a third one has none if that is rejected too
+
+#### Scenario: Blank text
+- **WHEN** an earlier reply has a text block of only whitespace
+- **THEN** that block is not sent
+
 ### Requirement: Overload and rate limits
 HTTP 529 and in-stream `overloaded_error` SHALL be reported as overloaded; 429 SHALL be reported as a rate limit with its `retry-after`, or as used-up credit if it names a spend limit. A 429 without `retry-after` MUST NOT be retried. The others SHALL be retried automatically only before the first event, per the shared retry rules.
 
@@ -91,6 +99,10 @@ HTTP 529 and in-stream `overloaded_error` SHALL be reported as overloaded; 429 S
 #### Scenario: Overloaded mid-reply
 - **WHEN** an `overloaded_error` event arrives after text was delivered
 - **THEN** the stream ends with an overloaded error and the text "Anthropic is overloaded right now. Try again in a moment."
+
+#### Scenario: Overloaded during hidden thinking
+- **WHEN** an `overloaded_error` event arrives after a content block began, but before anything was shown
+- **THEN** the stream ends with the overloaded error and the request is not sent again
 
 ### Requirement: Models with capabilities
 The models list SHALL include all pages of `GET /v1/models` and SHALL take image and PDF input, thinking modes, effort levels and the max token limit from each model's reported capabilities.
@@ -104,7 +116,7 @@ The models list SHALL include all pages of `GET /v1/models` and SHALL take image
 - **THEN** all of them are listed
 
 ### Requirement: Tool calls
-Tool definitions, calls and results SHALL be sent and read in Anthropic's native form, with the `tool_result` blocks of a step in the next user message before any text. Signed thinking blocks of each assistant step SHALL be sent back unchanged before its tool calls for the rest of the turn.
+Tool definitions, calls and results SHALL be sent and read in Anthropic's native form, with the `tool_result` blocks of a step in the next user message before any text. Signed thinking blocks of each assistant step SHALL be sent back unchanged and in their place among its text and tool calls for the rest of the turn. Call ids of other providers that Anthropic does not accept SHALL be replaced.
 
 #### Scenario: Anthropic request with tools
 - **WHEN** a request to an Anthropic model is built with one tool
@@ -121,3 +133,7 @@ Tool definitions, calls and results SHALL be sent and read in Anthropic's native
 #### Scenario: Thinking before a tool call
 - **WHEN** an Anthropic step streamed signed thinking and a tool call, and the tool result is sent
 - **THEN** the next request's assistant message has the thinking block with its signature followed by the `tool_use` block
+
+#### Scenario: Thinking between tool calls
+- **WHEN** a step has thinking before each of two tool calls, and the results are sent
+- **THEN** each thinking block is sent back directly before its `tool_use` block

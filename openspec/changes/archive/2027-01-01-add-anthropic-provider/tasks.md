@@ -8,7 +8,7 @@
 
 ## 2. Thinking round trip
 
-- [x] 2.1 Add `ChatEvent::ThinkingBlocks` from `StreamEnd.captured_content` (unsigned thinking → warning, no blocks) and `redacted` on the stored thinking part; `apply` replaces the streamed thinking; verify fixture tests for one block, two blocks, split signature chunks, omitted thinking (empty text + signature) and a redacted block
+- [x] 2.1 Add `ChatEvent::Blocks` from `StreamEnd.captured_content` (unsigned thinking → warning, no blocks) and `redacted` on the stored thinking part; `apply` replaces the streamed thinking; verify fixture tests for one block, two blocks, split signature chunks, omitted thinking (empty text + signature) and a redacted block
 - [x] 2.2 Map stored thinking parts to genai `ThoughtSignature` + `ReasoningContent` pairs and `Custom` parts only for the same model on an Anthropic endpoint; verify unit tests for same model, other model, unsigned thinking and redacted thinking, and a wiremock body test showing the resent `thinking` block with its `signature`
 - [x] 2.3 Send a request once more without thinking blocks when Anthropic rejects them as bound to a different conversation; verify wiremock tests for the second request and for the same error again
 
@@ -20,10 +20,10 @@
 
 ## 4. Tools
 
-- [ ] 4.1 Map change 17's tool parts for Anthropic (signed and redacted thinking before the calls, `tool_result` before text, `Capabilities.tools` true); verify unit tests on the built genai request and wiremock body tests for one step with two results, thinking with its signature before `tool_use`, and a user image message after results
-- [ ] 4.2 Verify stream fixtures under `crates/parley-providers/tests/fixtures/anthropic/tools/`: one call, two parallel calls, thinking + call, empty input, invalid JSON, a call cut by `max_tokens`
-- [ ] 4.3 Add a live contract test with one tool call with thinking over two steps
-- [ ] 4.4 Keep the thinking blocks of a running tool turn when a request is sent again without the others (2.3); verify a wiremock test
+- [x] 4.1 Map change 17's tool parts for Anthropic (thinking, text and calls in the order of the reply, `tool_result` before text, `Capabilities.tools` true); verify unit tests on the built genai request and wiremock body tests for one step with two results, thinking with its signature before `tool_use`, and a user image message after results
+- [x] 4.2 Verify stream fixtures under `crates/parley-providers/tests/fixtures/anthropic/tools/`: one call, two parallel calls, thinking + call, empty input, invalid JSON, a call cut by `max_tokens`
+- [x] 4.3 Add a live contract test with one tool call with thinking over two steps; verify it skips without a key (the live run is open: see the execution plan)
+- [x] 4.4 Keep the thinking blocks of a running tool turn when a request is sent again without the others (2.3); verify a wiremock test
 
 ## 5. Models and endpoint
 

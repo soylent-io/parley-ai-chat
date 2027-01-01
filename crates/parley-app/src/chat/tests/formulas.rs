@@ -309,6 +309,39 @@ async fn selecting_across_a_formula_copies_its_source() {
     assert_eq!(copied(ui), None);
 }
 
+/// Failed, not typeset yet, and no longer kept.
+#[tokio::test]
+async fn formulas_without_a_picture_are_copied_with_delimiters() {
+    let copy_all = |f: &Fixture| {
+        let mut ui = f.ui();
+        let first = ui.find("before").unwrap().visible_bounds().unwrap();
+        let last = ui.find("after").unwrap().visible_bounds().unwrap();
+        let end = Point::new(last.x + last.width, last.center_y());
+        drag_and_copy(&mut ui, first.position(), end);
+        copied(ui)
+    };
+    let bad = "before\n\n$$bad$$\n\nafter";
+    let mut f = with_messages(vec![reply(bad)]).await;
+    f.all_known().await;
+    assert_eq!(copy_all(&f).as_deref(), Some(bad));
+    // A part is only that.
+    let mut ui = f.ui();
+    let bounds = ui.find("bad").unwrap().visible_bounds().unwrap();
+    let middle = Point::new(bounds.center_x(), bounds.center_y());
+    drag_and_copy(&mut ui, bounds.position(), middle);
+    let part = copied(ui).unwrap();
+    assert!(part.len() < 3 && "bad".starts_with(&part), "{part}");
+
+    let mut f = with_messages(vec![reply(TEXT)]).await;
+    f.all_known().await;
+    f.app.chat_mut().formulas = Formulas::default();
+    assert!(f.picture(0).is_none() && f.formulas()[0].known.is_some());
+    assert_eq!(copy_all(&f).as_deref(), Some(TEXT));
+    let open = f.app.chat_mut().open.as_mut().unwrap();
+    open.messages.last_mut().unwrap().formulas[0].known = None;
+    assert_eq!(copy_all(&f).as_deref(), Some(TEXT));
+}
+
 /// Each state is drawn in both themes.
 #[tokio::test]
 async fn formulas_are_drawn() {

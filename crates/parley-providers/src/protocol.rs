@@ -13,7 +13,7 @@ use parley_core::llm::{
     NetworkError, Params, ProviderError, Role,
 };
 
-use crate::anthropic::{self, thinking};
+use crate::anthropic::{self, layout::Layout, thinking};
 use crate::errors::{Failure, classify, is_empty_chunk};
 use crate::events::{EventMapper, NoteFrame, Step};
 use crate::http::Api;
@@ -78,11 +78,15 @@ impl GenaiProtocol {
         } = &**connection;
         connection.check_key()?;
         let capabilities = self.capabilities(&request.model);
+        let options = chat_options(&request, &capabilities, preset);
+        let model = request.model.clone();
+        let (request, turn_start) = to_genai_request(request, &capabilities, preset)?;
         let key = connection.key.as_ref();
         Ok(Call {
-            target: service_target(preset, &endpoint.base_url, key, &request.model),
-            options: chat_options(&request, &capabilities, preset),
-            request: to_genai_request(request, &capabilities, preset)?,
+            target: service_target(preset, &endpoint.base_url, key, &model),
+            options,
+            request,
+            turn_start,
             connection: connection.clone(),
             max_retries: MAX_RETRIES,
         })
@@ -197,6 +201,8 @@ struct Call {
     connection: Arc<Connection>,
     target: ServiceTarget,
     request: GenaiRequest,
+    /// Index of its first message after the last one of the user.
+    turn_start: usize,
     options: ChatOptions,
     max_retries: u32,
 }
@@ -207,6 +213,7 @@ impl Call {
             connection,
             target,
             request,
+            mut turn_start,
             options,
             max_retries,
         } = self;
@@ -214,8 +221,10 @@ impl Call {
             // Kept for another attempt only: a long conversation is large.
             let mut request = Some(request);
             let mut retries = 0;
-            let mut may_lack_thinking = connection.preset.protocol == Protocol::Anthropic;
+            let is_anthropic = connection.preset.protocol == Protocol::Anthropic;
             loop {
+                let may_lack_thinking = is_anthropic
+                    && request.as_ref().is_some_and(|r| thinking::has_thinking(&r.messages));
                 let sent = if retries < max_retries || may_lack_thinking {
                     request.clone()
                 } else {
@@ -248,12 +257,11 @@ impl Call {
                 drop(attempt);
                 if may_lack_thinking
                     && let Some(request) = &mut request
-                    && thinking::remove_rejected(&failure.error, &mut request.messages)
+                    && thinking::remove_rejected(&failure.error, &mut request.messages, &mut turn_start)
                 {
-                    may_lack_thinking = false;
                     tracing::info!(
                         endpoint = %connection.endpoint.id,
-                        "sending a chat request again without its thinking blocks"
+                        "sending a chat request again without its rejected thinking"
                     );
                     continue;
                 }
@@ -288,10 +296,18 @@ impl Connection {
         let preset = self.preset.id;
         async_stream::stream! {
             let note = NoteFrame::default();
-            // genai reports the errors of the others itself.
-            if matches!(self.preset.protocol, Protocol::Ollama | Protocol::Gemini) {
-                let sink = note.clone();
-                options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
+            let mut layout = None;
+            match self.preset.protocol {
+                // genai reports the errors of the others itself.
+                Protocol::Ollama | Protocol::Gemini => {
+                    let sink = note.clone();
+                    options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
+                }
+                Protocol::Anthropic => {
+                    let sink = layout.insert(Layout::default()).clone();
+                    options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
+                }
+                Protocol::OpenAiCompatible => {}
             }
             let has_tools = request.tools.is_some();
             let genai = &self.shared.clients(&self.endpoint.base_url).genai;
@@ -300,7 +316,7 @@ impl Connection {
                 Err(error) => classify(&error, preset, SystemTime::now()),
                 Ok(response) => {
                     let mut events = response.stream;
-                    let mut mapper = EventMapper::new(preset, has_tools);
+                    let mut mapper = EventMapper::new(preset, has_tools, layout.clone());
                     loop {
                         match events.next().await {
                             Some(Ok(event)) => match mapper.map(event) {
@@ -317,7 +333,10 @@ impl Connection {
                     }
                 }
             };
-            yield Step::Failed(note.explain(failure, preset, SystemTime::now()));
+            let mut failure = note.explain(failure, preset, SystemTime::now());
+            // Hidden thinking is paid too and may have taken minutes.
+            failure.no_retry |= layout.is_some_and(|layout| layout.has_started());
+            yield Step::Failed(failure);
         }
         .boxed()
     }

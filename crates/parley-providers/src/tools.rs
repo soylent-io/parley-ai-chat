@@ -7,7 +7,7 @@ use genai::chat::{
     ChatMessage as GenaiMessage, ContentPart, MessageContent, StreamEnd, Tool, ToolCall,
     ToolResponse,
 };
-use parley_core::endpoint::PresetId;
+use parley_core::endpoint::{PresetId, Protocol};
 use parley_core::llm::{ChatEvent, ChatMessage, ErrorKind, Part, ProviderError};
 use parley_core::tools::ToolSpec;
 use serde_json::{Map, Value};
@@ -60,11 +60,15 @@ pub(crate) fn call_parts(
     before
 }
 
-/// One message per result: genai sends only the last one of a message to Ollama.
-/// Results are only text, so images follow in messages of the user, one per result:
-/// genai sends the texts of a message to Ollama apart from its images.
-pub(crate) fn result_messages(results: Vec<Part>) -> Result<Vec<GenaiMessage>, ProviderError> {
-    let mut messages = Vec::new();
+/// All results in one message, as Anthropic wants them, except for Ollama, to which
+/// genai sends only the last one of a message. Results are only text, so images
+/// follow in messages of the user, one per result: genai sends the texts of a
+/// message to Ollama apart from its images.
+pub(crate) fn result_messages(
+    results: Vec<Part>,
+    protocol: Protocol,
+) -> Result<Vec<GenaiMessage>, ProviderError> {
+    let mut responses = Vec::new();
     let mut images = Vec::new();
     for result in results {
         let Part::ToolResult {
@@ -106,9 +110,13 @@ pub(crate) fn result_messages(results: Vec<Part>) -> Result<Vec<GenaiMessage>, P
             // genai has no flag for it.
             text.insert_str(0, "Error: ");
         }
-        let response = ToolResponse::new(tool_use_id, text).with_fn_name(name);
-        messages.push(GenaiMessage::from(response));
+        responses.push(ToolResponse::new(tool_use_id, text).with_fn_name(name));
     }
+    let mut messages: Vec<GenaiMessage> = if protocol == Protocol::Ollama {
+        responses.into_iter().map(Into::into).collect()
+    } else {
+        vec![responses.into()]
+    };
     messages.extend(images);
     Ok(messages)
 }
@@ -117,15 +125,23 @@ pub(crate) fn result_messages(results: Vec<Part>) -> Result<Vec<GenaiMessage>, P
 const MADE_UP: &str = "call#";
 
 /// Only genai's Gemini adapter knows the ids it made up. Others get ids that are
-/// short and have no special characters, which some of them require.
-pub(crate) fn replace_made_up_ids(messages: &mut [ChatMessage]) {
+/// short and have no special characters, which some of them require. Anthropic is
+/// `strict`: ids of any provider must have this form and be unique in the chat.
+pub(crate) fn replace_ids(messages: &mut [ChatMessage], strict: bool) {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     let mut ids = BTreeMap::new();
+    let mut used = BTreeSet::new();
     let mut count = 0;
     for part in messages.iter_mut().flat_map(|message| &mut message.parts) {
         match part {
-            Part::ToolUse { id, .. } if id.starts_with(MADE_UP) => {
+            Part::ToolUse { id, .. } => {
+                let is_valid = || id.chars().all(is_plain) && !used.contains(id);
+                if !id.starts_with(MADE_UP) && (!strict || is_valid()) {
+                    used.insert(id.clone());
+                    continue;
+                }
                 count += 1;
-                let new = format!("gemini_{count}");
+                let new = format!("parley_{count}");
                 // A later reply may have the same id again.
                 ids.insert(std::mem::replace(id, new.clone()), new);
             }
@@ -418,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn made_up_ids_are_replaced() {
+    fn ids_are_replaced() {
         let step = |id: &str| {
             let call = Part::ToolUse {
                 id: id.into(),
@@ -438,9 +454,19 @@ mod tests {
             })
         };
         let steps = |ids: [&str; 3]| ids.map(step).concat();
-        let mut messages = steps(["call#a#0", "x", "call#a#0"]);
-        replace_made_up_ids(&mut messages);
-        assert_eq!(messages, steps(["gemini_1", "x", "gemini_2"]));
+        for (strict, sent, expected) in [
+            (
+                false,
+                ["call#a#0", "x", "call#a#0"],
+                ["parley_1", "x", "parley_2"],
+            ),
+            (false, ["f.a:0", "x", "x"], ["f.a:0", "x", "x"]),
+            (true, ["f.a:0", "x", "x"], ["parley_1", "x", "parley_2"]),
+        ] {
+            let mut messages = steps(sent);
+            replace_ids(&mut messages, strict);
+            assert_eq!(messages, steps(expected), "{sent:?}");
+        }
     }
 
     #[test]
@@ -519,13 +545,18 @@ mod tests {
         };
         let text = |text: &str| Part::Text(text.into());
         let image = || attached(AttachmentKind::Image, "i.png", "image/png", b"abc");
-        let messages = result_messages(vec![
-            result("1", vec![text("x"), image(), text("y"), image()], false),
-            result("2", vec![text("no")], true),
-            result("3", vec![], false),
-            result("4", vec![image()], false),
-        ])
-        .unwrap();
+        let results = || {
+            vec![
+                result("1", vec![text("x"), image(), text("y"), image()], false),
+                result("2", vec![text("no")], true),
+                result("3", vec![], false),
+                result("4", vec![image()], false),
+            ]
+        };
+        let together = result_messages(results(), Protocol::Anthropic).unwrap();
+        let counts: Vec<_> = together.iter().map(|m| m.content.parts().len()).collect();
+        assert_eq!(counts, [4, 3, 2]);
+        let messages = result_messages(results(), Protocol::Ollama).unwrap();
         let shown: Vec<_> = messages
             .into_iter()
             .map(|message| {

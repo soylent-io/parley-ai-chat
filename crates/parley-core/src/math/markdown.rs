@@ -5,7 +5,10 @@ use std::fmt::Write as _;
 
 use pulldown_cmark::Options;
 
-use super::scan::{Formula, Held, Scan, Segment, Structure, line_start, may_have_formulas, scan};
+use super::scan::{
+    Formula, Held, Scan, Segment, Structure, line_start, masked, may_have_formulas, scan,
+    without_quotes,
+};
 use super::unicode::approximate;
 
 /// As iced has them.
@@ -55,12 +58,19 @@ pub fn to_markdown(text: &str, is_complete: bool) -> Converted<'_> {
         held,
         structure,
     } = scan(text, is_complete, OPTIONS);
+    let has_formulas = segments.iter().any(|s| !matches!(s, Segment::Text(_)));
+    let structure = if has_formulas {
+        Structure::of(&masked(text, &segments, &structure), OPTIONS)
+    } else {
+        structure
+    };
     let mut writer = Writer {
         text,
         structure,
         markdown: String::with_capacity(text.len()),
         formulas: Vec::new(),
         after_display: None,
+        inline_end: None,
     };
     let count = segments.len();
     for (index, segment) in segments.into_iter().enumerate() {
@@ -93,6 +103,14 @@ struct Writer<'a> {
     formulas: Vec<DisplayFormula>,
     /// The prefix of its lines, if a displayed formula was the last.
     after_display: Option<String>,
+    /// Where the last formula in a line ended.
+    inline_end: Option<usize>,
+}
+
+/// How far the text of a line is indented.
+fn indentation(line: &str) -> usize {
+    let spaces = line.chars().take_while(|c| matches!(c, ' ' | '\t'));
+    spaces.map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
 /// How long the mark of a quote or list item is, with the spaces after it.
@@ -132,15 +150,8 @@ impl Writer<'_> {
 
     /// Whether the formula can have a paragraph of its own.
     fn has_room(&self, formula: &Formula<'_>) -> bool {
-        !self.is_in_table(formula) && !self.structure.is_in_line(&formula.range)
-    }
-
-    /// Also if its formulas have kept it from being one.
-    fn is_in_table(&self, formula: &Formula<'_>) -> bool {
-        let line = line_start(self.text, formula.range.start);
-        self.text[line..]
-            .trim_start_matches([' ', '>'])
-            .starts_with('|')
+        let range = &formula.range;
+        !self.structure.is_in_table(range.start) && !self.structure.is_in_line(range)
     }
 
     fn new_line(&mut self, prefix: &str) {
@@ -165,6 +176,21 @@ impl Writer<'_> {
             }
             return;
         };
+        // In the formula's paragraph indentation did not count; now it would mean code.
+        let quotes = prefix.matches('>').count();
+        let unquoted = without_quotes(line, quotes);
+        let inner = prefix.rsplit('>').next().map_or(0, |inner| {
+            inner.len() - usize::from(quotes > 0 && inner.starts_with(' '))
+        });
+        let unindented = unquoted.trim_start_matches([' ', '\t']);
+        if is_end && unindented.is_empty() {
+            return;
+        }
+        if indentation(unquoted) >= inner + 4 && !unindented.starts_with(['\n', '\r']) {
+            self.new_line(&prefix);
+            self.markdown.push_str(unindented);
+            return;
+        }
         // A line may belong to a list item without being indented. After a paragraph
         // of its own, as the formula is now, it no longer would.
         let content = line.trim_start_matches(' ');
@@ -237,9 +263,14 @@ impl Writer<'_> {
             self.new_line(&prefix);
         }
         let range = &formula.range;
+        // Their marks would be taken together.
+        let is_adjacent = self.inline_end.replace(range.end) == Some(range.start);
+        if is_adjacent {
+            self.markdown.push(JOINER);
+        }
         let source = formula.source.replace(['\n', '\r'], " ");
         let Some(text) = approximate(&source) else {
-            let is_in_table = self.is_in_table(formula);
+            let is_in_table = self.structure.is_in_table(range.start);
             self.markdown.push_str(&code(&source, is_in_table));
             return;
         };
@@ -251,22 +282,36 @@ impl Writer<'_> {
         let after = self.text[range.end..].chars().next();
         let is_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
         // Beside other stars they would be one mark.
-        let has_star = before == Some('*') || after == Some('*');
-        let mark = if has_star && !is_word(before) && !is_word(after) {
+        let (star_before, star_after) = (before == Some('*'), after == Some('*'));
+        let is_after_word = is_adjacent || is_word(before);
+        // Another formula may follow.
+        let is_before_word = is_word(after) || matches!(after, Some('$' | '\\'));
+        let is_alone = !is_after_word && !is_before_word;
+        let mark = if (star_before || star_after) && is_alone {
             '_'
         } else {
             '*'
         };
+        // That only works beside signs; otherwise something has to be between the stars.
+        let (joins_before, joins_after) = (star_before && !is_alone, star_after && !is_alone);
+        let (is_after_word, is_before_word) =
+            (is_after_word || joins_before, is_before_word || joins_after);
+        if joins_before {
+            self.markdown.push(JOINER);
+        }
         self.markdown.push(mark);
         // A mark between a letter and a sign is none.
-        if is_word(before) && !text.starts_with(char::is_alphanumeric) {
+        if is_after_word && !text.starts_with(char::is_alphanumeric) {
             self.markdown.push(JOINER);
         }
         self.escaped(&text);
-        if is_word(after) && !text.ends_with(char::is_alphanumeric) {
+        if is_before_word && !text.ends_with(char::is_alphanumeric) {
             self.markdown.push(JOINER);
         }
         self.markdown.push(mark);
+        if joins_after {
+            self.markdown.push(JOINER);
+        }
     }
 
     fn escaped(&mut self, text: &str) {
@@ -306,6 +351,8 @@ fn code(source: &str, is_in_table: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use pulldown_cmark::{Event, Tag};
+
     use super::*;
 
     fn complete(text: &str) -> Converted<'_> {
@@ -337,6 +384,19 @@ mod tests {
             ("# $x$", "# *x*"),
             ("$n$th", "*n*th"),
             ("f$^{(n)}$", "f*\u{2060}⁽ⁿ⁾*"),
+            (r"$x\text{ }$", "*x*"),
+            // Beside each other
+            (r"\(a\)\(b\)", "*a*\u{2060}*b*"),
+            (
+                r"\((a)\)\((b)\)$c$",
+                "*\\(a\\)\u{2060}*\u{2060}*\u{2060}\\(b\\)\u{2060}*\u{2060}*c*",
+            ),
+            (r"\(\nosuch\)\(\nosuch\)", "`\\nosuch`\u{2060}`\\nosuch`"),
+            (r"| $\|v\|$ |", r"| *\|v\|* |"),
+            (
+                "a | b\n--|--\n$\\nosuch{|}$ | $$x$$",
+                "a | b\n--|--\n`\\nosuch{\\|}` | *x*",
+            ),
             // No room for a picture
             ("# $$x$$", "# *x*"),
             ("| $$x$$ |", "| *x* |"),
@@ -345,6 +405,25 @@ mod tests {
             let converted = complete(text);
             assert_eq!(converted.markdown, expected, "{text}");
             assert_eq!(converted.formulas, []);
+        }
+    }
+
+    #[test]
+    fn formulas_beside_each_other_keep_their_marks() {
+        for (text, count) in [
+            (r"\(a\)\(b\)", 2),
+            (r"\((a)\)\((b)\)c", 2),
+            (r"**\(a\)\(b\)**", 2),
+            (r"**\((a)\)$(b)$**", 2),
+            (r"*so* **\(a\)**\(b\)", 3),
+            (r"\(x'\)$b$", 2),
+        ] {
+            let markdown = complete(text).markdown;
+            let events: Vec<_> = pulldown_cmark::Parser::new(&markdown).collect();
+            let is_start = |e: &&Event<'_>| matches!(e, Event::Start(Tag::Emphasis));
+            assert_eq!(events.iter().filter(is_start).count(), count, "{markdown}");
+            let has_star = |e: &Event<'_>| matches!(e, Event::Text(t) if t.contains('*'));
+            assert!(!events.iter().any(has_star), "{markdown}");
         }
     }
 
@@ -369,6 +448,22 @@ mod tests {
             (
                 "> a\n> $$\n> x\n> $$\n> b",
                 format!("> a\n> \n>\n> {}\n>\n> b", image(0)),
+            ),
+            // Only text before, as indentation did not count
+            ("$$x$$\n    b", format!("{}\n\nb", image(0))),
+            ("$$x$$\n\tb\nc", format!("{}\n\nb\nc", image(0))),
+            ("- $$x$$\n      b", format!("- {}\n\n  b", image(0))),
+            ("- $$x$$\n  b", format!("- {}\n\n  b", image(0))),
+            ("> $$x$$\n>     b", format!("> {}\n>\n> b", image(0))),
+            ("$$x$$\n\n    b", format!("{}\n\n\n    b", image(0))),
+            // Signs in formulas are no Markdown
+            (
+                "Let $f*g$ be\n$$h$$\nwith $a*b$.",
+                format!("Let *f\\*g* be\n\n\n{}\n\nwith *a\\*b*.", image(0)),
+            ),
+            (
+                "$$\na\n> b\n$$\n$$c$$",
+                format!("{}\n\n\n\n{}\n", image(0), image(1)),
             ),
             (
                 "> - a\n>   - b $$x$$",

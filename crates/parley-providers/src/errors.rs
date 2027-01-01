@@ -26,7 +26,7 @@ const MAX_MESSAGE_CHARS: usize = 300;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Failure {
     pub error: ProviderError,
-    /// The server asked not to repeat the request.
+    /// The server asked not to repeat the request, or began to answer it.
     pub no_retry: bool,
     /// For support at the provider; only logged.
     pub request_id: Option<Box<str>>,

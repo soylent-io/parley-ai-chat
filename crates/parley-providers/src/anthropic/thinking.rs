@@ -4,22 +4,20 @@ use genai::chat::{ChatMessage, ContentPart, MessageContent};
 use parley_core::llm::{ProviderError, ThinkingBlock};
 use serde_json::Value;
 
-/// The thinking blocks of a complete reply, from what genai collected. Empty if
-/// some of the `streamed` bytes of thinking are not in them: a block without a
-/// signature cannot be sent back, and the others not without it.
-pub(crate) fn blocks(content: MessageContent, streamed: usize) -> Vec<ThinkingBlock> {
+/// The signed thinking blocks of a complete reply, from what genai collected.
+pub(crate) fn blocks(content: &MessageContent) -> Vec<ThinkingBlock> {
     let mut blocks: Vec<ThinkingBlock> = Vec::new();
-    for part in content {
+    for part in content.parts() {
         match part {
             ContentPart::ThoughtSignature(signature) => blocks.push(ThinkingBlock {
                 text: String::new(),
-                signature,
+                signature: signature.clone(),
                 redacted: false,
             }),
             // Follows its signature.
             ContentPart::ReasoningContent(text) => {
                 if let Some(block) = blocks.last_mut() {
-                    block.text = text;
+                    block.text.clone_from(text);
                 }
             }
             ContentPart::Custom(part) if is_redacted(&part.data) => {
@@ -31,11 +29,6 @@ pub(crate) fn blocks(content: MessageContent, streamed: usize) -> Vec<ThinkingBl
             }
             _ => {}
         }
-    }
-    let signed: usize = blocks.iter().map(|block| block.text.len()).sum();
-    if signed != streamed {
-        tracing::warn!(signed, streamed, "thinking without a signature");
-        return Vec::new();
     }
     blocks
 }
@@ -59,38 +52,76 @@ fn is_redacted(block: &Value) -> bool {
     block["type"] == "redacted_thinking"
 }
 
-/// Takes all thinking out of a request whose thinking blocks were rejected;
-/// `false` if sending it again would not help. Anthropic ties the blocks to
-/// everything before them. The docs say to recognize this by the message; a
-/// signature that is invalid for another reason is handled alike.
-pub(crate) fn remove_rejected(failure: &ProviderError, messages: &mut [ChatMessage]) -> bool {
-    let message = failure.provider_message.as_deref().unwrap_or_default();
-    failure.status == Some(400)
-        && (message.contains("bound to a different conversation")
-            || message.contains("Invalid `signature` in `thinking` block"))
-        && remove(messages)
-}
-
-/// `false` if there was none.
-fn remove(messages: &mut [ChatMessage]) -> bool {
-    let is_thinking = |part: &ContentPart| match part {
+fn is_thinking(part: &ContentPart) -> bool {
+    match part {
         ContentPart::ThoughtSignature(_) | ContentPart::ReasoningContent(_) => true,
         ContentPart::Custom(part) => is_redacted(&part.data),
         _ => false,
-    };
-    let mut removed = false;
-    for message in messages {
-        if message.content.parts().iter().any(is_thinking) {
-            let parts = std::mem::take(&mut message.content).into_iter();
-            message.content = parts.filter(|part| !is_thinking(part)).collect();
-            removed = true;
-        }
     }
+}
+
+/// genai sends the thinking of a message before its other parts, but Anthropic
+/// wants it where it was. So another message begins where thinking follows
+/// something else; Anthropic combines messages of the same role.
+pub(crate) fn split(parts: &[ContentPart]) -> Vec<Vec<ContentPart>> {
+    parts
+        .chunk_by(|a, b| is_thinking(a) || !is_thinking(b))
+        .map(<[_]>::to_vec)
+        .collect()
+}
+
+pub(crate) fn has_thinking(messages: &[ChatMessage]) -> bool {
+    let mut parts = messages.iter().flat_map(|message| message.content.parts());
+    parts.any(is_thinking)
+}
+
+/// What the API says about thinking blocks it does not take back. Only the text
+/// tells these errors from others. The third is not in the docs.
+const REJECTED: [&str; 4] = [
+    "bound to a different conversation",
+    "Invalid `signature` in `thinking` block",
+    "Invalid `data` in `redacted_thinking` block",
+    "blocks in the latest assistant message cannot be modified",
+];
+
+/// Takes thinking out of a request whose thinking blocks were rejected; `false` if
+/// sending it again would not help. Anthropic ties the blocks to everything before
+/// them. Those of the running turn, from `turn_start` on, go only if there are no
+/// others: its tool results need them.
+pub(crate) fn remove_rejected(
+    failure: &ProviderError,
+    messages: &mut Vec<ChatMessage>,
+    turn_start: &mut usize,
+) -> bool {
+    let message = failure.provider_message.as_deref().unwrap_or_default();
+    if failure.status != Some(400) || !REJECTED.iter().any(|text| message.contains(text)) {
+        return false;
+    }
+    let mut running = messages.split_off(*turn_start);
+    let removed = remove(messages) || remove(&mut running);
+    *turn_start = messages.len();
+    messages.append(&mut running);
     removed
+}
+
+/// Also takes out messages that are empty then, which the API refuses. `false` if
+/// there was no thinking.
+fn remove(messages: &mut Vec<ChatMessage>) -> bool {
+    if !has_thinking(messages) {
+        return false;
+    }
+    for message in &mut *messages {
+        let parts = std::mem::take(&mut message.content).into_iter();
+        message.content = parts.filter(|part| !is_thinking(part)).collect();
+    }
+    messages.retain(|message| !message.content.is_empty());
+    true
 }
 
 #[cfg(test)]
 mod tests {
+    use genai::chat::ToolResponse;
+    use parley_core::llm::ErrorKind;
     use serde_json::json;
 
     use super::*;
@@ -116,14 +147,7 @@ mod tests {
         let all = vec![block("one", "s1"), redacted(), block("", "s2")];
         let parts: Vec<_> = all.iter().cloned().flat_map(parts).collect();
         assert_eq!(parts.len(), 5);
-        assert_eq!(blocks(MessageContent::from_parts(parts), 3), all);
-    }
-
-    #[test]
-    fn unsigned_thinking_is_not_sent_back() {
-        let parts = parts(block("one", "s1"));
-        assert_eq!(blocks(MessageContent::from_parts(parts), 6), []);
-        assert_eq!(blocks(MessageContent::default(), 3), []);
+        assert_eq!(blocks(&MessageContent::from_parts(parts)), all);
     }
 
     #[test]
@@ -137,18 +161,63 @@ mod tests {
         }
     }
 
+    fn text(text: &str) -> ContentPart {
+        ContentPart::Text(text.into())
+    }
+
+    fn rejected(text: &str) -> ProviderError {
+        let mut error = ProviderError::from(ErrorKind::InvalidRequest);
+        error.status = Some(400);
+        error.provider_message = Some(text.into());
+        error
+    }
+
     #[test]
-    fn thinking_is_removed() {
-        let mut content = parts(block("one", "s1"));
-        content.extend(parts(redacted()));
-        content.push(ContentPart::Text("Hi".into()));
-        let mut messages = [
-            ChatMessage::user("a"),
-            ChatMessage::assistant(MessageContent::from_parts(content)),
+    fn a_message_is_split_where_thinking_follows() {
+        let all = [
+            parts(block("one", "s1")),
+            parts(redacted()),
+            vec![text("a")],
+            parts(block("two", "s2")),
+            vec![text("b"), text("c")],
         ];
-        assert!(remove(&mut messages));
-        assert_eq!(messages[1].content.parts().len(), 1);
-        assert_eq!(messages[1].content.first_text(), Some("Hi"));
-        assert!(!remove(&mut messages));
+        let lengths: Vec<_> = split(&all.concat()).iter().map(Vec::len).collect();
+        assert_eq!(lengths, [4, 4]);
+        assert!(split(&[]).is_empty());
+    }
+
+    #[test]
+    fn thinking_of_the_running_turn_goes_last() {
+        let step = || {
+            let mut content = parts(block("one", "s1"));
+            content.push(text("Hi"));
+            ChatMessage::assistant(MessageContent::from_parts(content))
+        };
+        let result = || ChatMessage::from(ToolResponse::new("1", "r"));
+        let only_thinking = ChatMessage::assistant(MessageContent::from_parts(parts(redacted())));
+        let mut messages = vec![
+            ChatMessage::user("a"),
+            step(),
+            only_thinking,
+            ChatMessage::user("b"),
+            step(),
+            result(),
+            // Images of the result.
+            ChatMessage::user("c"),
+            step(),
+            result(),
+        ];
+        let lengths = |messages: &[ChatMessage]| -> Vec<_> {
+            messages.iter().map(|m| m.content.parts().len()).collect()
+        };
+        let mut start = 4;
+        let mut remove =
+            |text, messages: &mut Vec<_>| remove_rejected(&rejected(text), messages, &mut start);
+        assert!(!remove("other", &mut messages));
+        assert!(remove(REJECTED[0], &mut messages));
+        assert_eq!(lengths(&messages), [1, 1, 1, 3, 1, 1, 3, 1]);
+        assert!(remove(REJECTED[3], &mut messages));
+        assert_eq!(lengths(&messages), [1; 8]);
+        assert!(!remove(REJECTED[0], &mut messages));
     }
 }

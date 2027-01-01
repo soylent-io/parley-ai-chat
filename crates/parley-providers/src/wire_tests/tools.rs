@@ -7,7 +7,7 @@ use super::*;
 const MODEL: &str = "gemini-3.8-flash";
 
 /// As MCP servers send them.
-fn schema() -> Value {
+pub(super) fn schema() -> Value {
     json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -20,7 +20,7 @@ fn schema() -> Value {
     })
 }
 
-fn with_tools(request: ChatRequest) -> ChatRequest {
+pub(super) fn with_tools(request: ChatRequest) -> ChatRequest {
     let tool = |name: &str| ToolSpec {
         name: name.into(),
         description: format!("Runs {name}"),
@@ -32,7 +32,7 @@ fn with_tools(request: ChatRequest) -> ChatRequest {
     }
 }
 
-fn call(id: &str, name: &str, signature: Option<&str>) -> Part {
+pub(super) fn call(id: &str, name: &str, signature: Option<&str>) -> Part {
     Part::ToolUse {
         id: id.into(),
         name: name.into(),
@@ -41,7 +41,7 @@ fn call(id: &str, name: &str, signature: Option<&str>) -> Part {
     }
 }
 
-fn result(id: &str, name: &str, content: Vec<Part>, is_error: bool) -> Part {
+pub(super) fn result(id: &str, name: &str, content: Vec<Part>, is_error: bool) -> Part {
     Part::ToolResult {
         tool_use_id: id.into(),
         name: name.into(),
@@ -51,7 +51,7 @@ fn result(id: &str, name: &str, content: Vec<Part>, is_error: bool) -> Part {
 }
 
 /// Two calls with results, one of them with an image.
-fn second_step(ids: [&str; 2], signature: Option<&str>) -> ChatRequest {
+pub(super) fn second_step(ids: [&str; 2], signature: Option<&str>) -> ChatRequest {
     let [first, second] = ids;
     let image = attached(AttachmentKind::Image, "a.png", "image/png", b"abc");
     let found = vec![Part::Text("found".into()), image];
@@ -221,14 +221,14 @@ async fn a_name_providers_reject_is_not_sent() {
 
 // Replies
 
-fn started(id: &str, name: &str) -> Result<ChatEvent, ProviderError> {
+pub(super) fn started(id: &str, name: &str) -> Result<ChatEvent, ProviderError> {
     Ok(ChatEvent::ToolCallStart {
         id: id.into(),
         name: name.into(),
     })
 }
 
-fn called(
+pub(super) fn called(
     id: &str,
     name: &str,
     input: Value,
@@ -243,7 +243,7 @@ fn called(
     })
 }
 
-fn invalid(id: &str, name: &str, raw: &str) -> Result<ChatEvent, ProviderError> {
+pub(super) fn invalid(id: &str, name: &str, raw: &str) -> Result<ChatEvent, ProviderError> {
     Ok(ChatEvent::ToolCall {
         id: id.into(),
         name: name.into(),

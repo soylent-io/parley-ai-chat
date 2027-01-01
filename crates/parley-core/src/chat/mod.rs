@@ -9,7 +9,7 @@ mod tool_loop;
 
 use crate::domain::{self, Message, MessagePart, MessageStatus, SessionSettings};
 use crate::endpoint::{Endpoint, EndpointId};
-use crate::llm::{ChatEvent, EndpointContext, ProviderError};
+use crate::llm::{Block, ChatEvent, EndpointContext, ProviderError};
 use crate::settings::Settings;
 
 pub use coalesce::{Batch, coalesce};
@@ -105,15 +105,7 @@ pub fn apply(reply: &mut Message, event: ChatEvent) {
                 ),
             }
         }
-        ChatEvent::ThinkingBlocks(blocks) => {
-            parts.retain(|part| !matches!(part, MessagePart::Thinking { .. }));
-            let blocks = blocks.into_iter().map(|block| MessagePart::Thinking {
-                text: block.text,
-                signature: Some(block.signature),
-                redacted: block.redacted,
-            });
-            parts.splice(0..0, blocks);
-        }
+        ChatEvent::Blocks(blocks) => arrange(parts, blocks),
         ChatEvent::Usage(usage) => {
             reply.usage = domain::Usage {
                 input_tokens: usage.input_tokens.map(u64::from),
@@ -136,6 +128,24 @@ pub fn apply(reply: &mut Message, event: ChatEvent) {
         // Stored once it is complete.
         ChatEvent::ToolCallStart { .. } | ChatEvent::Done { .. } => {}
     }
+}
+
+/// Puts the reply in the order of `blocks`, which have its thinking and text.
+fn arrange(parts: &mut Vec<MessagePart>, blocks: Vec<Block>) {
+    parts.retain(|part| matches!(part, MessagePart::ToolUse { .. }));
+    let mut calls = std::mem::take(parts).into_iter();
+    for block in blocks {
+        match block {
+            Block::Thinking(block) => parts.push(MessagePart::Thinking {
+                text: block.text,
+                signature: Some(block.signature).filter(|s| !s.is_empty()),
+                redacted: block.redacted,
+            }),
+            Block::Text(text) => parts.push(MessagePart::Text { text }),
+            Block::ToolUse => parts.extend(calls.next()),
+        }
+    }
+    parts.extend(calls);
 }
 
 /// The status of a failed reply: a sentence for the user and, on the following
@@ -169,7 +179,7 @@ mod tests {
     use crate::domain::{AttachmentId, MessageId, Role, SessionId};
     use crate::endpoint::{PresetId, Protocol};
     use crate::llm::{
-        Capabilities, ChatMessage, ChatRequest, ErrorKind, Params, Part, ReasoningEffort,
+        Block, Capabilities, ChatMessage, ChatRequest, ErrorKind, Params, Part, ReasoningEffort,
         StopReason, ThinkingBlock, Usage,
     };
 
@@ -456,18 +466,22 @@ mod tests {
 
     #[test]
     fn blocks_replace_the_streamed_thinking() {
-        let block = |text: &str, signature: &str, redacted| ThinkingBlock {
-            text: text.into(),
-            signature: signature.into(),
-            redacted,
+        let block = |text: &str, signature: &str, redacted| {
+            Block::Thinking(ThinkingBlock {
+                text: text.into(),
+                signature: signature.into(),
+                redacted,
+            })
         };
         let reply = reply_from([
             ChatEvent::ThinkingDelta("onetwo".into()),
             ChatEvent::TextDelta("Hi".into()),
-            ChatEvent::ThinkingBlocks(vec![
+            ChatEvent::Blocks(vec![
                 block("one", "s1", false),
                 block("", "{}", true),
                 block("two", "s2", false),
+                block("cut", "", false),
+                Block::Text("Hi".into()),
             ]),
         ]);
         let redacted = MessagePart::Thinking {
@@ -481,10 +495,11 @@ mod tests {
                 thinking("one", Some("s1")),
                 redacted,
                 thinking("two", Some("s2")),
+                thinking("cut", None),
                 text("Hi")
             ]
         );
-        assert_eq!(reply.thinking(), "one\n\ntwo");
+        assert_eq!(reply.thinking(), "one\n\ntwo\n\ncut");
 
         let sent = build_request(
             "m",
@@ -501,6 +516,36 @@ mod tests {
             model: Some("m".into()),
         };
         assert_eq!(sent.messages[0].parts[1], expected);
+    }
+
+    #[test]
+    fn blocks_order_text_and_calls() {
+        let call = |id: &str| ChatEvent::ToolCall {
+            id: id.into(),
+            name: "find".into(),
+            input: json!({}),
+            invalid_input: None,
+            signatures: vec![],
+        };
+        let order = |blocks| {
+            let reply = reply_from([
+                ChatEvent::TextDelta("ab".into()),
+                call("1"),
+                call("2"),
+                ChatEvent::Blocks(blocks),
+            ]);
+            let parts = reply.parts.into_iter().map(|part| match part {
+                MessagePart::Text { text } => text,
+                MessagePart::ToolUse { id, .. } => id,
+                other => panic!("{other:?}"),
+            });
+            parts.collect::<Vec<_>>()
+        };
+        let text = |text: &str| Block::Text(text.into());
+        let all = vec![text("a"), Block::ToolUse, text("b"), Block::ToolUse];
+        assert_eq!(order(all), ["a", "1", "b", "2"]);
+        // No call is lost.
+        assert_eq!(order(vec![Block::ToolUse, text("ab")]), ["1", "ab", "2"]);
     }
 
     #[test]
