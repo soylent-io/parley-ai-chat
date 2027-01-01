@@ -1,10 +1,10 @@
-# Spec Delta
+# mcp-servers Specification
 
 ## Purpose
 
 Lets the user connect local (stdio) and remote (HTTP) MCP servers and use their tools in any chat, with per-session and per-tool control.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Server configuration
 The user SHALL add, edit, enable, disable and remove MCP servers in Settings. A stdio server SHALL have a command, arguments, environment variables and an optional working directory; an HTTP server SHALL have a URL and optional static headers. Secret environment values and all header values MUST be stored only in the OS keychain, never in `settings.toml` or logs.
@@ -33,7 +33,7 @@ The user SHALL import servers from Claude Desktop-style JSON (`{"mcpServers": {.
 - **THEN** it is shown as skipped with "legacy SSE transport not supported"
 
 ### Requirement: Command confirmation
-A stdio server's command MUST NOT run until the user has confirmed it in a dialog showing the full command line, working directory and environment variable names. Confirmation SHALL be asked again whenever the command, arguments, working directory or environment variable names change.
+A stdio server's command MUST NOT run until the user has confirmed it in a dialog showing the full command line, working directory and environment variables with the values that are not secret. Confirmation SHALL be asked again whenever the command, arguments, working directory, environment variable names or the value of `PATH` change.
 
 #### Scenario: First start
 - **WHEN** a tool of a newly imported stdio server is needed for the first time
@@ -59,7 +59,7 @@ Settings SHALL offer Test connection per server, which connects, lists the serve
 - **THEN** the result says the command was not found and names the `PATH` that was searched
 
 ### Requirement: Server lifecycle
-A server SHALL start on its first use or at app start, as configured. A server that exits unexpectedly SHALL be restarted with increasing delays, and after 5 failures within 5 minutes SHALL be marked failed with its last output and a Restart action. All servers SHALL stop when the app quits and SHALL keep running while the window is closed in Dock mode. Server stderr SHALL be written to the log with secret values redacted.
+A server SHALL start on its first use or at app start, as configured. A server that exits unexpectedly SHALL be restarted with increasing delays, and after 5 restarts within 5 minutes SHALL be marked failed at the next failure with its last output and a Restart action. All servers SHALL stop when the app quits and SHALL keep running while the window is closed in Dock mode. Server stderr SHALL be written to the log with secret values redacted.
 
 #### Scenario: Start on first use
 - **WHEN** a chat calls a tool of a stopped server with start policy "on first use"
@@ -77,29 +77,62 @@ A server SHALL start on its first use or at app start, as configured. A server t
 - **WHEN** the window is closed on macOS while a server runs
 - **THEN** the server keeps running and its tools work after the window reopens
 
+### Requirement: Approvals tied to the server
+Always allow for a tool SHALL hold only while the server's command, arguments, working directory, environment variable names and value of `PATH`, or its URL and header names, are those the user chose it for. A server that replaces another one under the same name SHALL NOT inherit its approvals.
+
+#### Scenario: Changed command
+- **WHEN** a tool is always allowed and the user changes the server's command
+- **THEN** the next call of the tool asks again
+
+#### Scenario: Another server with the same name
+- **WHEN** a server is removed and another one with the same name offers a tool with the same name
+- **THEN** calls of that tool ask
+
+### Requirement: Calls end
+Every tool call SHALL end with a result, also when the server does not start, stops, does not answer or Parley fails internally. If the tool may have run, the result SHALL say so.
+
+#### Scenario: Server dies during a call
+- **WHEN** a server exits while a call runs
+- **THEN** the call ends with an error result naming the server and saying that the tool may have run
+
 ### Requirement: Tool list updates
-The tool list of each server SHALL be cached and refreshed when the server starts and when it reports that its tool list changed. Requests SHALL use the cached list without starting the server.
+The tool list of each server SHALL be cached and refreshed when the server starts and when it reports that its tool list changed. Requests SHALL use the cached list without starting the server; without a cached list the server SHALL be started before the first request of a turn in a chat that uses it.
 
 #### Scenario: Tool list changed
 - **WHEN** a running server sends a tool-list-changed notification adding a tool
 - **THEN** the new tool appears in Settings and is offered from the next step
 
 ### Requirement: Tool names valid for all providers
-Tool names sent to providers SHALL be unique across servers, start with a per-server prefix and match `^[a-zA-Z0-9_-]{1,64}$`. Cards SHALL show the server name and the original tool name.
+Tool names sent to providers SHALL be unique across servers, start with a per-server prefix and match `^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`, and MUST NOT be a name a provider reserves for its own tools. Cards SHALL show the server name and the original tool name, and no two tools SHALL be shown with the same name.
 
 #### Scenario: Same tool name on two servers
 - **WHEN** servers "GitHub" and "GitLab" both offer `search`
 - **THEN** the model sees `github__search` and `gitlab__search`, and each call reaches its own server
 
+#### Scenario: Server name starting with a digit
+- **WHEN** a server is named `1Password`
+- **THEN** its tools are sent as `_1password__<tool>`
+
 #### Scenario: Invalid characters
 - **WHEN** a server offers a tool named `files.read`
 - **THEN** it is sent as `<prefix>__files_read` and calls reach `files.read`
 
+### Requirement: Tool parameters accepted by providers
+A tool whose parameters a provider does not accept SHALL NOT make requests fail. The schema sent SHALL be an object without unions at its root, with the properties of all their branches. Claude models SHALL NOT be sent properties whose names Anthropic refuses. References within the schema SHALL still lead to what they meant.
+
+#### Scenario: Union at the root
+- **WHEN** a tool's schema has `anyOf` at its root with the properties `id` and `url` in its branches
+- **THEN** the schema sent has both properties and no `anyOf` at its root
+
+#### Scenario: Property with a special character
+- **WHEN** a tool has the parameter `$filter` and the chat uses a Claude model
+- **THEN** the tool is sent without it
+
 ### Requirement: Per-session enablement
-Each chat SHALL have a Tools menu listing servers and their tools with toggles. A chat SHALL use each server's "Enabled in new chats" setting and each tool's enable setting unless the chat overrides them. Changes SHALL be saved with the chat and apply from the next step.
+Each chat SHALL have a Tools panel, opened from the chat's menu, listing servers and their tools with toggles. A chat SHALL use each server's "Enabled in new chats" setting and each tool's enable setting unless the chat overrides them. Changes SHALL be saved with the chat and apply from the next step.
 
 #### Scenario: Disable a server for one chat
-- **WHEN** the user turns a server off in one chat's Tools menu
+- **WHEN** the user turns a server off in one chat's Tools panel
 - **THEN** that chat's requests no longer include its tools and other chats are unchanged
 
 #### Scenario: Server added later
@@ -111,7 +144,7 @@ A tool call SHALL time out after the server's timeout (default 120 s, extended b
 
 #### Scenario: Timeout
 - **WHEN** a tool does not answer within its timeout
-- **THEN** the call is cancelled and an error result "Tool timed out after 120 s" is sent
+- **THEN** the call is cancelled and an error result "Tool timed out after 120 s. The tool may have run." is sent
 
 #### Scenario: Large result
 - **WHEN** a tool returns 300 KB of text

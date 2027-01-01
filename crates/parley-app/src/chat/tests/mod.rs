@@ -7,11 +7,11 @@ mod formulas;
 mod header;
 mod matches;
 mod pane;
+mod servers;
 mod tools;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::stream::SelectAll;
@@ -21,7 +21,7 @@ use iced_test::runtime::{
     Action as RuntimeAction, clipboard as runtime_clipboard, task::into_stream,
     window as runtime_window,
 };
-use parley_core::clock::SystemClock;
+use parley_core::clock::{FakeClock, SystemClock};
 use parley_core::dirs::AppDirs;
 use parley_core::domain::{MessagePart, Usage};
 use parley_core::endpoint::{EndpointId, PresetId, Protocol};
@@ -140,25 +140,10 @@ fn with_endpoints(ids: &[&str]) -> Settings {
     }
 }
 
-/// The system's, which tests can put forward.
-#[derive(Default)]
-struct TestClock(AtomicI64);
-
-impl TestClock {
-    fn advance(&self, by: UnixMillis) {
-        self.0.fetch_add(by, Ordering::Relaxed);
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> UnixMillis {
-        SystemClock.now() + self.0.load(Ordering::Relaxed)
-    }
-}
-
 struct Fixture {
     app: App,
-    clock: Arc<TestClock>,
+    /// Stands still unless a test advances it.
+    clock: Arc<FakeClock>,
     /// Without tools at first.
     tools: Arc<FakeToolRegistry>,
     window: window::Id,
@@ -187,6 +172,16 @@ impl Fixture {
         secrets: Arc<dyn SecretStore>,
         prepare: impl AsyncFnOnce(&Store),
     ) -> Self {
+        Self::with_registry(settings, secrets, false, prepare).await
+    }
+
+    /// `has_mcp`: with the tools of the MCP servers, not the fake ones.
+    async fn with_registry(
+        settings: Settings,
+        secrets: Arc<dyn SecretStore>,
+        has_mcp: bool,
+        prepare: impl AsyncFnOnce(&Store),
+    ) -> Self {
         // Shared by all tests: they must not change while one measures text.
         static FONTS: std::sync::Once = std::sync::Once::new();
         FONTS
@@ -198,7 +193,12 @@ impl Fixture {
         let opens_one = !sessions.await.unwrap().sessions.is_empty();
         let provider = FakeProvider::default();
         let opener = Arc::new(RecordingOpener::default());
-        let mut services = Services::new(secrets, Arc::new(provider.clone()), opener.clone());
+        let mut services = Services::new(
+            secrets,
+            Arc::new(provider.clone()),
+            opener.clone(),
+            parley_mcp::SearchPath::Process,
+        );
         let dialogs = Arc::new(FakeFileDialog::default());
         services.dialogs = dialogs.clone();
         let clipboard = Arc::new(FakeClipboard::default());
@@ -208,8 +208,10 @@ impl Fixture {
         let math = formulas::FakeMath::default();
         services.math = math.factory();
         let tools = Arc::new(FakeToolRegistry::default());
-        services.tools = tools.clone();
-        let clock = Arc::new(TestClock::default());
+        if !has_mcp {
+            services.tools = tools.clone();
+        }
+        let clock = Arc::new(FakeClock::new(SystemClock.now()));
         let mut fixture = Self {
             app: App::new(Deps {
                 settings,
@@ -270,7 +272,10 @@ impl Fixture {
                         continue;
                     }
                 }
-                app::Effect::Sidebar(_) | app::Effect::Models(_) | app::Effect::Downloads(_) => {}
+                app::Effect::Sidebar(_)
+                | app::Effect::Models(_)
+                | app::Effect::Downloads(_)
+                | app::Effect::Servers(_) => {}
                 _ => continue,
             }
             if let Some(actions) = into_stream(self.app.perform(vec![effect])) {

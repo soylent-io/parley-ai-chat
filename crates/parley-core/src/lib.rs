@@ -12,17 +12,21 @@ pub mod launch;
 pub mod llm;
 pub mod markdown;
 pub mod math;
+pub mod mcp;
 pub mod model_list;
+pub mod net;
 pub mod os;
 mod redacted;
 #[cfg(any(test, feature = "test-support"))]
 pub mod samples;
+pub mod schema;
 pub mod search;
 pub mod session_list;
 pub mod settings;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_env;
+pub mod text;
 pub mod tools;
 pub mod worker;
 

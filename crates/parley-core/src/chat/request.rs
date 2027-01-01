@@ -11,6 +11,10 @@ use crate::tools::{ToolSpec, valid_name};
 /// Of a call or a result sent as text, in bytes.
 const MAX_INPUT_TEXT: usize = 2 * 1024;
 const MAX_RESULT_TEXT: usize = 4 * 1024;
+/// For a call without a result: whether it ran before Parley ended, or saving failed,
+/// is not stored. The model must not repeat it as if nothing had happened.
+const LOST: &str =
+    "The outcome of this tool call is unknown: its result was lost. It may have run.";
 
 /// The request for the next reply to `history`. `attachments` has what is sent for
 /// each attachment, before the text of its message. Replies without text and tool
@@ -132,7 +136,7 @@ impl Builder<'_> {
         let results = message.tool_calls().map(|call| {
             let (content, is_error) = match results.and_then(|m| m.tool_result(call.id)) {
                 Some(result) => (self.content(result.content), result.is_error),
-                None => (vec![Part::Text("Tool call was not run.".into())], true),
+                None => (vec![Part::Text(LOST.into())], true),
             };
             (call.id, call.name, content, is_error)
         });
@@ -277,8 +281,6 @@ mod tests {
         }
     }
 
-    const NOT_RUN: &str = "Tool call was not run.";
-
     #[test]
     fn tools_are_sent_if_the_model_supports_them() {
         for (can, offered, expected) in [
@@ -299,14 +301,8 @@ mod tests {
             )
         };
         let both = [sent_result("1", "a", false), sent_result("2", "b", false)];
-        let missing = [
-            sent_result("1", NOT_RUN, true),
-            sent_result("2", NOT_RUN, true),
-        ];
-        let partly = [
-            sent_result("1", "a", false),
-            sent_result("2", NOT_RUN, true),
-        ];
+        let missing = [sent_result("1", LOST, true), sent_result("2", LOST, true)];
+        let partly = [sent_result("1", "a", false), sent_result("2", LOST, true)];
         let one = || result("1", found("a"));
         for (case, history, expected) in [
             (
@@ -421,7 +417,7 @@ mod tests {
                     role: Role::User,
                     parts: [
                         format!("[Result of find: {}…]", "ä".repeat(2048)),
-                        format!("[Result of find: {NOT_RUN}]"),
+                        format!("[Result of find: {LOST}]"),
                     ]
                     .map(Part::Text)
                     .to_vec(),

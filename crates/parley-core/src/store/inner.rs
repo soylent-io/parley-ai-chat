@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use uuid::Uuid;
 
 use super::files::{AttachmentFiles, Staged};
-use super::sql::{Parts, params_column, params_from, status_columns, to_json};
+use super::sql::{Parts, json_or_default, params_column, status_columns, to_json, tools_column};
 use super::{
     AttachmentInfo, BegunTurn, Cursor, MessageEdit, MessageUpdate, NewMessage, NewTurn, Result,
     SessionFilter, SessionPage, SessionSummary, StoreError, attachments_dir, database_path, lock,
@@ -26,6 +26,7 @@ use crate::domain::{
     SessionId, SessionSettings, Usage,
 };
 use crate::endpoint::EndpointId;
+use crate::mcp::{ServerId, ToolCache};
 use crate::model_list::ModelList;
 
 /// Attachments added for a message that was never sent are kept this long.
@@ -147,8 +148,9 @@ impl StoreInner {
             settings,
         };
         self.conn.execute(
-            "INSERT INTO sessions (id, created_at, updated_at, endpoint_id, model, system_prompt, params)
-             VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO sessions (id, created_at, updated_at, endpoint_id, model, system_prompt, params,
+                                   tools)
+             VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 session.id,
                 now,
@@ -156,6 +158,7 @@ impl StoreInner {
                 session.settings.model,
                 session.settings.system_prompt,
                 params_column(&session.settings.params)?,
+                tools_column(&session.settings.tools)?,
             ],
         )?;
         Ok(session)
@@ -208,7 +211,8 @@ impl StoreInner {
                         endpoint_id: row.get("endpoint_id")?,
                         model: row.get("model")?,
                         system_prompt: row.get("system_prompt")?,
-                        params: params_from(row.get("params")?),
+                        params: json_or_default(row.get("params")?),
+                        tools: json_or_default(row.get("tools")?),
                     },
                 })
             })
@@ -523,6 +527,39 @@ impl StoreInner {
         Ok(())
     }
 
+    /// Those that cannot be read are fetched again.
+    pub fn tool_caches(&self) -> Result<Vec<(ServerId, ToolCache)>> {
+        let rows = self
+            .conn
+            .prepare("SELECT server_id, tools FROM mcp_tool_cache")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let caches = rows.into_iter().filter_map(|(id, tools)| {
+            let tools = serde_json::from_str(&tools).ok()?;
+            Some((ServerId::from(id.as_str()), tools))
+        });
+        Ok(caches.collect())
+    }
+
+    pub fn save_tool_cache(&self, server: &ServerId, cache: &ToolCache) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO mcp_tool_cache (server_id, fetched_at, tools)
+             VALUES (?1, ?2, ?3)",
+            params![server.as_str(), self.clock.now(), to_json(cache)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_tool_cache(&self, server: &ServerId) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM mcp_tool_cache WHERE server_id = ?1",
+            [server.as_str()],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_model_list(&self, endpoint: &EndpointId) -> Result<()> {
         self.conn.execute(
             "DELETE FROM model_cache WHERE endpoint_id = ?1",
@@ -665,7 +702,7 @@ fn seq(tx: &Transaction, session: SessionId, message: MessageId) -> Result<i64> 
 
 fn write_settings(conn: &Connection, id: SessionId, settings: &SessionSettings) -> Result<()> {
     found(conn.execute(
-        "UPDATE sessions SET endpoint_id = ?2, model = ?3, system_prompt = ?4, params = ?5
+        "UPDATE sessions SET endpoint_id = ?2, model = ?3, system_prompt = ?4, params = ?5, tools = ?6
          WHERE id = ?1",
         params![
             id,
@@ -673,6 +710,7 @@ fn write_settings(conn: &Connection, id: SessionId, settings: &SessionSettings) 
             settings.model,
             settings.system_prompt,
             params_column(&settings.params)?,
+            tools_column(&settings.tools)?,
         ],
     )?)
 }

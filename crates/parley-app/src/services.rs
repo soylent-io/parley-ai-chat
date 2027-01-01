@@ -2,8 +2,8 @@
 //! the clipboard.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -11,7 +11,9 @@ use parley_core::domain::Attachment;
 use parley_core::endpoint::Endpoint;
 use parley_core::export::PdfDocument;
 use parley_core::llm::{ApiKey, ChatProtocol, ModelInfo};
-use parley_core::tools::{NoTools, ToolRegistry};
+use parley_core::mcp::ServerId;
+use parley_core::tools::ToolRegistry;
+use parley_mcp::{Event, Mcp, SearchPath, SecretSource, Secrets};
 use parley_pdf::{Fonts, Pdf, PdfError, Progress};
 use parley_platform::clipboard::{Clip, Clipboard, SystemClipboard};
 use parley_platform::dialogs::{FileDialog, SystemFileDialog};
@@ -20,6 +22,7 @@ use parley_platform::secrets::{KeyringStore, MemorySecretStore, SecretError, Sec
 use parley_providers::openrouter_auth::SignIn;
 use parley_providers::{Shared, protocol_for};
 use parley_typst::math;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 use crate::chat::MakeRenderer;
@@ -34,7 +37,11 @@ pub struct Services {
     pub clipboard: Arc<dyn Clipboard>,
     pub pdf: Arc<dyn PdfRenderer>,
     pub math: MakeRenderer,
+    /// Those of [`Self::mcp`], except in tests.
     pub tools: Arc<dyn ToolRegistry>,
+    pub mcp: Mcp,
+    /// Until someone listens.
+    mcp_events: Arc<Mutex<Option<UnboundedReceiver<Event>>>>,
     /// Read-locked by each running change of a key and each file being saved.
     changes: Arc<RwLock<()>>,
 }
@@ -94,7 +101,9 @@ impl Services {
         secrets: Arc<dyn SecretStore>,
         backend: Arc<dyn Backend>,
         opener: Arc<dyn Opener>,
+        path: SearchPath,
     ) -> Self {
+        let (mcp, events) = Mcp::new(Arc::new(ServerSecrets(secrets.clone())), path);
         Self {
             secrets,
             backend,
@@ -103,7 +112,9 @@ impl Services {
             clipboard: Arc::new(SystemClipboard),
             pdf: Arc::new(Typesetter),
             math: Arc::new(|| Box::new(math::Typesetter::new())),
-            tools: Arc::new(NoTools),
+            tools: Arc::new(mcp.clone()),
+            mcp,
+            mcp_events: Arc::new(Mutex::new(Some(events))),
             changes: Arc::default(),
         }
     }
@@ -114,16 +125,28 @@ impl Services {
             Arc::new(KeyringStore::default()),
             Arc::new(Online::default()),
             Arc::new(SystemOpener),
+            SearchPath::Shell,
         )
     }
 
     /// Keys are kept in memory only.
     pub fn in_memory() -> Self {
+        Self::in_memory_with(Arc::new(MemorySecretStore::default()))
+    }
+
+    pub(crate) fn in_memory_with(secrets: Arc<MemorySecretStore>) -> Self {
+        let backend = Arc::new(Online::default());
         Self::new(
-            Arc::new(MemorySecretStore::default()),
-            Arc::new(Online::default()),
+            secrets,
+            backend,
             Arc::new(SystemOpener),
+            SearchPath::Process,
         )
+    }
+
+    /// Only once.
+    pub fn take_mcp_events(&self) -> Option<UnboundedReceiver<Event>> {
+        self.mcp_events.lock().ok()?.take()
     }
 
     /// The protocol for `endpoint` with its stored key. Without the key,
@@ -168,10 +191,7 @@ impl Services {
         &self,
         f: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
     ) -> Result<T, SecretError> {
-        let secrets = self.secrets.clone();
-        tokio::task::spawn_blocking(move || f(&*secrets))
-            .await
-            .unwrap_or_else(|e| Err(SecretError::Other(e.to_string())))
+        with_secrets(self.secrets.clone(), f).await
     }
 
     /// [`Self::with_secrets`] for storing and deleting keys: Quit waits for it.
@@ -195,6 +215,28 @@ impl Services {
     /// Waits for the running changes of keys and for files being saved.
     pub async fn changes_finished(self) {
         drop(self.changes.write().await);
+    }
+}
+
+async fn with_secrets<T: Send + 'static>(
+    secrets: Arc<dyn SecretStore>,
+    f: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
+) -> Result<T, SecretError> {
+    tokio::task::spawn_blocking(move || f(&*secrets))
+        .await
+        .unwrap_or_else(|e| Err(SecretError::Other(e.to_string())))
+}
+
+/// The secrets of the MCP servers, one item for each.
+struct ServerSecrets(Arc<dyn SecretStore>);
+
+#[async_trait::async_trait]
+impl SecretSource for ServerSecrets {
+    async fn load(&self, server: &ServerId) -> Result<Secrets, String> {
+        let account = server.account();
+        let item = with_secrets(self.0.clone(), move |store| store.get(&account)).await;
+        let item = item.map_err(|error| error.to_string())?;
+        Ok(item.map_or_default(|item| Secrets::from_json(item.expose())))
     }
 }
 

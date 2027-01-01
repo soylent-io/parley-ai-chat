@@ -7,17 +7,20 @@ use parley_core::settings::ThemePreference;
 
 use super::*;
 use crate::geometry::DEFAULT_SIZE;
+use crate::testing::SETTINGS_SIZE;
 use crate::ui::style::STYLE;
 
 const CODE: &str = "fn main() {\n    println!(\"hi\");\n\n}";
 
 impl Fixture {
     pub fn ui(&self) -> Simulator<'_, Message> {
-        Simulator::with_size(
-            iced::Settings::default(),
-            DEFAULT_SIZE,
-            self.app.view(self.window),
-        )
+        let settings = self.app.window(WindowKind::Settings);
+        let size = if settings == app::WindowState::Open(self.window) {
+            SETTINGS_SIZE
+        } else {
+            DEFAULT_SIZE
+        };
+        Simulator::with_size(iced::Settings::default(), size, self.app.view(self.window))
     }
 
     pub fn finds(&self, text: &str) -> bool {
@@ -482,7 +485,6 @@ async fn selecting_beyond_the_edge_scrolls() {
                 _ => {}
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
         (steps, copied, position)
     };
     let to = |y| {

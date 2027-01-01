@@ -2,7 +2,7 @@
 
 use iced::widget::text::{IntoFragment, Text, Wrapping};
 use iced::widget::{Scrollable, button, container, scrollable, text};
-use iced::{Color, Element, Theme, Widget, border};
+use iced::{Color, Element, Length, Theme, Widget, border};
 use parley_core::os::Os;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,6 +61,24 @@ pub fn small_button<'a, M>(label: impl IntoFragment<'a>) -> button::Button<'a, M
 }
 
 /// Of buttons beside the main one. iced's own look disabled in the dark theme.
+/// Shows or hides what is below it.
+pub fn disclosure<'a, M>(label: &str, is_open: bool) -> button::Button<'a, M, Text<'a>> {
+    let arrow = if is_open { "▾" } else { "▸" };
+    small_button(format!("{arrow} {label}")).style(button::text)
+}
+
+/// Text that scrolls in a box of at most this height.
+pub fn scrolled_box<'a, M: 'a>(
+    content: Scrollable<'a, M, Text<'a>>,
+    max_height: f32,
+) -> Element<'a, M> {
+    container(content.width(Length::Fill))
+        .height(Length::Fit.max(max_height))
+        .padding(STYLE.spacing)
+        .style(|theme| weak_box(theme, 6))
+        .boxed()
+}
+
 pub fn secondary(theme: &Theme, status: button::Status) -> button::Style {
     let background = theme.palette().background;
     let (pair, alpha) = match status {

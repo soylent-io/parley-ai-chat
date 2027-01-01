@@ -23,7 +23,7 @@ The foundation (workspace, app lifecycle, settings, logging, single instance, fo
 | Tray icon | `tray-icon` (macOS, Windows), `ksni` (Linux, D-Bus) behind the `Tray` trait | Native icon and menu on each platform without GTK; no timers |
 | macOS integration | `objc2` + `objc2-app-kit` (versions shared with winit) | Dock reopen and `applicationShouldTerminate:` added to winit's app delegate at runtime; focus hand-back for background launches |
 | Clipboard | iced clipboard for text; `arboard` for pasted images and files | iced's clipboard is text-only |
-| MCP | `rmcp` 3.x (official Rust MCP SDK; `default-features = false`): `client`, `transport-child-process` (stdio), `transport-streamable-http-client-reqwest` + `reqwest` (HTTP), `auth` (OAuth) | Planned after the first release (M4): tools from local and remote MCP servers usable with every provider |
+| MCP | `rmcp` 3.x (official Rust MCP SDK; `default-features = false`): `client`, `transport-async-rw` (stdio, over our own child process), `transport-streamable-http-client-reqwest` + `reqwest` (HTTP), `auth` (OAuth) | Planned after the first release (M4): tools from local and remote MCP servers usable with every provider |
 | PDF export, math on screen | `typst`, `typst-pdf`, `typst-svg`, `typst-kit` (`embedded-fonts`, `scan-fonts`) `=0.15.1`; `mitex` `=0.2.4` (`mitex-spec-gen` `prebuilt`); `sys-locale` for A4/Letter | Native typesetting without a webview: tables, highlighted code, LaTeX math via mitex, CJK/emoji fallback to system fonts; content passed as JSON data, never as Typst source; binary size accepted |
 | Logging | `tracing` + rolling file appender in the platform data dir | Diagnostics without a console; never logs message content or keys |
 
@@ -71,7 +71,7 @@ Dependency direction: `parley-app` → everything; `parley-providers` → `parle
 - `Attachment` — id, `sha256`, file name, media type, byte size, `kind` (`Image`, `Text`, `Pdf`, `Other`).
 - `ModelList` — an endpoint's models with their capabilities and when they were fetched; cached in the store, refreshed after 24 hours.
 - `Endpoint` — one configured provider connection: id, display name, `protocol` (`Ollama` | `Gemini` | `Anthropic` | `OpenAiCompatible`), base URL, preset id, default model, `needs_key`; the key is in the keychain under the endpoint id.
-- `McpServer` — id, name, transport (`Stdio{command, args, env, cwd}` | `Http{url, headers, auth: None | OAuth}`), start policy (on first use | on app start), enabled, per-tool settings (enabled, approval: `Ask` | `Always allow`); secret env values, headers and OAuth tokens are in the keychain.
+- `McpServer` — id, name, transport (`Stdio{command, args, env, cwd}` | `Http{url, headers, auth: None | OAuth}`), start policy (on first use | on app start), enabled, per-tool settings (enabled, approval: `Ask` | `Always allow`, tied to the command or URL it was given for); secret env values, headers and OAuth tokens are in the keychain.
 - `Session` additionally holds the set of enabled MCP servers/tools for that chat (defaults from settings).
 - Deleting a session deletes its messages and drops attachment references; files with no references are removed.
 

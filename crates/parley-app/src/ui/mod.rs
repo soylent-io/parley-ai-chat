@@ -12,6 +12,7 @@ mod map_events;
 pub mod menu;
 mod models;
 mod params;
+pub mod question;
 mod selectable;
 pub mod settings;
 pub mod sidebar;
@@ -32,6 +33,7 @@ use crate::app::Message;
 use crate::chat::Chat;
 use crate::downloads::Downloads;
 use crate::models::Models;
+use crate::servers::{Question, Servers};
 use crate::sidebar::Sidebar;
 use confirm::Confirm;
 #[cfg(test)]
@@ -64,13 +66,16 @@ pub struct MainView<'a> {
     pub theme: Theme,
     /// Covers everything else.
     pub dialog: Option<&'a Confirm>,
+    /// As above; comes after `dialog`.
+    pub question: Option<&'a Question>,
+    pub servers: &'a Servers,
     pub settings: &'a Settings,
     pub models: &'a Models,
 }
 
 pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let notices = downloads::notices(view.downloads);
-    let pane = chat::view(view.chat, view.settings, view.models, &view.theme, notices);
+    let pane = chat::view(view, notices);
     let width = view.sidebar_width;
     let window = row![
         sidebar::view(view.sidebar, width, &view.theme),
@@ -83,7 +88,8 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let window = Stack::with_children([window.boxed()])
         .extend(sidebar::menu(view.sidebar, width))
         .extend(view.sidebar_resizing.then(sidebar::resize_cursor))
-        .extend(view.dialog.map(confirm::view));
+        .extend(view.dialog.map(confirm::view))
+        .extend(view.question.map(question::view));
     container(window).id(MAIN_ID).boxed()
 }
 

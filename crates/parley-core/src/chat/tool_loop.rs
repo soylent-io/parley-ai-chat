@@ -16,6 +16,8 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub input: Value,
+    /// Who runs it ([`ToolDef::origin`]), once that is known.
+    pub origin: String,
 }
 
 /// What the user says to a call.
@@ -108,10 +110,15 @@ impl ToolLoop {
             );
             return Some(self.answered(denied, tools));
         }
-        if !tools.iter().any(|tool| tool.spec.name == call.name) {
-            // Gone while the card was asking.
-            let unknown = failed(&call.id, UNKNOWN, ToolOutcome::NotRun);
-            return Some(self.answered(unknown, tools));
+        // While the card was asking, the tool may have gone or been replaced.
+        let refused = match tools.iter().find(|tool| tool.spec.name == call.name) {
+            None => Some(UNKNOWN),
+            Some(tool) if tool.origin != call.origin => Some(REPLACED),
+            Some(_) => None,
+        };
+        if let Some(reason) = refused {
+            let refused = failed(&call.id, reason, ToolOutcome::NotRun);
+            return Some(self.answered(refused, tools));
         }
         let next = Next::Run(call.clone());
         self.is_running = true;
@@ -149,7 +156,7 @@ impl ToolLoop {
     }
 
     fn advance(&mut self, mut results: Vec<MessagePart>, tools: &[ToolDef]) -> Progress {
-        while let Some((call, invalid)) = self.calls.front() {
+        while let Some((call, invalid)) = self.calls.front_mut() {
             let id = &call.id;
             if self.left == 0 {
                 results.extend(self.drain(
@@ -176,6 +183,7 @@ impl ToolLoop {
                 continue;
             }
             self.is_running = tool.is_some_and(|tool| tool.approval == Approval::AlwaysAllow);
+            call.origin = tool.map_or_default(|tool| tool.origin.clone());
             let next = if self.is_running {
                 Next::Run(call.clone())
             } else {
@@ -191,7 +199,13 @@ impl ToolLoop {
 
     /// Ends the turn: results for the calls that have none.
     pub fn stop(&mut self) -> Vec<MessagePart> {
-        self.drain(STOPPED, ToolOutcome::Stopped)
+        let running = self.running();
+        let running = running.map(|call| failed(&call.id, STOPPED_RUNNING, ToolOutcome::Stopped));
+        if running.is_some() {
+            self.calls.pop_front();
+        }
+        let waiting = self.drain(STOPPED, ToolOutcome::Stopped);
+        running.into_iter().chain(waiting).collect()
     }
 
     fn drain(&mut self, reason: &str, outcome: ToolOutcome) -> Vec<MessagePart> {
@@ -203,7 +217,10 @@ impl ToolLoop {
 }
 
 const STOPPED: &str = "Stopped by the user";
+const STOPPED_RUNNING: &str =
+    "Stopped by the user while the tool was running. It may have taken effect.";
 const UNKNOWN: &str = "Unknown tool";
+const REPLACED: &str = "Not run: the tool was replaced by another one of the same name";
 
 /// Results for a reply that was stopped before its calls could run.
 pub fn stopped_results(reply: &Message) -> Vec<MessagePart> {
@@ -238,6 +255,7 @@ fn calls(reply: &Message) -> impl Iterator<Item = (ToolCall, Option<String>)> {
             id: call.id.to_owned(),
             name: call.name.to_owned(),
             input: call.input.clone(),
+            origin: String::new(),
         };
         (call, invalid)
     })
@@ -267,19 +285,20 @@ mod tests {
 
     use super::*;
     use crate::chat::tests::message;
-    use crate::domain::{MessageStatus, SessionId};
+    use crate::domain::MessageStatus;
+    use crate::mcp::ToolOverrides;
     use crate::tools::{FakeToolRegistry, ToolRegistry};
 
     fn tools(always: &[&str]) -> Vec<ToolDef> {
         let registry = FakeToolRegistry::new(&["a", "b"]);
         for name in always {
-            registry.set_approval(name, Approval::AlwaysAllow);
+            registry.set_approval(name, "fake", Approval::AlwaysAllow);
         }
-        registry.tools(SessionId::generate()).to_vec()
+        registry.tools(&ToolOverrides::default()).to_vec()
     }
 
     fn offering(names: &[&str], limit: u32) -> ToolLoop {
-        let tools = FakeToolRegistry::new(names).tools(SessionId::generate());
+        let tools = FakeToolRegistry::new(names).tools(&ToolOverrides::default());
         let mut turn = ToolLoop::new(limit);
         turn.step_started(tools.iter().map(|tool| tool.spec.clone()).collect());
         turn
@@ -338,6 +357,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             input: json!({"id": id.parse::<u32>().unwrap()}),
+            origin: "fake".into(),
         })
     }
 
@@ -399,6 +419,25 @@ mod tests {
             results(&[("1", "x", ToolOutcome::Error)])
         );
         assert_eq!(last.next, Next::Step);
+    }
+
+    #[test]
+    fn an_answer_is_only_for_the_tool_that_was_shown() {
+        let registry = FakeToolRegistry::new(&["a"]);
+        let tools = || registry.tools(&ToolOverrides::default());
+        for (names, reason) in [(&["a"][..], REPLACED), (&[], UNKNOWN)] {
+            for decision in [Decision::AllowOnce, Decision::AlwaysAllow] {
+                registry.offer(&["a"]);
+                let mut turn = offering(&["a"], 5);
+                turn.step_ended(&step(&["a"]), &tools()).unwrap();
+                registry.offer(names);
+                registry.set_origin("other");
+                let refused = turn.decide("0", decision, &tools()).unwrap();
+                let expected = results(&[("0", reason, ToolOutcome::NotRun)]);
+                assert_eq!(short(&refused.results), expected);
+                assert_eq!(refused.next, Next::Step);
+            }
+        }
     }
 
     #[test]
@@ -469,22 +508,28 @@ mod tests {
     #[test]
     fn stop_answers_all_open_calls() {
         let text = "Stopped by the user";
-        for (always, decided) in [(&[][..], false), (&["a"], false), (&[], true)] {
+        for (always, decided, first) in [
+            (&[][..], false, text),
+            (&["a"], false, STOPPED_RUNNING),
+            (&[], true, STOPPED_RUNNING),
+        ] {
             let tools = tools(always);
             let mut turn = turn(5);
             turn.step_ended(&step(&["a", "b"]), &tools).unwrap();
             if decided {
                 turn.decide("0", Decision::AllowOnce, &tools);
             }
-            let expected = results(&[
-                ("0", text, ToolOutcome::Stopped),
-                ("1", text, ToolOutcome::Stopped),
-            ]);
-            assert_eq!(short(&turn.stop()), expected);
+            let expected = |first| {
+                results(&[
+                    ("0", first, ToolOutcome::Stopped),
+                    ("1", text, ToolOutcome::Stopped),
+                ])
+            };
+            assert_eq!(short(&turn.stop()), expected(first));
             // Nothing that comes later runs.
             assert_eq!(turn.decide("0", Decision::AllowOnce, &tools), None);
             assert_eq!(turn.ran("0", ok("x"), false, &tools), None);
-            assert_eq!(short(&stopped_results(&step(&["a", "b"]))), expected);
+            assert_eq!(short(&stopped_results(&step(&["a", "b"]))), expected(text));
         }
     }
 

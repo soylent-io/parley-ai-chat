@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::clock::UnixMillis;
 use crate::llm::Params;
+use crate::mcp::ToolOverrides;
 
 /// What a chat is called, also if it has no title.
 pub fn shown_title(title: Option<&str>) -> &str {
@@ -68,6 +69,8 @@ pub struct SessionSettings {
     /// As chosen; kept when the model changes, also what it does not support.
     #[serde(default)]
     pub params: Params,
+    #[serde(default, skip_serializing_if = "ToolOverrides::is_empty")]
+    pub tools: ToolOverrides,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -319,6 +322,7 @@ mod tests {
                     max_tokens: Some(100),
                     reasoning: Some(ReasoningEffort::High),
                 },
+                ..SessionSettings::default()
             },
         ] {
             round_trip(&Session {

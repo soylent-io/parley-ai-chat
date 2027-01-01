@@ -12,8 +12,8 @@ mod message_view;
 mod scroll;
 mod tools;
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +36,7 @@ use parley_core::domain::{
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::{ChatEvent, EndpointContext, ModelInfo, Params};
 use parley_core::markdown::is_allowed_link;
+use parley_core::mcp::{ServerId, ToolOverrides};
 use parley_core::settings::Settings;
 use parley_core::store::{
     BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
@@ -57,7 +58,9 @@ pub use math::{Answer, Formula, Formulas, MakeRenderer, MathWorker, Picture};
 pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
 use tools::Calling;
-pub use tools::{Card, CardPart, CardState, ToolResult, ToolRun, run_tool};
+pub use tools::{
+    Card, CardPart, CardState, TOO_EARLY, ToolResult, ToolRun, prepare_tools, run_tool,
+};
 
 /// How often a reply is saved while it streams.
 const SAVE_INTERVAL: Duration = Duration::from_secs(3);
@@ -115,7 +118,22 @@ pub enum Action {
 
     // In the header
     Pick(Pick),
-    ToggleParams,
+    /// Show this or hide it.
+    TogglePanel(Panel),
+
+    // In the Tools panel
+    /// Whether the chat uses this server, or this tool (by the server's name) while it
+    /// uses the server.
+    Use(ServerId, Option<String>, bool),
+    /// Show or hide the tools of this server.
+    ExpandServer(ServerId),
+}
+
+/// Above the messages, whatever chat is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Params,
+    Tools,
 }
 
 /// What is stored of a session.
@@ -130,6 +148,8 @@ pub enum Event {
     /// the empty reply.
     Started(SessionId, Box<BegunTurn>),
     NotStarted(SessionId, String),
+    /// As many tools are known for this reply as will be.
+    ToolsReady(SessionId, MessageId),
     Reply(SessionId, MessageId, Batch),
     /// The request could not be made; the text is for the user.
     ReplyFailed(SessionId, MessageId, String),
@@ -184,6 +204,8 @@ pub enum Effect {
     Load(u64, SessionId),
     /// The check comes first.
     Start(SessionId, Box<NewTurn>, Option<Box<Check>>),
+    /// Runs until it is aborted or done, then sends [`Event::ToolsReady`].
+    PrepareTools(SessionId, MessageId, Box<ToolOverrides>),
     /// Runs until it is aborted or its last batch ([`stream_reply`]).
     Stream(Box<Step>),
     /// Runs until it is aborted or done ([`run_tool`]).
@@ -290,9 +312,13 @@ struct ActiveReply {
     endpoint: Endpoint,
     model: String,
     settings: SessionSettings,
+    /// For the next step, if the user chose others meanwhile.
+    next_tools: Option<ToolOverrides>,
+    /// Only once per turn: servers that do not start would delay each step.
+    is_prepared: bool,
     calls: ToolLoop,
     state: State,
-    /// Streams the reply or runs a tool. Set as soon as the effect is performed.
+    /// Prepares the tools, streams the reply or runs a tool. Set as soon as the effect is performed.
     work: Option<WorkId>,
 }
 
@@ -313,6 +339,8 @@ struct Streaming {
     message: ChatMessage,
     /// The messages before it.
     history: Arc<Vec<ChatMessage>>,
+    /// Nothing is sent yet: servers are started to ask for their tools.
+    is_preparing: bool,
     /// Id and name of the calls that began.
     announced: Vec<(String, String)>,
     thinking: ThinkingTime,
@@ -401,6 +429,11 @@ impl OpenChat {
 
     pub fn params(&self) -> Params {
         self.settings.as_ref().map_or_default(|s| s.params)
+    }
+
+    /// Which tools the user chose; `None` until loaded.
+    pub fn tool_choice(&self) -> Option<&ToolOverrides> {
+        self.settings.as_ref().map(|settings| &settings.tools)
     }
 
     pub fn readiness(&self, settings: &Settings) -> Readiness {
@@ -598,8 +631,9 @@ pub struct Chat {
     loads: u64,
     /// The latest one's number.
     last_chip: u64,
-    /// The header shows the parameters, whatever chat is open.
-    pub params_open: bool,
+    pub panel: Option<Panel>,
+    /// Whose tools the Tools panel shows.
+    pub expanded: HashSet<ServerId>,
     /// How often a text field was given the focus, which ends the selection of
     /// text: Cmd-C is for the field then.
     pub focused: u64,
@@ -622,7 +656,8 @@ impl Chat {
             is_drop_target: false,
             loads: 0,
             last_chip: 0,
-            params_open: false,
+            panel: None,
+            expanded: HashSet::new(),
             focused: 0,
             highlights: 0,
             formulas: Formulas::default(),
@@ -916,8 +951,17 @@ impl Chat {
             Action::OpenLink(url) if is_allowed_link(&url) => vec![Effect::OpenLink(id, url)],
             Action::OpenLink(_) => vec![],
             Action::JumpToLatest => open.follow(),
-            Action::ToggleParams => {
-                self.params_open = !self.params_open;
+            Action::TogglePanel(panel) => {
+                self.panel = (self.panel != Some(panel)).then_some(panel);
+                vec![]
+            }
+            Action::Use(server, tool, used) => {
+                self.choose_tools(settings, &server, tool.as_deref(), used)
+            }
+            Action::ExpandServer(server) => {
+                if !self.expanded.remove(&server) {
+                    self.expanded.insert(server);
+                }
                 vec![]
             }
             Action::Pick(pick) => {
@@ -953,6 +997,31 @@ impl Chat {
             Action::OpenPreview(image) => open.open_preview(image).into_iter().collect(),
             Action::ClosePreview => self.dismiss().unwrap_or_default(),
         }
+    }
+
+    /// Saves the change for the open chat. A running turn has it from its next step.
+    fn choose_tools(
+        &mut self,
+        settings: &Settings,
+        server: &ServerId,
+        tool: Option<&str>,
+        used: bool,
+    ) -> Vec<Effect> {
+        let open = self.open.as_mut();
+        let Some((open, server)) = open.zip(settings.mcp_server(server)) else {
+            return vec![];
+        };
+        let Some(chosen) = &mut open.settings else {
+            return vec![];
+        };
+        match tool {
+            Some(tool) => chosen.tools.set_tool(server, tool, used),
+            None => chosen.tools.set_server(server, used),
+        }
+        if let Some(active) = self.replies.get_mut(&open.id) {
+            active.next_tools = Some(chosen.tools.clone());
+        }
+        vec![Effect::SaveSettings(open.id, Box::new(chosen.clone()))]
     }
 
     /// The message being written in this session. If it is not open, only if there
@@ -1092,6 +1161,8 @@ impl Chat {
             endpoint: target.endpoint.clone(),
             model,
             settings: resolved.clone(),
+            next_tools: None,
+            is_prepared: false,
             calls: ToolLoop::new(settings.tools.max_calls_per_turn),
             work: None,
             state: State::Starting {
@@ -1127,6 +1198,7 @@ impl Chat {
             Event::Loaded(load, result) => self.loaded(load, result),
             Event::Started(session, begun) => self.started(session, *begun),
             Event::NotStarted(session, error) => self.not_started(session, error),
+            Event::ToolsReady(session, reply) => self.tools_ready(session, reply),
             Event::Reply(session, reply, batch) => self.receive(session, reply, batch),
             Event::ReplyFailed(session, reply, error) => {
                 if self.streaming(session, reply).is_some() {
@@ -1293,6 +1365,10 @@ impl Chat {
             return vec![];
         };
         let stopped = *stopped;
+        let is_prepared = std::mem::replace(&mut active.is_prepared, true);
+        let must_prepare = !is_prepared && self.tools.must_prepare(&active.settings.tools);
+        let reply = begun.reply.id;
+        let unprepared = must_prepare.then(|| Box::new(active.settings.tools.clone()));
         let sent = match sent.take() {
             Some(Sent::New(sent)) => sent,
             Some(Sent::Edit(_)) | None => Unsent::default(),
@@ -1302,6 +1378,7 @@ impl Chat {
         active.state = State::Streaming(Streaming {
             message: begun.reply.clone(),
             history: Arc::new(history),
+            is_preparing: must_prepare,
             announced: Vec::new(),
             thinking: ThinkingTime::default(),
             save_scheduled: false,
@@ -1322,15 +1399,51 @@ impl Chat {
         if stopped {
             effects.extend(self.finish(session, MessageStatus::Stopped));
         } else {
-            effects.extend(self.start_step(session));
+            effects.extend(match unprepared {
+                Some(tools) => Some(Effect::PrepareTools(session, reply, tools)),
+                None => self.start_step(session),
+            });
             effects.push(Effect::Changed(session));
         }
         effects
     }
 
+    fn tools_ready(&mut self, session: SessionId, reply: MessageId) -> Vec<Effect> {
+        match self.streaming(session, reply) {
+            Some(streaming) if streaming.is_preparing => streaming.is_preparing = false,
+            // Stopped in the meantime.
+            _ => return vec![],
+        }
+        let done = self.replies.get_mut(&session).and_then(|r| r.work.take());
+        let done = done.map(Effect::EndStream);
+        done.into_iter().chain(self.start_step(session)).collect()
+    }
+
+    /// The tools of the next step, as the user sees them in the Tools panel.
+    pub fn chosen_tools(&self, open: &OpenChat) -> Arc<[parley_core::tools::ToolDef]> {
+        let chosen = open.tool_choice();
+        chosen.map_or_default(|chosen| self.tools.tools(chosen))
+    }
+
+    /// The model of the running turn.
+    pub fn replying(&self, session: SessionId) -> Option<(&Endpoint, &str)> {
+        let active = self.replies.get(&session)?;
+        Some((&active.endpoint, &active.model))
+    }
+
+    /// Tool servers are being started for the reply at the end.
+    pub fn is_preparing(&self, open: &OpenChat) -> bool {
+        let active = self.replies.get(&open.id).map(|active| &active.state);
+        matches!(active, Some(State::Streaming(s)) if s.is_preparing)
+    }
+
     /// Sends one request of the session's turn.
     fn start_step(&mut self, session: SessionId) -> Option<Effect> {
-        let tools = self.tools.tools(session);
+        let active = self.replies.get_mut(&session)?;
+        if let Some(tools) = active.next_tools.take() {
+            active.settings.tools = tools;
+        }
+        let tools = self.tools(session);
         let tools: Arc<[_]> = tools.iter().map(|tool| tool.spec.clone()).collect();
         let active = self.replies.get_mut(&session)?;
         let State::Streaming(streaming) = &active.state else {
@@ -1426,7 +1539,7 @@ impl Chat {
     /// The provider's reply is complete. Without tool calls that is the end of
     /// the turn; with them it goes on with another [`Self::start_step`].
     fn step_ended(&mut self, session: SessionId) -> Vec<Effect> {
-        let tools = self.tools.tools(session);
+        let tools = self.tools(session);
         let Some(active) = self.replies.get_mut(&session) else {
             return vec![];
         };
@@ -1436,32 +1549,20 @@ impl Chat {
         let Some(progress) = active.calls.step_ended(&streaming.message, &tools) else {
             return self.finish(session, MessageStatus::Complete);
         };
-        let Some(ActiveReply {
-            state: State::Streaming(streaming),
-            work,
-            endpoint,
-            model,
-            settings,
-            calls,
-        }) = self.replies.remove(&session)
-        else {
+        let Some(mut active) = self.replies.remove(&session) else {
+            return vec![];
+        };
+        let State::Streaming(streaming) = active.state else {
             return vec![];
         };
         let now = self.clock.now();
         let history = streaming.history.clone();
         let (reply, thinking, save) = streaming.end(MessageStatus::Complete, now);
-        let mut effects = Vec::from_iter(work.map(Effect::EndStream));
+        let mut effects = Vec::from_iter(active.work.take().map(Effect::EndStream));
         effects.push(save);
         let mut history = Arc::unwrap_or_clone(history);
         history.push(reply.clone());
-        let active = ActiveReply {
-            endpoint,
-            model,
-            settings,
-            calls,
-            state: State::Calling(Calling::new(&reply, history, now)),
-            work: None,
-        };
+        active.state = State::Calling(Calling::new(&reply, history, now));
         self.replies.insert(session, active);
         if let Some(open) = self.open_as(session) {
             effects.extend(open.show(&reply, thinking));
@@ -1638,6 +1739,7 @@ pub fn perform(
         Effect::Stream(_)
         | Effect::RenderFormulas(_)
         | Effect::StopFormulas
+        | Effect::PrepareTools(..)
         | Effect::RunTool(_)
         | Effect::EndStream(_)
         | Effect::AskResend { .. }

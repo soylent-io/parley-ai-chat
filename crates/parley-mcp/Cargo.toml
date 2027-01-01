@@ -1,0 +1,45 @@
+[package]
+name = "parley-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+futures.workspace = true
+parley-core.workspace = true
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "creation-flags", "job-object", "kill-on-drop", "process-group", "process-session"] }
+reqwest.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest", "reqwest"] }
+serde_json.workspace = true
+shell-words = "1"
+tokio = { workspace = true, features = ["io-util", "process"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing.workspace = true
+url.workspace = true
+which = "8"
+
+[target.'cfg(unix)'.dependencies]
+# The version process-wrap uses.
+nix = { version = "0.32", default-features = false, features = ["signal"] }
+
+[dev-dependencies]
+parley-core = { workspace = true, features = ["test-support"] }
+# The server side is only for the test server.
+rmcp = { workspace = true, features = ["server", "transport-io", "transport-streamable-http-server"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-std", "net", "rt-multi-thread", "signal", "test-util"] }
+wiremock.workspace = true
+
+# The server that the tests start; `cargo test` builds it with them.
+[[example]]
+name = "echo_server"
+path = "tests/bin/echo_server.rs"
+
+[lints]
+workspace = true

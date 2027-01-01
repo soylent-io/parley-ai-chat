@@ -1,0 +1,18 @@
+//! MCP servers: starts them, lists their tools and calls them.
+
+pub mod command_line;
+mod connection;
+mod content;
+mod import;
+mod manager;
+mod names;
+mod output;
+mod path;
+mod process;
+mod secrets;
+mod valid;
+
+pub use import::{ImportEntry, looks_secret, parse_import};
+pub use manager::{Event, Mcp, Pending, SearchPath, ServerStatus};
+pub use secrets::{SecretSource, Secrets};
+pub use valid::check;

@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 parley-core = { path = "crates/parley-core" }
+parley-mcp = { path = "crates/parley-mcp" }
 parley-pdf = { path = "crates/parley-pdf" }
 parley-platform = { path = "crates/parley-platform" }
 parley-providers = { path = "crates/parley-providers" }
@@ -38,12 +39,15 @@ interprocess = "2"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 keyring = "4"
 opener = { version = "0.9", features = ["reveal"] }
+percent-encoding = "2"
 # The version iced parses Markdown with.
 pulldown-cmark = { version = "0.12", default-features = false }
 raw-window-handle = "0.6"
 # Same major as genai, so its transport errors downcast.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "system-proxy"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+# Exact: its API still changes, and upgrades need the tests with both protocol versions.
+rmcp = { version = "=3.17.1", default-features = false }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

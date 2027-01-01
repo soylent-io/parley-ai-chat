@@ -1,9 +1,11 @@
 //! The tool calls of a reply: they run one by one after the step that asked for
 //! them, each only if the user allows it.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::FutureExt as _;
 use iced::Task;
 use parley_core::attachment;
 use parley_core::chat::{self, Decision, Next, Progress, ToolCall};
@@ -12,6 +14,7 @@ use parley_core::domain::{
     Attachment, AttachmentKind, Message as ChatMessage, MessageId, MessagePart, MessageStatus,
     ResultContent, Role, SessionId, ToolOutcome, Usage,
 };
+use parley_core::mcp::ToolOverrides;
 use parley_core::settings::Settings;
 use parley_core::store::{NewTurn, Store};
 use parley_core::tools::{Approval, ToolContent, ToolDef, ToolRegistry};
@@ -21,7 +24,7 @@ use crate::app::Message;
 
 /// Right after a card starts to ask, is moved or is uncovered, a click was meant for
 /// what was there before: perhaps the second one of a double click.
-pub(super) const TOO_EARLY: UnixMillis = 500;
+pub const TOO_EARLY: UnixMillis = 500;
 
 /// The step is complete and its calls run.
 pub(super) struct Calling {
@@ -110,14 +113,23 @@ pub enum CardState<'a> {
     Asking,
     Running(Duration),
     Ended(ToolOutcome, &'a [ResultContent]),
-    /// Nothing is known: Parley ended before.
-    NotRun,
+    /// Its result was lost, e.g. because Parley crashed: it may have run.
+    Unknown,
 }
 
 impl Chat {
-    /// Those the chat can use, whatever its model supports.
+    /// Those the chat can use, whatever its model supports: during a turn those of
+    /// the current step.
     pub fn tools(&self, session: SessionId) -> Arc<[ToolDef]> {
-        self.tools.tools(session)
+        let active = self
+            .replies
+            .get(&session)
+            .map(|reply| &reply.settings.tools);
+        let open = self.open.as_ref().filter(|open| open.id == session);
+        match active.or_else(|| open?.tool_choice()) {
+            Some(chosen) => self.tools.tools(chosen),
+            None => Arc::default(),
+        }
     }
 
     /// The turn at the end stopped after tool calls.
@@ -166,7 +178,7 @@ impl Chat {
                     Some(result) => CardState::Ended(result.outcome, result.content),
                     None => active
                         .and_then(|active| self.state_now(active, message.id, call.id))
-                        .unwrap_or(CardState::NotRun),
+                        .unwrap_or(CardState::Unknown),
                 };
                 Card {
                     id: call.id,
@@ -232,7 +244,7 @@ impl Chat {
             return vec![];
         };
         let now = self.clock.now();
-        let tools = self.tools.tools(session);
+        let tools = self.tools(session);
         let Some(active) = self.replies.get_mut(&session) else {
             return vec![];
         };
@@ -253,8 +265,8 @@ impl Chat {
             && allowed.id == call
             && decision == Decision::AlwaysAllow
         {
-            self.tools
-                .set_approval(&allowed.name, Approval::AlwaysAllow);
+            let ToolCall { name, origin, .. } = allowed;
+            self.tools.set_approval(name, origin, Approval::AlwaysAllow);
         }
         let mut effects = self.progressed(session, progress, vec![]);
         // The button took the focus.
@@ -269,7 +281,7 @@ impl Chat {
         call: &str,
         result: ToolResult,
     ) -> Vec<Effect> {
-        let tools = self.tools.tools(session);
+        let tools = self.tools(session);
         let ToolResult {
             content,
             files,
@@ -362,6 +374,24 @@ impl Chat {
     }
 }
 
+/// Finds out which tools there are. Aborting the task gives up.
+pub fn prepare_tools(
+    session: SessionId,
+    reply: MessageId,
+    chosen: ToolOverrides,
+    tools: Arc<dyn ToolRegistry>,
+) -> Task<Message> {
+    let prepared = async move {
+        let prepared = AssertUnwindSafe(tools.prepare(&chosen));
+        if prepared.catch_unwind().await.is_err() {
+            tracing::error!("preparing the tools panicked");
+        }
+    };
+    Task::perform(prepared, move |()| {
+        Message::ChatEvent(Event::ToolsReady(session, reply))
+    })
+}
+
 /// Runs the tool. Aborting the task cancels the call.
 pub fn run_tool(run: ToolRun, tools: Arc<dyn ToolRegistry>, store: Store) -> Task<Message> {
     let ToolRun {
@@ -369,15 +399,27 @@ pub fn run_tool(run: ToolRun, tools: Arc<dyn ToolRegistry>, store: Store) -> Tas
         reply,
         call,
     } = run;
-    let ToolCall { id, name, input } = call;
+    let ToolCall {
+        id,
+        name,
+        input,
+        origin,
+    } = call;
     let result = async move {
-        match tools.call(session, &name, input).await {
-            Ok(output) => stored(output.content, output.is_error, &store).await,
-            Err(error) => ToolResult {
-                content: vec![text(error.to_string())],
-                files: vec![],
-                is_error: true,
-            },
+        // A card must not wait forever for a call that will not end.
+        let called = AssertUnwindSafe(tools.call(session, &name, &origin, input));
+        let error = match called.catch_unwind().await {
+            Ok(Ok(output)) => return stored(output.content, output.is_error, &store).await,
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => {
+                tracing::error!(tool = name, "the call of a tool panicked");
+                "Parley failed while the tool was called. The tool may have run.".into()
+            }
+        };
+        ToolResult {
+            content: vec![text(error)],
+            files: vec![],
+            is_error: true,
         }
     };
     Task::perform(result, move |result| {

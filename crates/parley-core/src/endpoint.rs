@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{self, Settings};
+use crate::settings::Settings;
 
 /// Identifies an endpoint; also the account name of its key in the keychain.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -112,43 +112,6 @@ impl Settings {
             self.default_endpoint = self.endpoints.first().map(|e| e.id.clone());
         }
     }
-}
-
-/// Entries that [`lenient_list`] skips, e.g. of a newer version, unless `saved`
-/// has one with the same id.
-pub(crate) fn unusable(file: &toml::Table, saved: &[Endpoint]) -> Vec<toml::Value> {
-    let entries = file.get("endpoints").and_then(toml::Value::as_array);
-    let unusable = |entry: &&toml::Value| {
-        let id = entry.get("id").and_then(toml::Value::as_str);
-        let replaced = saved.iter().any(|e| Some(e.id.as_str()) == id);
-        !replaced && (*entry).clone().try_into::<Endpoint>().is_err()
-    };
-    entries
-        .into_iter()
-        .flatten()
-        .filter(unusable)
-        .cloned()
-        .collect()
-}
-
-/// Skips entries that cannot be read instead of failing the file.
-pub(crate) fn lenient_list<'de, D>(d: D) -> Result<Vec<Endpoint>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let entries: Vec<toml::Value> = settings::lenient(d)?;
-    let endpoints = entries
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            let endpoint = entry.try_into().ok();
-            if endpoint.is_none() {
-                // Not the error: it quotes values, perhaps a misplaced key.
-                tracing::warn!(index, "ignoring an unusable endpoint");
-            }
-            endpoint
-        });
-    Ok(endpoints.collect())
 }
 
 #[cfg(test)]

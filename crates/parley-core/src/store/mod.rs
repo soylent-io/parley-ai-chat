@@ -44,6 +44,7 @@ use crate::domain::{
     Session, SessionId, SessionSettings, Usage,
 };
 use crate::endpoint::EndpointId;
+use crate::mcp::{ServerId, ToolCache};
 use crate::model_list::ModelList;
 use crate::search::{Query, Span};
 use files::AttachmentFiles;
@@ -489,6 +490,20 @@ impl Store {
 
     pub fn delete_model_list(&self, endpoint: EndpointId) -> Reply<()> {
         self.run(move |s| s.delete_model_list(&endpoint))
+    }
+
+    /// What is known of the tools of all MCP servers.
+    pub fn tool_caches(&self) -> Reply<Vec<(ServerId, ToolCache)>> {
+        self.run(|s| s.tool_caches())
+    }
+
+    /// Replaces the server's.
+    pub fn save_tool_cache(&self, server: ServerId, cache: ToolCache) -> Reply<()> {
+        self.run(move |s| s.save_tool_cache(&server, &cache))
+    }
+
+    pub fn delete_tool_cache(&self, server: ServerId) -> Reply<()> {
+        self.run(move |s| s.delete_tool_cache(&server))
     }
 
     /// The file with the attachment's contents; read-only for callers.
