@@ -1,7 +1,7 @@
 //! A displayed formula: its picture, or its source until there is one.
 
 use iced::Widget;
-use iced::widget::{container, hover, row, sensor, space, text};
+use iced::widget::{container, hover, row, sensor, text};
 use iced::{Alignment, Element, Font, Length, Padding};
 use parley_core::domain::MessageId;
 use parley_typst::math::MathError;
@@ -28,24 +28,20 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let picture = formulas.picture(formula);
     let has_picture = picture.is_some();
-    let content = match (picture, formula.known) {
-        (Some(picture), _) => {
+    // The size stays known when the picture is no longer kept: the rest stays where it is.
+    let size = picture.map(|picture| Ok(picture.size)).or(formula.known);
+    let content = match size {
+        Some(Ok(size)) => {
             let picture = selectable::Picture::new(
-                picture.svg.clone(),
-                picture.size,
+                picture.map(|picture| picture.svg.clone()),
+                size,
                 &formula.raw,
                 STYLE.chat_text_size * LINE_HEIGHT,
             );
             centered(container(picture).padding([MARGIN, 0.0]))
         }
-        // It was shown before: the rest stays where it is.
-        (None, Some(Ok((_, height)))) => {
-            #[allow(clippy::cast_precision_loss)]
-            let height = height as f32 + 2.0 * MARGIN;
-            centered(space().height(height))
-        }
-        (None, Some(Err(error))) => failed(&formula.source, error),
-        (None, None) => source(&formula.source).boxed(),
+        Some(Err(error)) => failed(formula, error),
+        None => source(&formula.source).copied_as(&formula.raw).boxed(),
     };
     let copy = icon_button_with(icons::COPY, "Copy LaTeX", || {
         Message::Chat(Action::Copy(formula.source.to_string()))
@@ -79,14 +75,15 @@ fn centered<'a>(content: impl Widget<Message> + 'a) -> Element<'a, Message> {
         .boxed()
 }
 
-fn failed(source: &str, error: MathError) -> Element<'_, Message> {
+fn failed(formula: &Formula, error: MathError) -> Element<'_, Message> {
     let mark = text("!")
         .size(STYLE.chat_text_size)
         .style(text::danger)
         .line_height(LINE_HEIGHT);
     let mark = with_hint(mark, reason(error));
+    let source = code(&formula.source).copied_as(&formula.raw);
     let source = container(
-        row![container(code(source)).width(Length::Fill), mark]
+        row![container(source).width(Length::Fill), mark]
             .align_y(Alignment::Start)
             .spacing(STYLE.spacing),
     );
