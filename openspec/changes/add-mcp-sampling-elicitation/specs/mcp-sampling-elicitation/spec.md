@@ -25,7 +25,7 @@ Only capabilities enabled for a server SHALL be declared to it, and other reques
 - **THEN** the call ends with the error and is not retried
 
 ### Requirement: Where requests appear
-A request SHALL appear on the tool card, resource picker or prompt sheet that triggered it, and otherwise in a "Server requests" sheet, always naming the server. When the window is closed the request SHALL wait until it is opened, and on macOS the Dock icon SHALL ask for attention. An update SHALL NOT restart the app while a request is open.
+A request SHALL appear on the tool card that triggered it, and otherwise, also for a resource read or a prompt run, in a "Server requests" sheet over the window, always naming the server. When the window is closed the request SHALL wait until it is opened, and on macOS the Dock icon SHALL ask for attention. An update SHALL NOT restart the app while a request is open.
 
 #### Scenario: Request outside a chat
 - **WHEN** a server with no running call sends an elicitation request

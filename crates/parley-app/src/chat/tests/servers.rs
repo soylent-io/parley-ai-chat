@@ -31,7 +31,7 @@ impl Fixture {
         self.answer_calls(&[(name, input)]);
     }
 
-    fn asks(&self) -> bool {
+    pub fn asks(&self) -> bool {
         self.finds("Run the command of “Local”?")
     }
 }
@@ -44,7 +44,7 @@ pub fn http(name: &str, url: String) -> McpServer {
     McpServer::new(name, transport)
 }
 
-fn local() -> McpServer {
+pub fn local() -> McpServer {
     let transport = Transport::Stdio {
         command: "parley-no-such-command".into(),
         args: vec![],

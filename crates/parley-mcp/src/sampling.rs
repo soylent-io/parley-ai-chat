@@ -108,7 +108,7 @@ impl SamplingRequest {
                     }
                     Some("image") => {
                         let media_type = text("mimeType")?;
-                        let image = content::decoded(media_type, text("data")?, images);
+                        let image = content::decoded(text("data")?, media_type, images);
                         images += 1;
                         SamplingPart::Image {
                             media_type: media_type.to_owned(),

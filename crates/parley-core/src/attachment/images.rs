@@ -113,7 +113,7 @@ pub async fn decode_scaled(bytes: Arc<Vec<u8>>, max_edge: u32) -> Option<RgbaIma
     spawn_blocking(load).await.ok().flatten()
 }
 
-fn scaled(bytes: &[u8], max_edge: u32) -> Option<RgbaImage> {
+pub(super) fn scaled(bytes: &[u8], max_edge: u32) -> Option<RgbaImage> {
     let format = image::guess_format(bytes).ok()?;
     let (mut image, orientation) = decode(bytes, format).ok()?;
     if exceeds(&image, max_edge) {

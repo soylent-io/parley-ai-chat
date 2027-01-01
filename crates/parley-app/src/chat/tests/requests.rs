@@ -16,6 +16,7 @@ use wiremock::MockServer;
 use super::servers::http;
 use super::updates::REPLY;
 use super::*;
+use crate::chat::SheetAction;
 use crate::requests::{Action as Act, Effect as RequestEffect, Message as RequestMessage};
 use crate::servers;
 use crate::shortcut::Shortcut;
@@ -435,6 +436,25 @@ async fn requests_without_a_chat_cover_the_window() {
     let refused = InputAnswer::Refused("User rejected sampling request".into());
     assert_eq!(f.answers()[1], (2, refused));
     assert!(!f.finds(SHEET));
+}
+
+/// As for a read or the run of a prompt, which have no chat.
+#[tokio::test]
+async fn what_is_below_a_request_stays() {
+    let mut f = without_chat().await;
+    f.act(Action::Sheet(SheetAction::Open));
+    assert!(f.open().sheet.is_some());
+    f.asks_for(1, form_kind());
+    f.clock.advance(TOO_EARLY);
+    let escape = Message::Shortcut(f.window, Shortcut::Escape);
+    f.send(escape.clone());
+    assert_eq!(f.answers(), [(1, InputAnswer::Cancelled)]);
+    // Pressed twice.
+    f.send(escape.clone());
+    assert!(f.open().sheet.is_some());
+    f.clock.advance(TOO_EARLY);
+    f.send(escape);
+    assert!(f.open().sheet.is_none());
 }
 
 #[tokio::test]

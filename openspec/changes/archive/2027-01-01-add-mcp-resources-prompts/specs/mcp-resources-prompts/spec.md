@@ -7,7 +7,7 @@ Lets the user add MCP server resources to a message as context and run MCP serve
 ## ADDED Requirements
 
 ### Requirement: Browse resources
-The composer SHALL offer "Add context", listing the resources and resource templates of the servers enabled for the session, with a filter. Opening a stopped server SHALL start it, subject to change 18's command confirmation.
+The composer SHALL offer "Add context", listing the resources and resource templates of the servers enabled for the session, with a filter. Opening a stopped server SHALL start it, subject to the command confirmation of MCP servers.
 
 #### Scenario: Browse a server
 - **WHEN** the user opens "Add context" and selects a running server with 3 resources and 1 template

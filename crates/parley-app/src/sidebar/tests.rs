@@ -201,7 +201,7 @@ impl Fixture {
 async fn add_message(store: &Store, session: SessionId) {
     let message = NewMessage {
         role: Role::User,
-        parts: vec![MessagePart::Text { text: "hi".into() }],
+        parts: vec![MessagePart::text("hi")],
         attachments: vec![],
         status: MessageStatus::Complete,
         model: None,

@@ -96,6 +96,7 @@ async fn check_tools(protocol: &dyn ChatProtocol, model: &str, reasoning: Option
         let calls = reply.tool_calls();
         let results: Vec<_> = calls
             .map(|call| MessagePart::ToolResult {
+                resources: vec![],
                 tool_use_id: call.id.to_owned(),
                 content: vec![ResultContent::Text {
                     text: "marzipan".into(),

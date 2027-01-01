@@ -4,92 +4,169 @@ use std::fmt::Write as _;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
+use parley_core::domain::ResourceRef;
+use parley_core::mcp::ServerId;
 use parley_core::tools::{ToolContent, ToolOutput};
-use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
+use rmcp::model::{CallToolResult, ContentBlock, Resource, ResourceContents};
+
+use crate::resources::{are_short, file_name};
 
 /// Of all text of a result, in bytes.
 const MAX_TEXT: usize = 100 * 1024;
 const MAX_IMAGE: usize = 5 * 1024 * 1024;
 const MAX_IMAGES: usize = 5;
+/// More, and those with very long URIs or names, are not listed, only in the text.
+const MAX_RESOURCES: usize = 100;
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-pub fn output(result: CallToolResult) -> ToolOutput {
+pub const AUDIO: &str = "[audio omitted]";
+pub const UNKNOWN: &str = "[unknown content omitted]";
+pub const UNKNOWN_RESOURCE: &str = "[resource omitted]";
+
+pub fn link(to: &Resource) -> String {
+    format!("Resource: {} {}", to.name, to.uri)
+}
+
+pub fn omitted_blob(uri: &str) -> String {
+    format!("[binary resource {uri} omitted]")
+}
+
+pub fn output(result: CallToolResult, server: &ServerId) -> ToolOutput {
     let mut content = Vec::new();
+    let mut resources = Vec::new();
     let mut images = 0;
+    let mut image = |data: &str, media_type: String| {
+        let bytes = decoded(data, &media_type, images)?;
+        images += 1;
+        Ok::<_, String>(ToolContent::Image { media_type, bytes })
+    };
     for block in result.content {
+        let mut refer = |uri: &str, name: Option<String>, mime_type: Option<String>, embedded| {
+            let optional = [&name, &mime_type].into_iter().flatten();
+            let labels = optional.map(String::as_str).chain([uri]);
+            if resources.len() == MAX_RESOURCES || !are_short(labels) {
+                return;
+            }
+            resources.push(ResourceRef {
+                server_id: server.clone(),
+                uri: uri.to_owned(),
+                name: name.unwrap_or_else(|| file_name(uri, "")),
+                mime_type,
+                embedded,
+            });
+        };
+        let place = Some(content.len());
         content.push(match block {
             ContentBlock::Text(text) => ToolContent::Text(text.text),
-            ContentBlock::Image(image) => match decoded(&image.mime_type, &image.data, images) {
-                Ok(bytes) => {
-                    images += 1;
-                    ToolContent::Image {
-                        media_type: image.mime_type,
-                        bytes,
-                    }
-                }
-                Err(reason) => ToolContent::Text(format!("[image omitted: {reason}]")),
-            },
-            ContentBlock::Audio(_) => ToolContent::Text("[audio omitted]".into()),
+            ContentBlock::Image(block) => image(&block.data, block.mime_type)
+                .unwrap_or_else(|reason| ToolContent::Text(format!("[image omitted: {reason}]"))),
+            ContentBlock::Audio(_) => ToolContent::Text(AUDIO.into()),
             ContentBlock::ResourceLink(link) => {
-                ToolContent::Text(format!("Resource: {} {}", link.name, link.uri))
+                let text = self::link(&link);
+                refer(&link.uri, Some(link.name), link.mime_type, None);
+                ToolContent::Text(text)
             }
-            ContentBlock::Resource(resource) => ToolContent::Text(match resource.resource {
-                ResourceContents::TextResourceContents { uri, text, .. } => {
-                    format!("Resource {uri}:\n{text}")
+            ContentBlock::Resource(resource) => match resource.resource {
+                ResourceContents::TextResourceContents {
+                    uri,
+                    mime_type,
+                    text,
+                    ..
+                } => {
+                    refer(&uri, None, mime_type, place);
+                    ToolContent::Text(format!("{}{text}", ResourceRef::heading(&uri)))
                 }
-                ResourceContents::BlobResourceContents { uri, .. } => {
-                    format!("[binary resource {uri} omitted]")
+                ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type,
+                    blob,
+                    ..
+                } => {
+                    let image = image(&blob, mime_type.clone().unwrap_or_default()).ok();
+                    refer(&uri, None, mime_type, place.filter(|_| image.is_some()));
+                    image.unwrap_or_else(|| ToolContent::Text(omitted_blob(&uri)))
                 }
-                _ => "[resource omitted]".into(),
-            }),
-            _ => ToolContent::Text("[unknown content omitted]".into()),
+                _ => ToolContent::Text(UNKNOWN_RESOURCE.into()),
+            },
+            _ => ToolContent::Text(UNKNOWN.into()),
         });
     }
     if let Some(structured) = result.structured_content.filter(|_| content.is_empty()) {
         content.push(ToolContent::Text(structured.to_string()));
     }
+    let (content, places) = truncated(content);
+    for resource in &mut resources {
+        let place = resource.embedded.and_then(|place| places[place]);
+        // Nothing of a text may be left.
+        let has_it = |place: &usize| match &content[*place] {
+            ToolContent::Text(text) => text.starts_with(&ResourceRef::heading(&resource.uri)),
+            ToolContent::Image { .. } => true,
+        };
+        resource.embedded = place.filter(has_it);
+    }
     ToolOutput {
-        content: truncated(content),
+        content,
         is_error: result.is_error.unwrap_or(false),
+        resources,
     }
 }
 
 /// `before`: the number of images so far. The error is the reason to leave it out.
-pub fn decoded(media_type: &str, data: &str, before: usize) -> Result<Vec<u8>, String> {
+pub fn decoded(data: &str, media_type: &str, before: usize) -> Result<Vec<u8>, String> {
     if before == MAX_IMAGES {
         return Err(format!("more than {MAX_IMAGES} images"));
     }
     if !IMAGE_TYPES.contains(&media_type) {
         return Err("unsupported format".into());
     }
-    if data.len() / 4 * 3 > MAX_IMAGE + 2 {
-        return Err("larger than 5 MB".into());
-    }
+    base64(data, MAX_IMAGE).map_err(|error| {
+        match error {
+            Undecoded::TooLarge => "larger than 5 MB",
+            Undecoded::Invalid => "invalid data",
+        }
+        .into()
+    })
+}
+
+pub enum Undecoded {
+    TooLarge,
+    Invalid,
+}
+
+/// At most `max` bytes, with or without padding.
+pub fn base64(data: &str, max: usize) -> Result<Vec<u8>, Undecoded> {
     let data = data.trim();
+    if data.len() / 4 * 3 > max + 2 {
+        return Err(Undecoded::TooLarge);
+    }
     let bytes = STANDARD
         .decode(data)
         .or_else(|_| STANDARD_NO_PAD.decode(data));
-    let bytes = bytes.map_err(|_| "invalid data".to_owned())?;
-    if bytes.len() > MAX_IMAGE {
-        return Err("larger than 5 MB".into());
+    let bytes = bytes.map_err(|_| Undecoded::Invalid)?;
+    if bytes.len() > max {
+        return Err(Undecoded::TooLarge);
     }
     Ok(bytes)
 }
 
 /// Cuts the text where all of it together is too long, and says so once.
-fn truncated(content: Vec<ToolContent>) -> Vec<ToolContent> {
+/// Also where each part is now, if it was kept.
+fn truncated(content: Vec<ToolContent>) -> (Vec<ToolContent>, Vec<Option<usize>>) {
     let mut room = MAX_TEXT;
     let mut left_out = 0;
     let mut kept = Vec::new();
+    let mut places = Vec::new();
     // Where the note goes: after the last text that was kept.
     let mut last_text = None;
     for part in content {
         let ToolContent::Text(mut text) = part else {
+            places.push(Some(kept.len()));
             kept.push(part);
             continue;
         };
         if left_out > 0 {
             left_out += text.chars().count();
+            places.push(None);
             continue;
         }
         if text.len() > room {
@@ -99,6 +176,7 @@ fn truncated(content: Vec<ToolContent>) -> Vec<ToolContent> {
         }
         room -= text.len();
         last_text = Some(kept.len());
+        places.push(last_text);
         kept.push(ToolContent::Text(text));
     }
     if left_out > 0
@@ -106,7 +184,7 @@ fn truncated(content: Vec<ToolContent>) -> Vec<ToolContent> {
     {
         let _ = write!(text, "\n[Truncated: {left_out} more characters]");
     }
-    kept
+    (kept, places)
 }
 
 #[cfg(test)]
@@ -121,11 +199,51 @@ mod tests {
             ToolContent::Text(text) => text,
             ToolContent::Image { media_type, bytes } => format!("{media_type} {}", bytes.len()),
         };
-        output(result).content.into_iter().map(text).collect()
+        output(result, &"s".into())
+            .content
+            .into_iter()
+            .map(text)
+            .collect()
     }
 
     fn image(data: &str, media_type: &str) -> ContentBlock {
         ContentBlock::image(data, media_type)
+    }
+
+    /// Images stay when texts before them are left out.
+    #[test]
+    fn places_follow_what_is_left_out() {
+        let embedded =
+            |uri: &str, text: &str| ContentBlock::resource(ResourceContents::text(text, uri));
+        let blob = |uri: &str| {
+            ContentBlock::resource(ResourceContents::BlobResourceContents {
+                uri: uri.into(),
+                mime_type: Some("image/png".into()),
+                blob: "AAAA".into(),
+                meta: None,
+            })
+        };
+        let long = "x".repeat(MAX_TEXT + 1);
+        let blocks = vec![
+            embedded("a:cut", &long),
+            embedded("a:gone", "b"),
+            blob("a:1"),
+            blob("a:2"),
+        ];
+        let output = output(CallToolResult::success(blocks), &"s".into());
+        let places = output.resources.iter().map(|r| (&*r.uri, r.embedded));
+        let expected = [
+            ("a:cut", Some(0)),
+            ("a:gone", None),
+            ("a:1", Some(1)),
+            ("a:2", Some(2)),
+        ];
+        assert_eq!(places.collect::<Vec<_>>(), expected);
+        let result = CallToolResult::success(vec![embedded(&long, "b")]);
+        assert_eq!(super::output(result, &"s".into()).resources, []);
+        let many = vec![blob("a:1"); MAX_RESOURCES + 1];
+        let output = super::output(CallToolResult::success(many), &"s".into());
+        assert_eq!(output.resources.len(), MAX_RESOURCES);
     }
 
     #[test]
@@ -172,6 +290,43 @@ mod tests {
     }
 
     #[test]
+    fn resources_are_kept_for_display() {
+        let blob = |blob: &str, mime_type: Option<&str>| ResourceContents::BlobResourceContents {
+            uri: "file:///x/b".into(),
+            mime_type: mime_type.map(str::to_owned),
+            blob: blob.into(),
+            meta: None,
+        };
+        let link = Resource::new("https://h/c", "see").with_mime_type("text/html");
+        let blocks = vec![
+            ContentBlock::text("first"),
+            ContentBlock::ResourceLink(link),
+            ContentBlock::resource(ResourceContents::text("in", "file:///a")),
+            ContentBlock::resource(blob("AAAA", Some("image/png"))),
+            ContentBlock::resource(blob("AAAA", None)),
+            ContentBlock::text("x".repeat(MAX_TEXT)),
+            // Its text is dropped.
+            ContentBlock::resource(ResourceContents::text("in", "file:///d")),
+        ];
+        let output = output(CallToolResult::success(blocks), &"s".into());
+        let resources = output.resources.iter().map(|resource| {
+            let (name, mime_type) = (&*resource.name, resource.mime_type.as_deref());
+            (&*resource.uri, name, mime_type, resource.embedded)
+        });
+        assert_eq!(
+            resources.collect::<Vec<_>>(),
+            [
+                ("https://h/c", "see", Some("text/html"), None),
+                ("file:///a", "a", Some("text/plain"), Some(2)),
+                ("file:///x/b", "b", Some("image/png"), Some(3)),
+                ("file:///x/b", "b", None, None),
+                ("file:///d", "d", Some("text/plain"), None),
+            ]
+        );
+        assert!(matches!(output.content[3], ToolContent::Image { .. }));
+    }
+
+    #[test]
     fn only_some_images_are_kept() {
         let images = vec![image("AAAA", "image/png"); MAX_IMAGES + 1];
         let texts = texts(CallToolResult::success(images));
@@ -190,9 +345,11 @@ mod tests {
 
     #[test]
     fn errors_stay_errors() {
-        let failed = output(CallToolResult::error(vec![ContentBlock::text("no")]));
+        let server = "s".into();
+        let no = CallToolResult::error(vec![ContentBlock::text("no")]);
+        let failed = output(no, &server);
         assert!(failed.is_error);
-        assert!(!output(CallToolResult::success(vec![])).is_error);
+        assert!(!output(CallToolResult::success(vec![]), &server).is_error);
     }
 
     #[test]

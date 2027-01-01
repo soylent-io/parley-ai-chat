@@ -12,12 +12,12 @@ use parley_core::chat::{self, Decision, Next, Progress, ToolCall};
 use parley_core::clock::UnixMillis;
 use parley_core::domain::{
     Attachment, AttachmentKind, Message as ChatMessage, MessageId, MessagePart, MessageStatus,
-    ResultContent, Role, SessionId, ToolInput, ToolOutcome, Usage,
+    ResourceRef, ResultContent, Role, SessionId, ToolInput, ToolOutcome, Usage,
 };
 use parley_core::mcp::ToolOverrides;
 use parley_core::settings::Settings;
 use parley_core::store::{NewTurn, Store};
-use parley_core::tools::{Approval, ToolContent, ToolDef, ToolRegistry};
+use parley_core::tools::{Approval, ToolContent, ToolDef, ToolOutput, ToolRegistry};
 
 use super::{ActiveReply, Chat, Effect, Event, OpenChat, State, Turn};
 use crate::app::Message;
@@ -86,6 +86,7 @@ pub struct ToolResult {
     pub content: Vec<ResultContent>,
     /// Those in `content`.
     pub files: Vec<Attachment>,
+    pub resources: Vec<ResourceRef>,
     pub is_error: bool,
 }
 
@@ -108,6 +109,8 @@ pub struct Card<'a> {
     pub state: CardState<'a>,
     /// What its server asked for.
     pub inputs: &'a [ToolInput],
+    /// What the result has or refers to.
+    pub resources: &'a [ResourceRef],
 }
 
 #[derive(Debug, PartialEq)]
@@ -195,6 +198,7 @@ impl Chat {
                     name: shown_name(call.name),
                     state,
                     inputs,
+                    resources: result.map_or(&[], |result| result.resources),
                 }
             })
             .collect();
@@ -211,6 +215,7 @@ impl Chat {
                 name: shown_name(name),
                 state: CardState::Writing,
                 inputs: &[],
+                resources: &[],
             }));
         }
         cards
@@ -335,6 +340,7 @@ impl Chat {
         let ToolResult {
             content,
             files,
+            resources,
             is_error,
         } = result;
         let progress = match self.replies.get_mut(&session) {
@@ -342,7 +348,7 @@ impl Chat {
                 state: State::Calling(calling),
                 calls,
                 ..
-            }) if calling.reply == reply => calls.ran(call, content, is_error, &tools),
+            }) if calling.reply == reply => calls.ran(call, content, resources, is_error, &tools),
             _ => None,
         };
         match progress {
@@ -459,7 +465,7 @@ pub fn run_tool(run: ToolRun, tools: Arc<dyn ToolRegistry>, store: Store) -> Tas
         // A card must not wait forever for a call that will not end.
         let called = AssertUnwindSafe(tools.call(session, &name, &origin, input));
         let error = match called.catch_unwind().await {
-            Ok(Ok(output)) => return stored(output.content, output.is_error, &store).await,
+            Ok(Ok(output)) => return stored(output, &store).await,
             Ok(Err(error)) => error.to_string(),
             Err(_) => {
                 tracing::error!(tool = name, "the call of a tool panicked");
@@ -469,6 +475,7 @@ pub fn run_tool(run: ToolRun, tools: Arc<dyn ToolRegistry>, store: Store) -> Tas
         ToolResult {
             content: vec![text(error)],
             files: vec![],
+            resources: vec![],
             is_error: true,
         }
     };
@@ -482,9 +489,9 @@ fn text(text: String) -> ResultContent {
 }
 
 /// Stores the images like attached ones.
-async fn stored(parts: Vec<ToolContent>, is_error: bool, store: &Store) -> ToolResult {
+async fn stored(output: ToolOutput, store: &Store) -> ToolResult {
     let (mut content, mut files) = (Vec::new(), Vec::new());
-    for part in parts {
+    for part in output.content {
         let (media_type, bytes) = match part {
             ToolContent::Text(part) => {
                 content.push(text(part));
@@ -495,14 +502,14 @@ async fn stored(parts: Vec<ToolContent>, is_error: bool, store: &Store) -> ToolR
         let name = format!("image-{}", files.len() + 1);
         let stored = attachment::ingest_bytes(store, bytes, name, Some(media_type)).await;
         content.push(match stored {
-            Ok(pending) if pending.attachment.kind == AttachmentKind::Image => {
-                let id = pending.attachment.id;
-                files.push(pending.attachment);
+            Ok(file) if file.kind == AttachmentKind::Image => {
+                let id = file.id;
+                files.push(file);
                 ResultContent::Attachment { id }
             }
-            Ok(pending) => {
+            Ok(file) => {
                 // Left over files are removed at a later start.
-                let _ = store.discard_attachments(vec![pending.attachment.id]).await;
+                let _ = store.discard_attachments(vec![file.id]).await;
                 text("(The tool returned an image that is none.)".into())
             }
             Err(error) => text(format!("(The tool returned an image. {error})")),
@@ -511,6 +518,7 @@ async fn stored(parts: Vec<ToolContent>, is_error: bool, store: &Store) -> ToolR
     ToolResult {
         content,
         files,
-        is_error,
+        resources: output.resources,
+        is_error: output.is_error,
     }
 }

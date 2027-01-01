@@ -250,6 +250,7 @@ async fn attachments_are_kept_unless_removed() {
                 file_name: name.into(),
                 media_type: "text/plain".into(),
                 kind: AttachmentKind::Text,
+                source: None,
             };
             let source = AttachmentSource::Bytes(name.into());
             let attachment = store.add_attachment(source, info).await.unwrap();

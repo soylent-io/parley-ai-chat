@@ -6,11 +6,13 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::future::try_join_all;
+use parley_core::attachment::Item;
 use parley_core::domain::SessionId;
 use parley_core::mcp::{EnvVar, McpServer, McpTool, ServerId, ToolCache, Transport};
 use parley_core::net::is_local;
@@ -19,16 +21,18 @@ use parley_core::text::shortened;
 use parley_core::tools::{ToolError, ToolOutput};
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::{
-    CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotification,
-    CancelledNotificationParam, ClientCapabilities, ClientConfig, ClientRequest, CustomRequest,
-    CustomResult, ElicitRequestParams, ElicitResult, ErrorCode, Implementation,
-    ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, ServerResult,
-    SubscriptionFilter,
+    ArgumentInfo, CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotification,
+    CancelledNotificationParam, ClientCapabilities, ClientConfig, ClientRequest,
+    CompleteRequestParams, CompletionContext, CustomRequest, CustomResult, ElicitRequestParams,
+    ElicitResult, ErrorCode, GetPromptRequest, GetPromptRequestParams, Implementation,
+    PaginatedRequestParams, ProgressNotificationParam, ProgressToken, ProtocolVersion,
+    ReadResourceRequest, ReadResourceRequestParams, Reference, RequestId, ServerCapabilities,
+    ServerNotification, ServerResult, SubscriptionFilter,
 };
 use rmcp::service::{
-    ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _, NotificationContext, Peer,
-    PeerRequestOptions, RequestContext, RunningService, RunningServiceCancellationToken,
-    ServiceError,
+    ClientCacheConfig, ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _,
+    NotificationContext, Peer, PeerRequestOptions, RequestContext, RunningService,
+    RunningServiceCancellationToken, ServiceError,
 };
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransportConfig, StreamableHttpError,
@@ -40,7 +44,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, OnceCell, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
@@ -48,6 +52,7 @@ use tokio_util::sync::CancellationToken;
 use crate::input::{self, Broker, ELICITATION, InputAnswer, SAMPLING, Scope};
 use crate::output::Output;
 use crate::process::{Command, Process};
+use crate::resources::{self, Completed, Completion, Listed, Prompt, PromptMessage, Resources};
 use crate::secrets::Secrets;
 use crate::{content, path};
 
@@ -59,10 +64,13 @@ const LISTEN_AGAIN: Duration = Duration::from_secs(30);
 const MAX_ERROR: usize = 500;
 /// As in the examples of the specification.
 const REFUSED_BY_USER: ErrorCode = ErrorCode(-1);
-/// How often a call is made again with what its server asked for.
+/// How often a request is made again with what its server asked for.
 const MAX_ROUNDS: usize = 10;
-/// Before a call is made again although the server asked for nothing.
+/// Before it is made again although the server asked for nothing.
 const ROUND_PAUSE: Duration = Duration::from_millis(250);
+/// Of each list of resources or prompts.
+const MAX_PAGES: usize = 10;
+const NOT_UNDERSTOOD: &str = "The server gave an answer that Parley does not understand";
 /// For errors after which nobody knows.
 const MAY_HAVE_RUN: &str = "The tool may have run.";
 pub(crate) const AUTH_REQUIRED: &str = "Authentication required";
@@ -118,14 +126,105 @@ pub(crate) trait Call: Send + Sync {
         input: Value,
         limit: Duration,
     ) -> Result<ToolOutput, ToolError>;
+
+    /// What it says it has.
+    fn offers(&self) -> Offers;
+
+    /// Known ones without asking again. Like the following, `limit` is for all of it,
+    /// and errors are for the user, without the server's name.
+    async fn resources(&self, limit: Duration) -> Result<Arc<Resources>, String>;
+    async fn prompts(&self, limit: Duration) -> Result<Arc<Listed<Prompt>>, String>;
+    /// Nothing if the server cannot do it.
+    async fn complete(&self, what: Completion, limit: Duration) -> Result<Vec<String>, String>;
+    /// `name`: of the resource. Each of its contents, or why it cannot be used.
+    async fn read(
+        &self,
+        uri: String,
+        name: &str,
+        limit: Duration,
+    ) -> Result<Vec<Result<Item, String>>, String>;
+    async fn prompt(
+        &self,
+        name: String,
+        arguments: Vec<(String, String)>,
+        limit: Duration,
+    ) -> Result<Vec<PromptMessage>, String>;
 }
 
-/// Our side: it hears of changed tools and asks the user for the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Offers {
+    pub resources: bool,
+    pub prompts: bool,
+    pub completions: bool,
+}
+
+/// What a server lists, until that changes.
+struct Known<T>(Mutex<Arc<OnceCell<Arc<T>>>>);
+
+impl<T> Default for Known<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T> Known<T> {
+    fn cell(&self) -> MutexGuard<'_, Arc<OnceCell<Arc<T>>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What is being listed now may be outdated already: it goes to the old cell.
+    fn clear(&self) {
+        *self.cell() = Arc::default();
+    }
+
+    /// The known ones, or what `list` gives. `is_told`: of changes.
+    async fn get(
+        &self,
+        is_told: bool,
+        list: impl Future<Output = Result<T, String>>,
+    ) -> Result<Arc<T>, String> {
+        if !is_told {
+            self.clear();
+        }
+        let cell = self.cell().clone();
+        let listed = cell.get_or_try_init(|| async { Ok(Arc::new(list.await?)) });
+        listed.await.cloned()
+    }
+}
+
+/// Filled when the user looks at them.
+#[derive(Default)]
+struct Lists {
+    /// The server refused to tell of changes.
+    is_untold: AtomicBool,
+    resources: Known<Resources>,
+    prompts: Known<Listed<Prompt>>,
+}
+
+/// Our side: it hears of changed lists and asks the user for the server.
 #[derive(Clone)]
 struct Client {
     tools_changed: Arc<Notify>,
+    lists: Arc<Lists>,
     capabilities: ClientCapabilities,
     desk: Arc<Desk>,
+}
+
+impl Client {
+    fn changed(&self, list: List) {
+        match list {
+            List::Tools => self.tools_changed.notify_one(),
+            List::Resources => self.lists.resources.clear(),
+            List::Prompts => self.lists.prompts.clear(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum List {
+    Tools,
+    Resources,
+    Prompts,
 }
 
 impl ClientHandler for Client {
@@ -180,7 +279,15 @@ impl ClientHandler for Client {
     }
 
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        self.tools_changed.notify_one();
+        self.changed(List::Tools);
+    }
+
+    async fn on_resource_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        self.changed(List::Resources);
+    }
+
+    async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        self.changed(List::Prompts);
     }
 }
 
@@ -195,7 +302,7 @@ struct Desk {
     /// The process closed its output. `rmcp` ends the connection later: it waits for
     /// the answers.
     hung_up: Mutex<CancellationToken>,
-    /// The calls that run.
+    /// The calls, reads and prompts that run.
     scopes: Mutex<Vec<Arc<Scope>>>,
     /// Requests of an older server that wait for an answer. Meanwhile the server
     /// cannot go on with its calls.
@@ -366,10 +473,10 @@ impl Connection {
         let desk = Arc::new(Desk::new(server.id.clone(), broker.clone()));
         let client = Client {
             tools_changed: Arc::default(),
+            lists: Arc::default(),
             capabilities: input::capabilities(server.offers()),
             desk: desk.clone(),
         };
-        let tools_changed = client.tools_changed.clone();
         let attempt = async |mode| match &server.transport {
             Transport::Stdio {
                 command,
@@ -434,15 +541,19 @@ impl Connection {
             peer: service.peer().clone(),
             secrets,
             desk,
+            lists: client.lists.clone(),
         };
+        // Its old answers would look like the current ones.
+        let uncached = ClientCacheConfig::disabled();
+        caller.peer.set_response_cache_config(uncached).await;
         let on_end = ended.clone().drop_guard();
         let info = caller.peer.peer_info();
         let is_older = info.is_some_and(|info| info.protocol_version.has_initialize());
-        let listener = tokio::spawn(listen(caller.peer.clone(), tools_changed.clone()));
+        let listener = tokio::spawn(listen(caller.peer.clone(), client.clone()));
         Ok(Self {
             caller: Arc::new(caller),
             identity: server.identity(),
-            tools_changed,
+            tools_changed: client.tools_changed,
             close: Some(service.cancellation_token()),
             service: tokio::spawn(async move {
                 let _ended = on_end;
@@ -537,27 +648,42 @@ impl Drop for Connection {
     }
 }
 
-/// Newer servers tell of changed tools only if asked.
-async fn listen(peer: Peer<RoleClient>, tools_changed: Arc<Notify>) {
-    let tells = peer.peer_info().is_some_and(|info| {
-        let tools = info.capabilities.tools.as_ref();
-        !info.protocol_version.has_initialize()
-            && tools.is_some_and(|tools| tools.list_changed == Some(true))
-    });
-    if !tells {
+/// Newer servers tell of changed lists only if asked.
+async fn listen(peer: Peer<RoleClient>, client: Client) {
+    let Some(info) = peer
+        .peer_info()
+        .filter(|i| !i.protocol_version.has_initialize())
+    else {
+        return;
+    };
+    let filter = SubscriptionFilter::builder()
+        .tools_list_changed()
+        .prompts_list_changed()
+        .resources_list_changed()
+        .build()
+        .supported_by(&info.capabilities);
+    if filter == SubscriptionFilter::default() {
         return;
     }
     loop {
-        let filter = SubscriptionFilter::builder().tools_list_changed().build();
-        match peer.listen(filter).await {
+        match peer.listen(filter.clone()).await {
             Ok(mut changes) => {
-                while let Ok(Some(_)) = changes.next().await {
-                    tools_changed.notify_one();
+                // What changed before is not told.
+                client.changed(List::Resources);
+                client.changed(List::Prompts);
+                while let Ok(Some(change)) = changes.next().await {
+                    client.changed(match change {
+                        ServerNotification::ToolListChangedNotification(_) => List::Tools,
+                        ServerNotification::ResourceListChangedNotification(_) => List::Resources,
+                        ServerNotification::PromptListChangedNotification(_) => List::Prompts,
+                        _ => continue,
+                    });
                 }
             }
             Err(error) => {
-                tracing::debug!(target: "mcp", %error, "no news of changed tools");
+                tracing::debug!(target: "mcp", %error, "no news of changed lists");
                 if matches!(error, ServiceError::McpError(_)) {
+                    client.lists.is_untold.store(true, Ordering::Relaxed);
                     return;
                 }
             }
@@ -766,11 +892,12 @@ fn collect_branches<'a>(
     }
 }
 
-/// Calls the tools of a server.
+/// Calls the tools of a server and reads its resources and prompts.
 struct Caller {
     peer: Peer<RoleClient>,
     secrets: Secrets,
     desk: Arc<Desk>,
+    lists: Arc<Lists>,
 }
 
 #[async_trait::async_trait]
@@ -787,6 +914,200 @@ impl Call for Caller {
         input: Value,
         limit: Duration,
     ) -> Result<ToolOutput, ToolError> {
+        let mut params = CallToolRequestParams::new(tool);
+        if let Value::Object(input) = input {
+            params.arguments = Some(input);
+        }
+        let request = |(answers, state)| {
+            let mut params = params.clone();
+            params.input_responses = answers;
+            params.request_state = state;
+            ClientRequest::CallToolRequest(CallToolRequest::new(params))
+        };
+        let left = McpServer::MAX_CALL_TIME;
+        match self.rounds(Some(session), request, limit, left).await {
+            Ok(ServerResult::CallToolResult(result)) => {
+                Ok(content::output(result, &self.desk.server))
+            }
+            Ok(ServerResult::EmptyResult(_)) => {
+                let empty = CallToolResult::success(vec![]);
+                Ok(content::output(empty, &self.desk.server))
+            }
+            Ok(_) => Err(unknown(&format!("{NOT_UNDERSTOOD}."))),
+            Err(Trouble::Input(error)) => Err(ToolError::Failed(error)),
+            // What the server says about the call.
+            Err(Trouble::Service(ServiceError::McpError(error))) => {
+                Err(ToolError::Failed(self.shown(&error.message)))
+            }
+            Err(Trouble::Service(error)) => Err(self.failed(server, &error)),
+        }
+    }
+
+    fn offers(&self) -> Offers {
+        let info = self.peer.peer_info();
+        info.map_or_default(|info| Offers {
+            resources: info.capabilities.resources.is_some(),
+            prompts: info.capabilities.prompts.is_some(),
+            completions: info.capabilities.completions.is_some(),
+        })
+    }
+
+    async fn resources(&self, limit: Duration) -> Result<Arc<Resources>, String> {
+        if !self.offers().resources {
+            return Ok(Arc::default());
+        }
+        let resources = pages(|page| {
+            let peer = self.peer.clone();
+            async move {
+                let page = peer.list_resources(page).await?;
+                Ok((page.resources, page.next_cursor))
+            }
+        });
+        let templates = pages(|page| {
+            let peer = self.peer.clone();
+            async move {
+                let page = peer.list_resource_templates(page).await?;
+                Ok((page.resource_templates, page.next_cursor))
+            }
+        });
+        let listed = async {
+            let (resources, templates) = tokio::join!(resources, templates);
+            let resources = resources?;
+            let templates = match templates {
+                // Having resources does not mean to know of templates.
+                Err(ServiceError::McpError(error)) if error.code == ErrorCode::METHOD_NOT_FOUND => {
+                    Listed::default()
+                }
+                templates => templates?,
+            };
+            Ok(Resources {
+                resources: Listed::of(resources),
+                templates: Listed::of(templates),
+            })
+        };
+        let listed = Box::pin(self.answer(listed, limit));
+        let is_told = self.is_told(|of| of.resources.as_ref()?.list_changed);
+        self.lists.resources.get(is_told, listed).await
+    }
+
+    async fn prompts(&self, limit: Duration) -> Result<Arc<Listed<Prompt>>, String> {
+        if !self.offers().prompts {
+            return Ok(Arc::default());
+        }
+        let prompts = async {
+            let prompts = pages(|page| {
+                let peer = self.peer.clone();
+                async move {
+                    let page = peer.list_prompts(page).await?;
+                    Ok((page.prompts, page.next_cursor))
+                }
+            });
+            Ok(Listed::of(prompts.await?))
+        };
+        let prompts = Box::pin(self.answer(prompts, limit));
+        let is_told = self.is_told(|of| of.prompts.as_ref()?.list_changed);
+        self.lists.prompts.get(is_told, prompts).await
+    }
+
+    async fn complete(&self, what: Completion, limit: Duration) -> Result<Vec<String>, String> {
+        if !self.offers().completions {
+            return Ok(vec![]);
+        }
+        let of = match what.of {
+            Completed::Template(uri) => Reference::for_resource(uri),
+            Completed::Prompt(name) => Reference::for_prompt(name),
+        };
+        let argument = ArgumentInfo::new(what.argument, what.value);
+        let mut params = CompleteRequestParams::new(of, argument);
+        if !what.earlier.is_empty() {
+            let earlier = what.earlier.into_iter().collect();
+            params = params.with_context(CompletionContext::with_arguments(earlier));
+        }
+        let completed = self.answer(self.peer.complete(params), limit).await?;
+        Ok(resources::suggested(completed.completion.values))
+    }
+
+    async fn read(
+        &self,
+        uri: String,
+        name: &str,
+        limit: Duration,
+    ) -> Result<Vec<Result<Item, String>>, String> {
+        let params = ReadResourceRequestParams::new(uri);
+        let request = |(answers, state)| {
+            let mut params = params.clone();
+            params.input_responses = answers;
+            params.request_state = state;
+            ClientRequest::ReadResourceRequest(ReadResourceRequest::new(params))
+        };
+        match self.asking(request, limit).await? {
+            ServerResult::ReadResourceResult(result) if result.contents.is_empty() => {
+                Err("The resource is empty".into())
+            }
+            ServerResult::ReadResourceResult(result) => {
+                let contents = result.contents.into_iter();
+                let server = &self.desk.server;
+                let items = contents.map(|contents| resources::item(server, contents, name));
+                Ok(items.collect())
+            }
+            _ => Err(NOT_UNDERSTOOD.into()),
+        }
+    }
+
+    async fn prompt(
+        &self,
+        name: String,
+        arguments: Vec<(String, String)>,
+        limit: Duration,
+    ) -> Result<Vec<PromptMessage>, String> {
+        let mut params = GetPromptRequestParams::new(name.clone());
+        if !arguments.is_empty() {
+            let arguments = arguments.into_iter();
+            let arguments = arguments
+                .map(|(name, value)| (name, value.into()))
+                .collect();
+            params = params.with_arguments(arguments);
+        }
+        let request = |(answers, state)| {
+            let mut params = params.clone();
+            params.input_responses = answers;
+            params.request_state = state;
+            ClientRequest::GetPromptRequest(GetPromptRequest::new(params))
+        };
+        match self.asking(request, limit).await? {
+            ServerResult::GetPromptResult(result) => {
+                let messages = result.messages.into_iter();
+                let server = &self.desk.server;
+                let messages =
+                    messages.map(|message| resources::prompt_message(server, &name, message));
+                Ok(messages.collect())
+            }
+            _ => Err(NOT_UNDERSTOOD.into()),
+        }
+    }
+}
+
+/// Why a request has no result.
+enum Trouble {
+    Service(ServiceError),
+    /// The server did not get what it asked for. For the user.
+    Input(String),
+}
+
+/// What a request gets when it is made again: the answers and the server's state.
+type Retry = (Option<BTreeMap<String, Value>>, Option<String>);
+
+impl Caller {
+    /// Makes the request, and again with what the server asks the user for. `session`:
+    /// the chat it is for. `limit`, `left`: see [`Self::request`]; `left` is for all
+    /// rounds.
+    async fn rounds(
+        &self,
+        session: Option<SessionId>,
+        request: impl Fn(Retry) -> ClientRequest + Send,
+        limit: Duration,
+        mut left: Duration,
+    ) -> Result<ServerResult, Trouble> {
         let scope = Arc::new(Scope::new(session));
         self.desk.scopes().push(scope.clone());
         let _scope = OnDrop(|| {
@@ -795,55 +1116,36 @@ impl Call for Caller {
                 .retain(|other| !Arc::ptr_eq(other, &scope));
             scope.ended.cancel();
         });
-        let mut params = CallToolRequestParams::new(tool);
-        if let Value::Object(input) = input {
-            params.arguments = Some(input);
-        }
-        // Of the server, not of the user who answers it.
-        let mut left = McpServer::MAX_CALL_TIME;
+        let mut retry = (None, None);
         let mut rounds = 0;
         loop {
-            let request = CallToolRequest::new(params.clone());
-            let request = ClientRequest::CallToolRequest(request);
-            let asked = match self.request(request, limit, &mut left).await {
-                Ok(ServerResult::CallToolResult(result)) => return Ok(content::output(result)),
-                Ok(ServerResult::EmptyResult(_)) => {
-                    return Ok(content::output(CallToolResult::success(vec![])));
-                }
-                Ok(ServerResult::InputRequiredResult(result)) => serde_json::to_value(result).ok(),
+            let result = self.request(request(retry), limit, &mut left).await;
+            let result = result.map_err(Trouble::Service)?;
+            let asked = match &result {
+                ServerResult::InputRequiredResult(result) => serde_json::to_value(result).ok(),
                 // Also if `rmcp` does not know what is asked for.
-                Ok(ServerResult::CustomResult(CustomResult(result))) => Some(result),
-                Ok(_) => None,
-                // What the server says about the call.
-                Err(ServiceError::McpError(error)) => {
-                    let text = short(&self.secrets.redact(&error.message));
-                    return Err(ToolError::Failed(text));
-                }
-                Err(error) => return Err(self.failed(server, &error)),
+                ServerResult::CustomResult(CustomResult(result)) => Some(result.clone()),
+                _ => None,
             };
             let asked = asked.filter(|asked| asked["resultType"] == "input_required");
             let Some(asked) = asked else {
-                return Err(unknown(
-                    "The server gave an answer that Parley does not understand.",
-                ));
+                return Ok(result);
             };
             if rounds == MAX_ROUNDS {
                 let text = "Server asked for input too many times";
-                return Err(ToolError::Failed(text.into()));
+                return Err(Trouble::Input(text.into()));
             }
             rounds += 1;
             let answers = self.answers(&scope, &asked["inputRequests"]).await;
-            let answers = answers.map_err(|error| ToolError::Failed(short(&error)))?;
+            let answers = answers.map_err(|error| Trouble::Input(short(&error)))?;
             if answers.is_empty() {
                 tokio::time::sleep(ROUND_PAUSE).await;
             }
-            params.input_responses = Some(answers).filter(|answers| !answers.is_empty());
-            params.request_state = asked["requestState"].as_str().map(str::to_owned);
+            let state = asked["requestState"].as_str().map(str::to_owned);
+            retry = (Some(answers).filter(|answers| !answers.is_empty()), state);
         }
     }
-}
 
-impl Caller {
     /// Asks the user for all of `requests` at once. An error if the server cannot get
     /// one of the answers: then the call cannot go on.
     async fn answers(
@@ -907,6 +1209,30 @@ impl Caller {
     }
 }
 
+/// The items of all pages up to [`MAX_PAGES`].
+async fn pages<T, F>(
+    list: impl Fn(Option<PaginatedRequestParams>) -> F,
+) -> Result<Listed<T>, ServiceError>
+where
+    F: Future<Output = Result<(Vec<T>, Option<String>), ServiceError>>,
+{
+    let mut items = vec![];
+    let mut next = None;
+    for _ in 0..MAX_PAGES {
+        let page = PaginatedRequestParams::default().with_cursor(next);
+        let (found, cursor) = list(Some(page)).await?;
+        items.extend(found);
+        next = cursor;
+        if next.is_none() {
+            break;
+        }
+    }
+    Ok(Listed {
+        items,
+        is_cut: next.is_some(),
+    })
+}
+
 /// `None`: it took too long; see [`Caller::request`].
 async fn within<T>(
     response: impl Future<Output = T>,
@@ -940,6 +1266,56 @@ async fn within<T>(
 }
 
 impl Caller {
+    /// Of changes of a list: otherwise it is asked for each time.
+    fn is_told(&self, tells: impl Fn(&ServerCapabilities) -> Option<bool>) -> bool {
+        let info = self.peer.peer_info();
+        info.is_some_and(|info| tells(&info.capabilities) == Some(true))
+            && !self.lists.is_untold.load(Ordering::Relaxed)
+    }
+
+    /// Of an error.
+    fn shown(&self, text: &str) -> String {
+        short(&self.secrets.redact(text))
+    }
+
+    /// A read or the run of a prompt. They have no chat: what the server asks for is
+    /// shown on its own. The error is for the user.
+    async fn asking(
+        &self,
+        request: impl Fn(Retry) -> ClientRequest + Send,
+        limit: Duration,
+    ) -> Result<ServerResult, String> {
+        let result = self.rounds(None, request, limit, limit).await;
+        result.map_err(|trouble| match trouble {
+            Trouble::Input(error) => error,
+            Trouble::Service(ServiceError::Timeout { .. }) => no_answer(limit),
+            Trouble::Service(error) => self.explained(&error),
+        })
+    }
+
+    /// The error is for the user. The limit stands still while the server waits for them.
+    async fn answer<T>(
+        &self,
+        request: impl Future<Output = Result<T, ServiceError>>,
+        limit: Duration,
+    ) -> Result<T, String> {
+        let waiting = self.desk.waiting.subscribe();
+        let answer = within(request, &Notify::new(), waiting, limit, &mut limit.clone()).await;
+        let answer = answer.ok_or_else(|| no_answer(limit))?;
+        answer.map_err(|error| self.explained(&error))
+    }
+
+    fn explained(&self, error: &ServiceError) -> String {
+        match error {
+            error if wants_sign_in(error) => AUTH_REQUIRED.into(),
+            ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
+                "The server stopped before it answered".into()
+            }
+            ServiceError::McpError(error) => self.shown(&error.message),
+            error => self.shown(&root(error)),
+        }
+    }
+
     fn failed(&self, server: &str, error: &ServiceError) -> ToolError {
         match error {
             error if wants_sign_in(error) => {
@@ -951,12 +1327,13 @@ impl Caller {
             ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
                 unknown(&format!("{server} stopped before it answered."))
             }
-            error => {
-                let text = short(&self.secrets.redact(&root(error)));
-                unknown(&format!("{server}: {text}."))
-            }
+            error => unknown(&format!("{server}: {}.", self.shown(&root(error)))),
         }
     }
+}
+
+fn no_answer(limit: Duration) -> String {
+    format!("No answer in {} s", limit.as_secs())
 }
 
 fn unknown(what: &str) -> ToolError {
@@ -1188,7 +1565,7 @@ mod tests {
     fn requests_belong_to_the_only_call() {
         let (events, _) = tokio::sync::mpsc::unbounded_channel();
         let desk = Desk::new("a".into(), Broker::new(events));
-        let scope = || Arc::new(Scope::new(SessionId::generate()));
+        let scope = || Arc::new(Scope::new(Some(SessionId::generate())));
         assert!(desk.only_scope().is_none());
         let first = scope();
         desk.scopes().push(first.clone());

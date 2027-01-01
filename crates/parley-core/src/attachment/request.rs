@@ -6,7 +6,7 @@ use std::{fs, io};
 use tokio::task::spawn_blocking;
 
 use crate::Redacted;
-use crate::domain::{Attachment, AttachmentId, AttachmentKind, Message};
+use crate::domain::{Attachment, AttachmentId, AttachmentKind, McpSource, Message};
 use crate::llm::{Capabilities, ChatProtocol, Part, ResolvedAttachment};
 use crate::store::{Store, StoreError};
 
@@ -105,6 +105,9 @@ fn resolve(
             omitted(name, &format!("model does not accept {what}"))
         } else {
             match read(&attachment) {
+                Ok(bytes) if let Some(text) = resource_text(&attachment, &bytes) => {
+                    Part::Text(text)
+                }
                 Ok(bytes) => Part::Attachment(ResolvedAttachment {
                     file_name: name.clone(),
                     media_type: attachment.media_type.clone(),
@@ -131,6 +134,28 @@ fn resolve(
     }
 }
 
+/// The text of an MCP resource with where it is from; `None` for other attachments.
+fn resource_text(attachment: &Attachment, bytes: &[u8]) -> Option<String> {
+    let (AttachmentKind::Text, Some(McpSource::McpResource { uri, mime_type, .. })) =
+        (attachment.kind, &attachment.source)
+    else {
+        return None;
+    };
+    let mime_type = mime_type.as_deref().unwrap_or(&attachment.media_type);
+    Some(wrapped_resource(
+        uri,
+        mime_type,
+        &String::from_utf8_lossy(bytes),
+    ))
+}
+
+/// As the model gets it.
+pub fn wrapped_resource(uri: &str, mime_type: &str, text: &str) -> String {
+    let attribute = |value: &str| value.replace('"', "'").replace(char::is_control, " ");
+    let (uri, mime_type) = (attribute(uri), attribute(mime_type));
+    format!("<resource uri=\"{uri}\" mime=\"{mime_type}\">\n{text}\n</resource>")
+}
+
 fn omitted(name: &str, reason: &str) -> Part {
     Part::Text(format!("[Attachment \"{name}\" omitted: {reason}]"))
 }
@@ -147,6 +172,7 @@ mod tests {
             media_type: "m/t".into(),
             byte_size: 1,
             kind,
+            source: None,
         }
     }
 
@@ -218,5 +244,46 @@ mod tests {
             Some(Part::Attachment(_))
         ));
         assert_eq!(resolved.notice, None);
+    }
+
+    #[test]
+    fn resources_name_their_uri() {
+        let source = |mime_type: Option<&str>| McpSource::McpResource {
+            server_id: "s".into(),
+            uri: "file:///a\"b".into(),
+            mime_type: mime_type.map(str::to_owned),
+        };
+        let prompt = McpSource::McpPrompt {
+            server_id: "s".into(),
+            name: "p".into(),
+        };
+        for (kind, source, expected) in [
+            (
+                AttachmentKind::Text,
+                source(Some("text/markdown")),
+                Some("<resource uri=\"file:///a'b\" mime=\"text/markdown\">\nx\n</resource>"),
+            ),
+            (
+                AttachmentKind::Text,
+                source(None),
+                Some("<resource uri=\"file:///a'b\" mime=\"m/t\">\nx\n</resource>"),
+            ),
+            (AttachmentKind::Image, source(None), None),
+            (AttachmentKind::Text, prompt, None),
+        ] {
+            let attachment = Attachment {
+                source: Some(source),
+                ..attachment("a", kind)
+            };
+            let id = attachment.id;
+            let resolved = resolve(vec![attachment], "m", &accepting(true, true), |_| {
+                Ok(b"x".to_vec())
+            });
+            match (&resolved.parts[&id], expected) {
+                (Part::Text(text), Some(expected)) => assert_eq!(text, expected),
+                (Part::Attachment(_), None) => {}
+                (part, _) => panic!("{part:?}"),
+            }
+        }
     }
 }

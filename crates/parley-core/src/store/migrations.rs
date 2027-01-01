@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_model_selection.sql"),
     include_str!("migrations/0003_search.sql"),
     include_str!("migrations/0004_mcp.sql"),
+    include_str!("migrations/0005_attachment_source.sql"),
 ];
 
 /// Refuses a database with a newer schema, which stays unchanged.
@@ -106,6 +107,13 @@ mod tests {
             "SELECT count(*) = 1 FROM sessions s JOIN mcp_tool_cache c ON c.server_id = 'a'
              WHERE s.id = 's4' AND s.tools ->> '$.servers.a' = 0 AND c.fetched_at = 7
                  AND (SELECT count(*) FROM sessions WHERE id <> 's4' AND tools IS NOT NULL) = 0",
+        ),
+        (
+            "INSERT INTO attachments VALUES
+                 ('a5', 'ff', 'a.txt', 'text/plain', 5, 'text', 2, '{\"uri\":\"file:///a\"}');",
+            "SELECT count(*) = 1 FROM attachments WHERE id = 'a5'
+                 AND source ->> 'uri' = 'file:///a'
+                 AND (SELECT count(*) FROM attachments WHERE id <> 'a5' AND source IS NOT NULL) = 0",
         ),
     ];
 

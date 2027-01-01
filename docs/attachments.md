@@ -6,6 +6,7 @@ Attach images, PDFs and text files to a message. They are sent before its text; 
 |---|---|
 | **+** | Opens the system's file dialog; several files can be chosen |
 | Drag and drop | Drop files anywhere on the window while a chat is shown |
+| **Add context** | Resources of MCP servers: see [mcp.md](mcp.md#resources) |
 | Paste | Cmd-V or Ctrl-V in the message field attaches copied files or a copied image, for example a screenshot; copied text is inserted as usual |
 
 Each attachment appears above the message field with its size. **×** removes it. Attachments you have not sent stay with their chat until Parley quits.
@@ -40,7 +41,7 @@ If the model does not accept a new attachment, nothing is sent. The message abov
 
 ## In the chat
 
-Images appear as small pictures; click one to see it larger, and click again or press Esc to close it. Other files appear with their name and size.
+Images appear as small pictures; click one to see it larger, and click again or press Esc to close it. Other files appear with their name and size; text files open the same way.
 
 ## Storage
 

@@ -544,7 +544,11 @@ impl App {
             tray: TrayState::Pending(deps.tray),
             in_flight: InFlight::default(),
             shutdown_hooks: deps.shutdown_hooks,
-            chat: Chat::new(deps.clock.clone(), deps.services.tools.clone()),
+            chat: Chat::new(
+                deps.clock.clone(),
+                deps.services.tools.clone(),
+                deps.services.mcp.clone(),
+            ),
             math: MathWorker::new(deps.services.math.clone()),
             models: Models::new(deps.clock.clone(), deps.time_zone),
             downloads: Downloads::new(deps.clock.clone(), deps.time_zone, deps.downloads_dir),
@@ -1031,6 +1035,8 @@ impl App {
                 None => vec![],
             },
             _ if self.has_dialog() => vec![],
+            // Pressed twice: what is below the answered request stays.
+            Shortcut::Escape if !self.chat.takes_escape() => vec![],
             Shortcut::Escape => {
                 if let Some(effects) = self.chat.dismiss() {
                     return self.chat_effects(effects);
@@ -1133,11 +1139,10 @@ impl App {
 
     /// Where the user types next.
     fn focus_main_field(&mut self) -> Vec<Effect> {
-        let is_elsewhere =
-            self.has_dialog() || self.sidebar.renaming().is_some() || self.chat.is_covered();
+        let is_elsewhere = self.has_dialog() || self.sidebar.renaming().is_some();
         if self.open_window(WindowKind::Main).is_none() || is_elsewhere {
             vec![]
-        } else if self.sidebar.search().is_active() {
+        } else if !self.chat.is_covered() && self.sidebar.search().is_active() {
             vec![Effect::Sidebar(sidebar::Effect::FocusSearch)]
         } else {
             self.show_chat(Chat::refocus)
@@ -1155,12 +1160,12 @@ impl App {
 
     fn chat_effects(&mut self, effects: Vec<chat::Effect>) -> Vec<Effect> {
         // What is typed belongs to the dialog or the title.
-        let is_elsewhere =
-            self.has_dialog() || self.sidebar.renaming().is_some() || self.chat.is_covered();
+        let is_elsewhere = self.has_dialog() || self.sidebar.renaming().is_some();
         // The next message then knows what the model supports now.
         let starts = effects.iter().any(|e| matches!(e, chat::Effect::Start(..)));
         let effects = effects.into_iter().filter_map(|effect| match effect {
             effect if is_elsewhere && effect.takes_focus() => None,
+            effect if self.chat.covers_target(&effect) => None,
             chat::Effect::AskResend { edited, deleted } => {
                 let messages = if deleted == 1 { "message" } else { "messages" };
                 self.dialog = Some(Confirm {

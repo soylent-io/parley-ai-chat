@@ -76,8 +76,8 @@ pub fn apply(reply: &mut Message, event: ChatEvent) {
     let parts = &mut reply.parts;
     match event {
         ChatEvent::TextDelta(delta) => match parts.last_mut() {
-            Some(MessagePart::Text { text }) => text.push_str(&delta),
-            _ => parts.push(MessagePart::Text { text: delta }),
+            Some(MessagePart::Text { text, .. }) => text.push_str(&delta),
+            _ => parts.push(MessagePart::text(delta)),
         },
         ChatEvent::ThinkingDelta(delta) => match parts.last_mut() {
             Some(MessagePart::Thinking { text, .. }) => text.push_str(&delta),
@@ -136,7 +136,7 @@ fn arrange(parts: &mut Vec<MessagePart>, blocks: Vec<Block>) {
                 signature: Some(block.signature).filter(|s| !s.is_empty()),
                 redacted: block.redacted,
             }),
-            Block::Text(text) => parts.push(MessagePart::Text { text }),
+            Block::Text(text) => parts.push(MessagePart::text(text)),
             Block::ToolUse => parts.extend(calls.next()),
         }
     }
@@ -287,7 +287,7 @@ mod tests {
     }
 
     pub(super) fn text(text: &str) -> MessagePart {
-        MessagePart::Text { text: text.into() }
+        MessagePart::text(text)
     }
 
     fn thinking(text: &str, signature: Option<&str>) -> MessagePart {
@@ -530,7 +530,7 @@ mod tests {
                 ChatEvent::Blocks(blocks),
             ]);
             let parts = reply.parts.into_iter().map(|part| match part {
-                MessagePart::Text { text } => text,
+                MessagePart::Text { text, .. } => text,
                 MessagePart::ToolUse { id, .. } => id,
                 other => panic!("{other:?}"),
             });

@@ -8,6 +8,7 @@ mod header;
 mod matches;
 mod pane;
 mod requests;
+mod resources;
 mod servers;
 mod tools;
 mod updates;

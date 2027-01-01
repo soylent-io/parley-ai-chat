@@ -4,33 +4,37 @@ use iced::Widget;
 use iced::widget::{Row, button, center, column, container, image, mouse_area, opaque, row, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Theme, border};
 use parley_core::domain::{Attachment, AttachmentId, AttachmentKind};
+use parley_core::settings::Settings;
+use parley_core::text::visible_line;
 
 use super::thumbnail::Thumbnail as ThumbnailImage;
 use crate::app::Message;
-use crate::chat::{Action, Chip, OpenChat, Preview, Thumbnail};
+use crate::chat::{Action, Chip, OpenChat, Preview, SentFile, Shown, Thumbnail, source_text};
 use crate::downloads::{Subject, save_message};
 use crate::ui::format;
-use crate::ui::style::{STYLE, body, muted, small_button};
+use crate::ui::style::{STYLE, body, muted, scrolled, small_button};
 
 const THUMBNAIL: f32 = 160.0;
 /// In characters. The end of a longer name is kept, for its extension.
 const MAX_NAME: usize = 32;
 
 /// Above the text field.
-pub fn chips(chips: &[Chip]) -> Option<Element<'_, Message>> {
-    (!chips.is_empty()).then(|| wrapped(chips.iter().map(chip)))
+pub fn chips<'a>(chips: &'a [Chip], settings: &Settings) -> Option<Element<'a, Message>> {
+    (!chips.is_empty()).then(|| wrapped(chips.iter().map(|one| chip(one, settings))))
 }
 
-fn chip(chip: &Chip) -> Element<'_, Message> {
-    let stored = chip.stored.as_ref();
-    let details = match stored {
-        Some(pending) => format::size(pending.attachment.byte_size),
-        None => "Reading…".into(),
+fn chip<'a>(chip: &Chip, settings: &Settings) -> Element<'a, Message> {
+    let label = match &chip.stored {
+        Some(file) => file_label(file, settings),
+        None => label(None, &chip.name, "Reading…".into(), None),
     };
-    let kind = stored.map(|pending| pending.attachment.kind);
-    let source = stored.and_then(|pending| pending.source.as_deref());
-    let label = label(kind, &chip.name, details, source);
     boxed(label.push(remove(Action::RemoveChip(chip.id))))
+}
+
+/// Of a message that is not sent yet.
+pub fn unsent<'a>(files: &[Attachment], settings: &Settings) -> Option<Element<'a, Message>> {
+    let files = files.iter().map(|file| boxed(file_label(file, settings)));
+    (files.len() > 0).then(|| wrapped(files))
 }
 
 fn remove<'a>(action: Action) -> Element<'a, Message> {
@@ -48,34 +52,75 @@ fn save(file: &Attachment) -> Element<'_, Message> {
 }
 
 /// Of a message while it is edited.
-pub fn edited<'a>(open: &'a OpenChat, ids: &[AttachmentId]) -> Option<Element<'a, Message>> {
+pub fn edited<'a>(
+    open: &OpenChat,
+    ids: &[AttachmentId],
+    settings: &Settings,
+) -> Option<Element<'a, Message>> {
     let files: Vec<_> = open
         .attachments(ids)
-        .map(|file| boxed(file_label(file).push(remove(Action::RemoveAttachment(file.id)))))
+        .map(|file| {
+            boxed(file_label(file, settings).push(remove(Action::RemoveAttachment(file.id))))
+        })
         .collect();
     (!files.is_empty()).then(|| wrapped(files))
 }
 
 /// Of a sent message.
-pub fn sent<'a>(open: &'a OpenChat, ids: &[AttachmentId]) -> Option<Element<'a, Message>> {
+pub fn sent<'a>(
+    open: &'a OpenChat,
+    ids: &[AttachmentId],
+    settings: &Settings,
+) -> Option<Element<'a, Message>> {
     let files = ids.iter().filter_map(|id| open.files.get(id));
     let elements: Vec<_> = files
-        .map(|file| match &file.thumbnail {
-            Thumbnail::Loading => thumbnail(None),
-            Thumbnail::Ready(handle) => button(thumbnail(Some(handle)))
-                .padding(0)
-                .style(button::text)
-                .on_press(Message::Chat(Action::OpenPreview(file.attachment.id)))
-                .boxed(),
-            Thumbnail::None => boxed(file_label(&file.attachment).push(save(&file.attachment))),
-        })
+        .map(
+            |SentFile {
+                 attachment: file,
+                 thumbnail: image,
+             }| {
+                let image = match image {
+                    Thumbnail::Loading => thumbnail(None),
+                    Thumbnail::Ready(handle) => button(thumbnail(Some(handle)))
+                        .padding(0)
+                        .style(button::text)
+                        .on_press(Message::Chat(Action::OpenPreview(file.id)))
+                        .boxed(),
+                    Thumbnail::None => return boxed(file_label(file, settings).push(save(file))),
+                };
+                let source =
+                    source(file, settings).map(|source| container(muted(source)).width(THUMBNAIL));
+                column![image, source].spacing(2.0).boxed()
+            },
+        )
         .collect();
     (!elements.is_empty()).then(|| wrapped(elements))
 }
 
-fn file_label(file: &Attachment) -> Row<Element<'_, Message>> {
+/// Text and images open.
+fn file_label<'a>(file: &Attachment, settings: &Settings) -> Row<Element<'a, Message>> {
     let size = format::size(file.byte_size);
-    label(Some(file.kind), &file.file_name, size, None)
+    let label = label(
+        Some(file.kind),
+        &file.file_name,
+        size,
+        source(file, settings),
+    );
+    if !matches!(file.kind, AttachmentKind::Text | AttachmentKind::Image) {
+        return label;
+    }
+    let label = label.spacing(STYLE.spacing).align_y(Alignment::Center);
+    row![
+        button(label)
+            .padding(0)
+            .style(button::text)
+            .on_press(Message::Chat(Action::OpenPreview(file.id)))
+    ]
+}
+
+fn source(file: &Attachment, settings: &Settings) -> Option<String> {
+    let source = file.source.as_ref()?;
+    Some(visible_line(&source_text(source, settings)).into_owned())
 }
 
 /// It has its size before the image is there, so nothing moves.
@@ -104,7 +149,7 @@ fn label<'a>(
     kind: Option<AttachmentKind>,
     name: &str,
     details: String,
-    source: Option<&'a str>,
+    source: Option<String>,
 ) -> Row<Element<'a, Message>> {
     let badge = kind.map(|kind| {
         muted(match kind {
@@ -116,7 +161,7 @@ fn label<'a>(
     });
     row![
         badge,
-        column![body(short_name(name)), source.map(muted)],
+        column![body(short_name(&visible_line(name))), source.map(muted)],
         muted(details)
     ]
 }
@@ -148,14 +193,22 @@ pub fn drop_target<'a>() -> Element<'a, Message> {
 }
 
 /// A click anywhere else than on Save closes it.
-pub fn preview<'a>(open: &'a OpenChat, preview: &'a Preview) -> Element<'a, Message> {
-    let image = image(&preview.image)
-        .content_fit(ContentFit::ScaleDown)
-        .width(Length::Fill)
-        .height(Length::Fill);
-    let file = open.files.get(&preview.id);
-    let save = file.map(|file| save(&file.attachment));
-    let content = column![image, caption(&preview.name, save)]
+pub fn preview(preview: &Preview) -> Element<'_, Message> {
+    let shown = match &preview.shown {
+        Shown::Image(shown) => image(shown)
+            .content_fit(ContentFit::ScaleDown)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed(),
+        Shown::Text(text) => scrolled(container(body(text)).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed(),
+        Shown::Loading => center(muted("Loading…")).boxed(),
+        Shown::Nothing(reason) => center(body(visible_line(reason))).boxed(),
+    };
+    let save = preview.file.as_ref().map(save);
+    let content = column![shown, caption(&preview.name, save)]
         .spacing(STYLE.spacing)
         .align_x(Alignment::Center);
     let content = center(content)
@@ -165,8 +218,8 @@ pub fn preview<'a>(open: &'a OpenChat, preview: &'a Preview) -> Element<'a, Mess
 }
 
 /// A long name leaves room for the button.
-fn caption<'a>(name: &'a str, save: Option<Element<'a, Message>>) -> Element<'a, Message> {
-    row![muted(name), save]
+fn caption<'a>(name: &str, save: Option<Element<'a, Message>>) -> Element<'a, Message> {
+    row![muted(visible_line(name).into_owned()), save]
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)
         .wrap()

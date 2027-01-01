@@ -2,12 +2,10 @@
 
 ## 1. Request routing
 
-- [ ] 1.1 Add `InputBroker` and the MRTR driver (`*_once`, input requests to the broker, retry with `inputResponses` and `requestState`, 10-round cap) for tool calls and change 20's reads and prompt runs, or adopt `rmcp`'s driver if it routes to `ClientHandler`; verify integration tests against change 18's test server in 2026-07-28 mode for elicitation and sampling, and the round cap
-  - Done for tool calls. Open: reads and prompt runs of change 20, which was not merged yet; they have to use `Broker::ask`.
+- [x] 1.1 Add `InputBroker` and the MRTR driver (`*_once`, input requests to the broker, retry with `inputResponses` and `requestState`, 10-round cap) for tool calls and change 20's reads and prompt runs, or adopt `rmcp`'s driver if it routes to `ClientHandler`; verify integration tests against change 18's test server in 2026-07-28 mode for elicitation and sampling, and the round cap
 - [x] 1.2 Implement `ClientHandler::create_message` / `create_elicitation` forwarding to the broker with `ct` cancellation; verify integration tests against the test server in 2025-11-25 mode, incl. a server-side cancel
 - [x] 1.3 Declare capabilities per server from settings (sampling unless Off, elicitation form + URL when on; reconnect older servers on change); pause change 18's call timeout while waiting for the user; verify unit tests for the capability builder and a paused-time test of the timeout
-- [ ] 1.4 Resolve the request origin (MRTR call, single running call of the server, change 20 sheets, none); verify unit tests for each case
-  - Done for calls. Open: the sheets of change 20 as origin.
+- [x] 1.4 Resolve the request origin (MRTR call, single running call of the server, change 20's reads and prompt runs as none, none); verify unit tests for each case
 
 ## 2. Sampling
 

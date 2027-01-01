@@ -142,17 +142,17 @@ pub(crate) fn capabilities(offers: Offers) -> ClientCapabilities {
     capabilities
 }
 
-/// A tool call that runs.
+/// A tool call, read or prompt that runs.
 #[derive(Debug)]
 pub(crate) struct Scope {
-    session: SessionId,
+    session: Option<SessionId>,
     sampled: AtomicUsize,
     /// The call is over.
     pub ended: CancellationToken,
 }
 
 impl Scope {
-    pub fn new(session: SessionId) -> Self {
+    pub fn new(session: Option<SessionId>) -> Self {
         Self {
             session,
             sampled: AtomicUsize::new(0),
@@ -344,7 +344,7 @@ impl Broker {
         let request = InputRequest {
             id,
             server: server.clone(),
-            session: scope.map(|scope| scope.session),
+            session: scope.and_then(|scope| scope.session),
             kind,
         };
         Ok((request, receiver))
@@ -563,7 +563,7 @@ mod tests {
         let params = prompt();
         let request = (SAMPLING, &params);
         // Of each call.
-        let scope = Scope::new(SessionId::generate());
+        let scope = Scope::new(Some(SessionId::generate()));
         for _ in 0..MAX_SAMPLED_IN_CALL {
             let result = answered(&broker, &mut events, Some(&scope), request, refused()).await;
             assert_eq!(result, Err("no".into()));

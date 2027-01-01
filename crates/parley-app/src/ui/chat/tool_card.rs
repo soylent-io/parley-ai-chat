@@ -6,14 +6,19 @@ use std::time::Duration;
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Font, Length, Theme, Widget, border};
 use parley_core::chat::Decision;
-use parley_core::domain::{AttachmentId, MessageId, ResultContent, ToolInput, ToolOutcome};
+use parley_core::domain::{
+    AttachmentId, MessageId, ResourceRef, ResultContent, ToolInput, ToolOutcome,
+};
+use parley_core::settings::Settings;
 use parley_core::text::{visible, visible_line};
 use parley_mcp::CANCELLED_BY_SERVER;
 
 use super::attachments;
 use super::messages::usage_line;
 use crate::app::Message;
-use crate::chat::{Action, Card, CardPart, CardState, MessageView, OpenChat};
+use crate::chat::{
+    Action, Card, CardPart, CardState, MessageView, OpenChat, Source, opened, with_server,
+};
 use crate::requests::UNSUPPORTED_FORM;
 use crate::ui::format;
 use crate::ui::icons::{self, icon_button_with};
@@ -23,6 +28,8 @@ use crate::ui::style::{STYLE, body, muted, secondary, small, small_button};
 
 /// In bytes. More is shown on demand.
 const PREVIEW: usize = 4 * 1024;
+/// So many resources are shown without the details.
+const MAX_HIDDEN: usize = 5;
 
 /// `requests`: what the servers ask for, with the call that runs.
 pub fn view<'a>(
@@ -37,6 +44,7 @@ pub fn view<'a>(
         name,
         state,
         inputs,
+        resources,
     } = card;
     // Nobody allows what they did not see.
     let is_asking = state == CardState::Asking;
@@ -74,15 +82,31 @@ pub fn view<'a>(
             section(view, call, part, text.into(), end)
         });
         let result = match state {
-            CardState::Ended(_, content) => Some(result(open, view, call, content)),
+            CardState::Ended(_, content) => {
+                Some(result(open, view, call, content, requests.settings))
+            }
             _ => None,
         };
         column![arguments, result].spacing(STYLE.spacing)
     });
+    let content = match state {
+        CardState::Ended(_, content) => content,
+        _ => &[],
+    };
+    // Also while the details are hidden: they are easy to miss otherwise.
+    let count = if is_open { resources.len() } else { MAX_HIDDEN };
+    let (first, more) = resources.split_at(count.min(resources.len()));
+    let first = first.iter();
+    let first = first.map(|of| resource(open, of, content, requests.settings));
+    let more = (!more.is_empty()).then(|| muted(format!("{} more in the details", more.len())));
+    let resources = (!resources.is_empty()).then(|| {
+        let first = Column::with_children(first).spacing(STYLE.spacing / 2.0);
+        column![first, more].spacing(STYLE.spacing / 2.0)
+    });
     let buttons = is_asking.then(|| approval(id, call, &name));
     let inputs = inputs.iter().map(|input| muted(input_line(input)).boxed());
     let asked = is_running.then(|| requests.of_chat(open.id)).flatten();
-    let content = column![header, details, buttons]
+    let content = column![header, resources, details, buttons]
         .extend(inputs)
         .extend(asked);
     container(content.spacing(STYLE.spacing))
@@ -155,6 +179,7 @@ fn result<'a>(
     view: &'a MessageView,
     call: &'a str,
     content: &'a [ResultContent],
+    settings: &Settings,
 ) -> Element<'a, Message> {
     let texts: Vec<_> = content
         .iter()
@@ -176,9 +201,39 @@ fn result<'a>(
     };
     let has_text = !text.is_empty() || files.is_empty();
     let text = has_text.then(|| section(view, call, CardPart::AllResult, text, PREVIEW));
-    column![text, attachments::sent(open, &files)]
+    column![text, attachments::sent(open, &files, settings)]
         .spacing(STYLE.spacing)
         .boxed()
+}
+
+/// What the result has or refers to, for the user.
+fn resource<'a>(
+    open: &'a OpenChat,
+    resource: &'a ResourceRef,
+    content: &'a [ResultContent],
+    settings: &Settings,
+) -> Element<'a, Message> {
+    let embedded = resource.embedded.and_then(|place| content.get(place));
+    let names = column![
+        body(visible_line(&resource.name)),
+        muted(
+            visible_line(&with_server(&resource.server_id, &resource.uri, settings)).into_owned()
+        ),
+    ];
+    row![
+        container(names).width(Length::Fill),
+        small_button("Attach")
+            .style(secondary)
+            .on_press_with(move || {
+                Message::Chat(Action::Attach(Source::of_result(open, resource, embedded)))
+            }),
+        small_button("Open")
+            .style(secondary)
+            .on_press_with(move || Message::Chat(opened(resource, embedded))),
+    ]
+    .spacing(STYLE.spacing)
+    .align_y(Alignment::Center)
+    .boxed()
 }
 
 /// A text with its title, a copy button and, if it is long, one for the rest,
