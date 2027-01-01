@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::future::join_all;
+use parley_core::attachment::Item;
 use parley_core::domain::SessionId;
 use parley_core::mcp::{McpServer, ServerId, StartPolicy, ToolCache, ToolOverrides, Transport};
 use parley_core::tools::{
@@ -17,11 +18,12 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::connection::{Call, CallError, Connection, Failure, Link};
+use crate::connection::{Call, CallError, Connection, Failure, Link, Offers};
 use crate::names;
 use crate::oauth::{Challenge, SignIns};
 use crate::output::Output;
 use crate::path::{self, LoginShell, Shell};
+use crate::resources::{Completion, Listed, Prompt, PromptMessage, Resources};
 use crate::secrets::{SecretSource, Secrets};
 
 mod sign_in;
@@ -95,6 +97,19 @@ pub struct Pending {
     pub in_settings: bool,
 }
 
+/// A server as a chat sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatServer {
+    pub id: ServerId,
+    pub name: String,
+    /// Also the prefix of its tools.
+    pub slug: String,
+    pub status: ServerStatus,
+    /// What it may have: known only while it runs.
+    pub has_resources: bool,
+    pub has_prompts: bool,
+}
+
 /// Cheap to clone.
 #[derive(Clone)]
 pub struct Mcp(Arc<Inner>);
@@ -163,6 +178,46 @@ struct Offered {
     tool: String,
     spec: ToolSpec,
     display_name: String,
+}
+
+/// A server that runs.
+struct Used {
+    caller: Arc<dyn Call>,
+    limit: Duration,
+    id: ServerId,
+    name: String,
+    inner: Arc<Inner>,
+}
+
+impl Used {
+    /// The result with an error for the user.
+    fn named<T>(&self, result: Result<T, CallError>) -> Result<T, String> {
+        result.map_err(|error| match error {
+            CallError::Failed(error) => format!("{}: {error}", self.name),
+            CallError::SignIn(challenge) => {
+                if self.inner.is_current(&self.id, &self.caller) {
+                    self.inner.challenged(&self.id, challenge);
+                }
+                in_settings(&SignInWanted {
+                    server: self.id.clone(),
+                    name: self.name.clone(),
+                })
+            }
+        })
+    }
+
+    /// The same for what the server was asked now.
+    fn answered<T>(&self, result: Result<T, CallError>) -> Result<T, String> {
+        if result.is_ok() {
+            self.inner.accepted(&self.id);
+        }
+        self.named(result)
+    }
+}
+
+/// For what has no card with a button.
+fn in_settings(wanted: &SignInWanted) -> String {
+    format!("{wanted}. Sign in to it in Settings.")
 }
 
 /// Starts servers; faked in tests.
@@ -376,17 +431,84 @@ impl Mcp {
         let Some(entry) = state.entry(id) else {
             return ServerStatus::Stopped;
         };
-        match &*entry.status.borrow() {
-            Status::Stopped if entry.is_signed_out => ServerStatus::SignedOut,
-            Status::Stopped => ServerStatus::Stopped,
-            Status::Starting => ServerStatus::Starting,
-            Status::Running(_) if entry.is_rejected() => ServerStatus::SignInRequired,
-            Status::Running(_) => ServerStatus::Running,
-            Status::Failed { failure, .. } if failure.challenge.is_some() => {
-                ServerStatus::SignInRequired
+        entry.status()
+    }
+
+    /// Those the chat uses, in the order of the settings. Only reads what is known.
+    pub fn servers(&self, chat: &ToolOverrides) -> Vec<ChatServer> {
+        let state = self.0.state();
+        let slugs = names::slugs(state.entries.iter().map(|e| e.server.name.as_str()));
+        let used = state.entries.iter().zip(slugs);
+        let used = used.filter(|(entry, _)| entry.is_used(chat));
+        let servers = used.map(|(entry, slug)| {
+            let offers = entry.offers();
+            ChatServer {
+                id: entry.server.id.clone(),
+                name: entry.server.name.clone(),
+                slug,
+                status: entry.status(),
+                has_resources: offers.resources,
+                has_prompts: offers.prompts,
             }
-            Status::Failed { failure, .. } => ServerStatus::Failed(failure.text.clone()),
-        }
+        });
+        servers.collect()
+    }
+
+    /// A server the chat uses may have resources.
+    pub fn has_resources(&self, chat: &ToolOverrides) -> bool {
+        let state = self.0.state();
+        let mut used = state.entries.iter().filter(|entry| entry.is_used(chat));
+        used.any(|entry| entry.offers().resources)
+    }
+
+    /// Like the following, starts the server if necessary, which may ask the user;
+    /// the error is for them.
+    pub async fn resources(&self, id: &ServerId) -> Result<Arc<Resources>, String> {
+        let used = self.asked(id).await?;
+        used.named(used.caller.resources(used.limit).await)
+    }
+
+    pub async fn prompts(&self, id: &ServerId) -> Result<Arc<Listed<Prompt>>, String> {
+        let used = self.asked(id).await?;
+        used.named(used.caller.prompts(used.limit).await)
+    }
+
+    /// Values the server suggests.
+    pub async fn complete(&self, id: &ServerId, what: Completion) -> Result<Vec<String>, String> {
+        let used = self.used(id).await?;
+        used.answered(used.caller.complete(what, used.limit).await)
+    }
+
+    /// `name`: of the resource. Each of its contents, or why it cannot be used.
+    pub async fn read(
+        &self,
+        id: &ServerId,
+        uri: String,
+        name: &str,
+    ) -> Result<Vec<Result<Item, String>>, String> {
+        let used = self.used(id).await?;
+        used.answered(used.caller.read(uri, name, used.limit).await)
+    }
+
+    pub async fn prompt(
+        &self,
+        id: &ServerId,
+        name: String,
+        arguments: Vec<(String, String)>,
+    ) -> Result<Vec<PromptMessage>, String> {
+        let used = self.used(id).await?;
+        used.answered(used.caller.prompt(name, arguments, used.limit).await)
+    }
+
+    async fn used(&self, id: &ServerId) -> Result<Used, String> {
+        let ready = self.0.ready(id, None, CALL_START_LIMIT, CALL_RETRY);
+        self.0.using(id, ready.await)
+    }
+
+    /// The user wants it to start, also right after a failure.
+    async fn asked(&self, id: &ServerId) -> Result<Used, String> {
+        let ready = self.0.ready(id, None, CALL_START_LIMIT, Duration::ZERO);
+        self.0.using(id, ready.await)
     }
 
     /// The tools of the server as it is configured now, if they are known.
@@ -502,7 +624,7 @@ impl ToolRegistry for Mcp {
     async fn prepare(&self, chat: &ToolOverrides) {
         let unknown = self.0.state().unknown(chat);
         let started = unknown.iter().map(async |id| {
-            if let Err(error) = self.0.ready(id, None, PREPARE_LIMIT).await {
+            if let Err(error) = self.0.ready(id, None, PREPARE_LIMIT, CALL_RETRY).await {
                 tracing::warn!(target: "mcp", server = %id, %error, "no tools");
             }
         });
@@ -520,8 +642,10 @@ impl ToolRegistry for Mcp {
         let (id, tool, identity) = offered
             .ok_or_else(|| ToolError::Failed(format!("Not run: {name} was changed or removed")))?;
         loop {
-            let ready = self.0.ready(&id, Some(&identity), CALL_START_LIMIT).await;
-            let (caller, server) = ready?;
+            let ready = self
+                .0
+                .ready(&id, Some(&identity), CALL_START_LIMIT, CALL_RETRY);
+            let (caller, server) = ready.await?;
             let (tool, input) = (tool.clone(), input.clone());
             let result = caller.call(&server.name, tool, input, server.timeout());
             match result.await {
@@ -639,6 +763,20 @@ impl Entry {
         }
     }
 
+    fn status(&self) -> ServerStatus {
+        match &*self.status.borrow() {
+            Status::Stopped if self.is_signed_out => ServerStatus::SignedOut,
+            Status::Stopped => ServerStatus::Stopped,
+            Status::Starting => ServerStatus::Starting,
+            Status::Running(_) if self.is_rejected() => ServerStatus::SignInRequired,
+            Status::Running(_) => ServerStatus::Running,
+            Status::Failed { failure, .. } if failure.challenge.is_some() => {
+                ServerStatus::SignInRequired
+            }
+            Status::Failed { failure, .. } => ServerStatus::Failed(failure.text.clone()),
+        }
+    }
+
     fn is_up(&self) -> bool {
         let status = self.status.borrow();
         matches!(&*status, Status::Starting | Status::Running(_))
@@ -647,6 +785,18 @@ impl Entry {
     /// The server runs, but does not accept the sign-in any more.
     fn is_rejected(&self) -> bool {
         self.challenge.as_ref().is_some_and(|c| !c.is_step_up)
+    }
+
+    /// While it does not run, it may offer anything.
+    fn offers(&self) -> Offers {
+        match &*self.status.borrow() {
+            Status::Running(caller) => caller.offers(),
+            _ => Offers {
+                resources: true,
+                prompts: true,
+                completions: false,
+            },
+        }
     }
 
     fn is_used(&self, chat: &ToolOverrides) -> bool {
@@ -746,12 +896,14 @@ impl Inner {
         }
     }
 
-    /// Starts the server if necessary. `identity`: it must still be this one.
+    /// Starts the server if necessary. `identity`: it must still be this one. `pause`:
+    /// for this long after a failure it is not tried again.
     async fn ready(
         self: &Arc<Self>,
         id: &ServerId,
         identity: Option<&str>,
         limit: Duration,
+        pause: Duration,
     ) -> Result<(Arc<dyn Call>, McpServer), ToolError> {
         let check = |entry: &Entry| {
             entry.is_on()?;
@@ -771,7 +923,7 @@ impl Inner {
                     continue;
                 }
                 let must_start = match &*entry.status.borrow() {
-                    Status::Failed { at, failure } if at.elapsed() < CALL_RETRY => {
+                    Status::Failed { at, failure } if at.elapsed() < pause => {
                         return Err(not_running(&entry.server, failure));
                     }
                     Status::Stopped | Status::Failed { .. } => true,
@@ -814,6 +966,25 @@ impl Inner {
             Ok(Err(_)) => Err(format!("{name} was removed").into()),
             Err(_) => Err(format!("{name} did not start in {} s", limit.as_secs()).into()),
         }
+    }
+
+    /// What [`Self::ready`] gave. The error is for the user.
+    fn using(
+        self: &Arc<Self>,
+        id: &ServerId,
+        ready: Result<(Arc<dyn Call>, McpServer), ToolError>,
+    ) -> Result<Used, String> {
+        let (caller, server) = ready.map_err(|error| match error {
+            ToolError::SignInRequired(wanted) => in_settings(&wanted),
+            error => error.to_string(),
+        })?;
+        Ok(Used {
+            caller,
+            limit: server.timeout(),
+            id: id.clone(),
+            name: server.name,
+            inner: self.clone(),
+        })
     }
 
     /// Whether calls of the server still go there.

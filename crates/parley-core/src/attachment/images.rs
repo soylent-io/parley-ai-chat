@@ -101,17 +101,18 @@ fn on_white(image: &RgbaImage) -> RgbImage {
 /// be read.
 pub async fn load_scaled(path: PathBuf, max_edge: u32) -> Option<RgbaImage> {
     let _worker = WORKERS.acquire().await;
-    let load = move || {
-        let bytes = std::fs::read(path).ok()?;
-        let format = image::guess_format(&bytes).ok()?;
-        let (mut image, orientation) = decode(&bytes, format).ok()?;
-        if exceeds(&image, max_edge) {
-            image = image.thumbnail(max_edge, max_edge);
-        }
-        image.apply_orientation(orientation);
-        Some(image.into_rgba8())
-    };
+    let load = move || scaled(&std::fs::read(path).ok()?, max_edge);
     spawn_blocking(load).await.ok().flatten()
+}
+
+pub(super) fn scaled(bytes: &[u8], max_edge: u32) -> Option<RgbaImage> {
+    let format = image::guess_format(bytes).ok()?;
+    let (mut image, orientation) = decode(bytes, format).ok()?;
+    if exceeds(&image, max_edge) {
+        image = image.thumbnail(max_edge, max_edge);
+    }
+    image.apply_orientation(orientation);
+    Some(image.into_rgba8())
 }
 
 #[cfg(test)]

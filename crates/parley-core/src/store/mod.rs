@@ -40,8 +40,8 @@ use tokio::sync::oneshot;
 
 use crate::clock::{SystemClock, UnixMillis};
 use crate::domain::{
-    Attachment, AttachmentId, AttachmentKind, Message, MessageId, MessagePart, MessageStatus, Role,
-    Session, SessionId, SessionSettings, Usage,
+    Attachment, AttachmentId, AttachmentKind, McpSource, Message, MessageId, MessagePart,
+    MessageStatus, Role, Session, SessionId, SessionSettings, Usage,
 };
 use crate::endpoint::EndpointId;
 use crate::mcp::{ServerId, ToolCache};
@@ -199,7 +199,7 @@ impl NewMessage {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
         Self {
             role,
-            parts: vec![MessagePart::Text { text: text.into() }],
+            parts: vec![MessagePart::text(text)],
             attachments: vec![],
             status: MessageStatus::Complete,
             model: None,
@@ -231,7 +231,8 @@ pub struct NewTurn {
     pub delete_from: Option<MessageId>,
     /// Change a message that stays.
     pub edit: Option<MessageEdit>,
-    pub user: Option<NewMessage>,
+    /// The user's, or those of a prompt; the last is answered. None to answer again.
+    pub messages: Vec<NewMessage>,
     /// Writes the reply.
     pub model: String,
 }
@@ -252,16 +253,14 @@ impl MessageEdit {
         if self.text.trim().is_empty() {
             return vec![];
         }
-        vec![MessagePart::Text {
-            text: self.text.clone(),
-        }]
+        vec![MessagePart::text(&self.text)]
     }
 }
 
 /// What [`Store::begin_turn`] added.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BegunTurn {
-    pub user: Option<Message>,
+    pub messages: Vec<Message>,
     /// Empty, with status `Streaming`.
     pub reply: Message,
 }
@@ -288,6 +287,7 @@ pub struct AttachmentInfo {
     pub file_name: String,
     pub media_type: String,
     pub kind: AttachmentKind,
+    pub source: Option<McpSource>,
 }
 
 /// The result of a call; see [Calls](self#calls).
@@ -427,6 +427,17 @@ impl Store {
     /// Adds a message at the end of the session.
     pub fn append_message(&self, session: SessionId, message: NewMessage) -> Reply<Message> {
         self.run(move |s| s.append_message(session, message))
+    }
+
+    /// Adds messages at the end of the session, all or none. `title`: as in
+    /// [`NewTurn`].
+    pub fn append_messages(
+        &self,
+        session: SessionId,
+        title: Option<String>,
+        messages: Vec<NewMessage>,
+    ) -> Reply<Vec<Message>> {
+        self.run(move |s| s.append_messages(session, title.as_deref(), messages))
     }
 
     /// Saves a partial or finished message.

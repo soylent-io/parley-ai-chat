@@ -43,7 +43,7 @@ Each sign-in registers anew: a registration is for one redirect URI, and many au
 ### Token storage
 Keychain account `mcp-oauth:<server-id>`: JSON with the URL, the client secret and `rmcp`'s `StoredCredentials` (client ID, tokens, granted scopes, issuer). `oauth::store` reads it once per run. Each connection gets a handle that is void after a sign-in, a sign-out or a removal, so that a late refresh cannot bring tokens back. A change is written to the end even if the connection is dropped, and Quit waits for it. If refreshed tokens cannot be stored, they are used until Parley quits.
 
-`KeyringStore` splits items that are too long for Windows.
+`KeyringStore` splits items that are too long for Windows. What is found out about the authorization server is kept for 10 minutes, so connecting right after the sign-in does not ask again.
 
 Tokens never appear in logs or errors: `Redacted`, logs of `rmcp::transport` are always off (`auth` logs codes at debug level, `worker` what the authorization server says at error level; our own `mcp` logs tell of failures), and texts of servers go through a redaction that knows the tokens of this run.
 
@@ -52,6 +52,8 @@ Tokens never appear in logs or errors: `Redacted`, logs of `rmcp::transport` are
 - If no metadata is found for stored credentials, the connection fails for now and the credentials stay.
 - `ToolError::SignInRequired` for a 401 during a call → the call is held: the card shows "Sign in to <server>" with **Sign in** / **Skip**. After a successful sign-in, also one started in Settings, the call runs; Skip or a failed or cancelled sign-in returns `is_error` "Sign-in required for <server>", with the reason if it failed. The held call did not run, so for Stop it is like one that waits for approval (change 17).
 - 403 `insufficient_scope` → the same prompt, requesting the union of granted and challenged scopes. At most 2 sign-ins per call, then the error result.
+- Resources and prompts have no card: their error names Settings, where the server then offers **Sign in**.
+- A call that an old connection refuses after a sign-in runs again on the new one.
 - A successful sign-in restarts the connection. Calls of other chats that run on it end with "may have run".
 
 ### Updates

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::domain::SessionId;
+use crate::domain::{ResourceRef, SessionId};
 use crate::mcp::{ServerId, ToolOverrides};
 
 /// A tool as the model sees it.
@@ -71,13 +71,15 @@ pub struct ToolOutput {
     pub content: Vec<ToolContent>,
     /// The tool ran and reports a failure.
     pub is_error: bool,
+    /// What the content has or refers to, for the user.
+    pub resources: Vec<ResourceRef>,
 }
 
 impl ToolOutput {
     pub fn text(text: impl Into<String>) -> Self {
         Self {
             content: vec![ToolContent::Text(text.into())],
-            is_error: false,
+            ..Self::default()
         }
     }
 }

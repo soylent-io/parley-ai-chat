@@ -37,8 +37,17 @@ pub async fn first_message<T: Send + 'static>(task: Task<T>) -> (T, Duration) {
 /// An MCP server of the 2025-11-25 protocol with these tools. Each answers with its
 /// name and arguments.
 pub async fn mcp_server(tools: &'static [&'static str]) -> MockServer {
+    mcp_server_with(tools, |_, _| None).await
+}
+
+/// [`mcp_server`] that also has resources and prompts: `answer` gets the method and its
+/// parameters first.
+pub async fn mcp_server_with(
+    tools: &'static [&'static str],
+    answer_first: fn(&str, &Value) -> Option<Value>,
+) -> MockServer {
     let server = MockServer::start().await;
-    let answers = Mock::given(any()).respond_with(mcp_answers(tools));
+    let answers = Mock::given(any()).respond_with(mcp_answers(tools, answer_first));
     answers.mount(&server).await;
     server
 }
@@ -75,7 +84,7 @@ pub async fn sign_in_server(tools: &'static [&'static str]) -> MockServer {
     }
     let mcp = Mock::given(path("/mcp"))
         .and(header("authorization", "Bearer access-1"))
-        .respond_with(mcp_answers(tools));
+        .respond_with(mcp_answers(tools, |_, _| None));
     mcp.mount(&server).await;
     let challenge = format!("Bearer resource_metadata=\"{uri}/about\"");
     let refusal = ResponseTemplate::new(401).insert_header("www-authenticate", challenge);
@@ -102,6 +111,7 @@ pub fn answer_sign_in(page: &str, approves: bool) {
 
 fn mcp_answers(
     tools: &'static [&'static str],
+    answer_first: fn(&str, &Value) -> Option<Value>,
 ) -> impl Fn(&Request) -> ResponseTemplate + Send + Sync + 'static {
     move |request: &Request| {
         let Ok(request) = request.body_json::<Value>() else {
@@ -111,7 +121,9 @@ fn mcp_answers(
             return ResponseTemplate::new(202);
         };
         let params = &request["params"];
-        let result = match request["method"].as_str().unwrap_or_default() {
+        let method = request["method"].as_str().unwrap_or_default();
+        let result = match method {
+            _ if let Some(result) = answer_first(method, params) => result,
             "initialize" => json!({
                 "protocolVersion": "2025-11-25",
                 "capabilities": {"tools": {}},

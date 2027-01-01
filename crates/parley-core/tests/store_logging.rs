@@ -10,9 +10,7 @@ use parley_core::search::Query;
 use parley_core::store::{AttachmentInfo, AttachmentSource, MessageUpdate, NewMessage, Store};
 
 fn secret_text() -> Vec<MessagePart> {
-    vec![MessagePart::Text {
-        text: "secret-text".into(),
-    }]
+    vec![MessagePart::text("secret-text")]
 }
 
 #[tokio::test]
@@ -39,6 +37,7 @@ async fn logs_contain_no_chat_content() {
         file_name: "secret-file.txt".into(),
         media_type: "text/plain".into(),
         kind: AttachmentKind::Text,
+        source: None,
     };
     let source = AttachmentSource::Bytes(b"secret-contents".into());
     let attachment = store.add_attachment(source, info.clone()).await.unwrap();

@@ -90,7 +90,7 @@ impl Fixture {
         self.store.session(self.open().id).await.unwrap().settings
     }
 
-    fn send_all(&mut self, messages: Vec<Message>) {
+    pub fn send_all(&mut self, messages: Vec<Message>) {
         for message in messages {
             self.send(message);
         }

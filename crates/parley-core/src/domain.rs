@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::clock::UnixMillis;
 use crate::llm::Params;
-use crate::mcp::ToolOverrides;
+use crate::mcp::{ServerId, ToolOverrides};
 
 /// What a chat is called, also if it has no title.
 pub fn shown_title(title: Option<&str>) -> &str {
@@ -92,7 +92,7 @@ impl Message {
     /// Its text parts, separated by blank lines.
     pub fn text(&self) -> Cow<'_, str> {
         self.joined(|part| match part {
-            MessagePart::Text { text } => Some(text),
+            MessagePart::Text { text, .. } => Some(text),
             _ => None,
         })
     }
@@ -131,10 +131,12 @@ impl Message {
                 content,
                 is_error,
                 outcome,
+                resources,
             } if tool_use_id == call => Some(ToolResultRef {
                 content,
                 is_error: *is_error,
                 outcome: *outcome,
+                resources,
             }),
             _ => None,
         })
@@ -162,6 +164,7 @@ pub struct ToolResultRef<'a> {
     pub content: &'a [ResultContent],
     pub is_error: bool,
     pub outcome: ToolOutcome,
+    pub resources: &'a [ResourceRef],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +182,9 @@ pub enum Role {
 pub enum MessagePart {
     Text {
         text: String,
+        /// `None`: written here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<McpSource>,
     },
     Thinking {
         text: String,
@@ -209,7 +215,72 @@ pub enum MessagePart {
         is_error: bool,
         #[serde(default)]
         outcome: ToolOutcome,
+        /// For display; the model gets `content`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resources: Vec<ResourceRef>,
     },
+}
+
+impl MessagePart {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text {
+            text: text.into(),
+            source: None,
+        }
+    }
+}
+
+/// What of an MCP server something is. Stored as JSON: new fields must be optional.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum McpSource {
+    McpResource {
+        server_id: ServerId,
+        uri: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mime_type: Option<String>,
+    },
+    McpPrompt {
+        server_id: ServerId,
+        name: String,
+    },
+}
+
+impl McpSource {
+    pub fn server(&self) -> &ServerId {
+        match self {
+            Self::McpResource { server_id, .. } | Self::McpPrompt { server_id, .. } => server_id,
+        }
+    }
+}
+
+/// A resource that a tool's result has or refers to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceRef {
+    pub server_id: ServerId,
+    pub uri: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    /// The place in the result's content that has it. `None`: it has to be read from
+    /// the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded: Option<usize>,
+}
+
+impl ResourceRef {
+    /// What is before the text of an embedded one in the result.
+    pub fn heading(uri: &str) -> String {
+        format!("Resource {uri}:\n")
+    }
+
+    pub fn source(&self) -> McpSource {
+        McpSource::McpResource {
+            server_id: self.server_id.clone(),
+            uri: self.uri.clone(),
+            mime_type: self.mime_type.clone(),
+        }
+    }
 }
 
 /// How a tool call ended, for display.
@@ -268,6 +339,9 @@ pub struct Attachment {
     pub media_type: String,
     pub byte_size: u64,
     pub kind: AttachmentKind,
+    /// `None`: a file of the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<McpSource>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +364,16 @@ mod tests {
     fn round_trip<T: Serialize + DeserializeOwned + PartialEq + fmt::Debug>(value: &T) {
         let text = serde_json::to_string(value).unwrap();
         assert_eq!(&serde_json::from_str::<T>(&text).unwrap(), value, "{text}");
+    }
+
+    fn resource() -> ResourceRef {
+        ResourceRef {
+            server_id: "s".into(),
+            uri: "file:///a".into(),
+            name: "a".into(),
+            mime_type: None,
+            embedded: Some(0),
+        }
     }
 
     fn message(role: Role, parts: Vec<MessagePart>, status: MessageStatus) -> Message {
@@ -347,6 +431,10 @@ mod tests {
                 media_type: "image/png".into(),
                 byte_size: 7,
                 kind,
+                source: Some(McpSource::McpPrompt {
+                    server_id: "s".into(),
+                    name: "p".into(),
+                }),
             });
         }
     }
@@ -363,7 +451,7 @@ mod tests {
             vec![
                 thinking(Some("sig".into())),
                 thinking(None),
-                MessagePart::Text { text: "hi".into() },
+                MessagePart::text("hi"),
                 MessagePart::ToolUse {
                     id: "t1".into(),
                     name: "search".into(),
@@ -395,6 +483,7 @@ mod tests {
                 ],
                 is_error: true,
                 outcome: ToolOutcome::Denied,
+                resources: vec![resource()],
             }],
             MessageStatus::Complete,
         ));
@@ -407,7 +496,11 @@ mod tests {
     #[test]
     fn part_format() {
         let parts = [
-            MessagePart::Text { text: "a".into() },
+            MessagePart::text("a"),
+            MessagePart::Text {
+                text: "a".into(),
+                source: Some(resource().source()),
+            },
             MessagePart::Thinking {
                 text: "b".into(),
                 signature: None,
@@ -430,12 +523,25 @@ mod tests {
                 content: vec![ResultContent::Text { text: "r".into() }],
                 is_error: false,
                 outcome: ToolOutcome::LimitReached,
+                resources: vec![],
+            },
+            MessagePart::ToolResult {
+                tool_use_id: "2".into(),
+                content: vec![],
+                is_error: false,
+                outcome: ToolOutcome::Ok,
+                resources: vec![resource()],
             },
         ];
         assert_eq!(
             serde_json::to_value(parts).unwrap(),
             json!([
                 {"type": "text", "text": "a"},
+                {
+                    "type": "text",
+                    "text": "a",
+                    "source": {"type": "mcp_resource", "server_id": "s", "uri": "file:///a"}
+                },
                 {"type": "thinking", "text": "b"},
                 {"type": "thinking", "text": "", "signature": "{}", "redacted": true},
                 {"type": "tool_use", "id": "1", "name": "n", "input": {}},
@@ -445,6 +551,16 @@ mod tests {
                     "content": [{"type": "text", "text": "r"}],
                     "is_error": false,
                     "outcome": "limit_reached"
+                },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "2",
+                    "content": [],
+                    "is_error": false,
+                    "outcome": "ok",
+                    "resources": [
+                        {"server_id": "s", "uri": "file:///a", "name": "a", "embedded": 0}
+                    ]
                 },
             ])
         );

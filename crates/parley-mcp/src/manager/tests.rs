@@ -106,6 +106,47 @@ impl Call for FakeCaller {
         }
         Ok(ToolOutput::text(format!("{server}: {tool}")))
     }
+
+    fn offers(&self) -> Offers {
+        Offers {
+            prompts: true,
+            ..Offers::default()
+        }
+    }
+
+    async fn resources(&self, _limit: Duration) -> Result<Arc<Resources>, CallError> {
+        Ok(Arc::default())
+    }
+
+    async fn prompts(&self, _limit: Duration) -> Result<Arc<Listed<Prompt>>, CallError> {
+        Err("broken".into())
+    }
+
+    async fn complete(&self, what: Completion, _limit: Duration) -> Result<Vec<String>, CallError> {
+        Ok(vec![what.value])
+    }
+
+    async fn read(
+        &self,
+        uri: String,
+        _name: &str,
+        _limit: Duration,
+    ) -> Result<Vec<Result<Item, String>>, CallError> {
+        let is_refused = self.1.refusals.lock().unwrap().pop().is_some();
+        if is_refused {
+            return Err(CallError::SignIn(Challenge::default()));
+        }
+        Ok(vec![Err(uri)])
+    }
+
+    async fn prompt(
+        &self,
+        _name: String,
+        _arguments: Vec<(String, String)>,
+        _limit: Duration,
+    ) -> Result<Vec<PromptMessage>, CallError> {
+        Ok(vec![])
+    }
 }
 
 fn cache(identity: String, tools: &[&str]) -> ToolCache {
@@ -278,15 +319,26 @@ async fn a_crash_loop_ends() {
     mcp.add_caches([(files.id.clone(), cache(files.identity(), &["a"]))]);
     let error = Err("files does not run: no luck".into());
     assert_eq!(call(&mcp, "files__a").await, error);
+    assert_eq!(
+        mcp.read(&files.id, "x:".into(), "x").await,
+        error.map(|_| vec![])
+    );
     assert_eq!(world.starts(), 6);
-    tokio::time::sleep(CALL_RETRY).await;
-    assert!(call(&mcp, "files__a").await.is_ok());
+    // Not if the user asks.
+    assert_eq!(mcp.prompts(&files.id).await, Err("files: broken".into()));
+    assert_eq!(world.starts(), 7);
 
     // Restart does not wait.
-    world.fail(1, &Failure::permanent("gone"));
-    mcp.restart(&files.id).await.unwrap();
-    settle().await;
-    assert_eq!(mcp.status(&files.id), ServerStatus::Failed("gone".into()));
+    let fail = async || {
+        world.fail(1, &Failure::permanent("gone"));
+        mcp.restart(&files.id).await.unwrap();
+        settle().await;
+        assert_eq!(mcp.status(&files.id), ServerStatus::Failed("gone".into()));
+    };
+    fail().await;
+    tokio::time::sleep(CALL_RETRY).await;
+    assert!(call(&mcp, "files__a").await.is_ok());
+    fail().await;
     mcp.restart(&files.id).await.unwrap();
     settle().await;
     assert_eq!(mcp.status(&files.id), ServerStatus::Running);
@@ -380,6 +432,27 @@ async fn commands_wait_for_the_user() {
     assert_eq!(world.starts(), 1);
     // Not before every turn.
     assert!(!mcp.must_prepare(&chat()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn resources_wait_for_the_user_too() {
+    let (mcp, world, _events) = setup();
+    let files = unconfirmed("files");
+    mcp.configure(std::slice::from_ref(&files));
+    for run in [false, true] {
+        let listing = tokio::spawn({
+            let (mcp, id) = (mcp.clone(), files.id.clone());
+            async move { mcp.prompts(&id).await }
+        });
+        settle().await;
+        assert_eq!((mcp.pending().len(), world.starts()), (1, 0));
+        assert!(mcp.answer(&files.id, &files.identity(), run));
+        let expected = if run { "files: broken" } else { NOT_APPROVED };
+        assert_eq!(listing.await.unwrap(), Err(expected.into()));
+    }
+    assert_eq!(world.starts(), 1);
+    let servers = mcp.servers(&chat());
+    assert!(servers[0].has_prompts && !servers[0].has_resources);
 }
 
 #[tokio::test(start_paused = true)]
@@ -651,6 +724,29 @@ async fn output_is_told_once_until_read() {
     assert_eq!(mcp.output(&files.id), ["1", "2"]);
     output.push("3".into());
     assert_eq!(told().await, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reading_asks_for_a_sign_in_too() {
+    let (mcp, world, _events) = setup();
+    mcp.configure(&[server("x")]);
+    let id = ServerId::from("x");
+    let wanted = "Sign-in required for x. Sign in to it in Settings.";
+    world.refusals.lock().unwrap().push(());
+    let refused = mcp.read(&id, "a:b".into(), "b").await;
+    assert_eq!(refused.err().unwrap(), wanted);
+    assert_eq!(mcp.status(&id), ServerStatus::SignInRequired);
+    assert!(mcp.read(&id, "a:b".into(), "b").await.is_ok());
+    assert_eq!(mcp.status(&id), ServerStatus::Running);
+
+    // Also if it does not start.
+    mcp.stop(&id);
+    let failure = Failure {
+        challenge: Some(Challenge::default()),
+        ..Failure::permanent("x")
+    };
+    world.failures.lock().unwrap().push_back(failure);
+    assert_eq!(mcp.prompts(&id).await.err().unwrap(), wanted);
 }
 
 #[tokio::test(start_paused = true)]

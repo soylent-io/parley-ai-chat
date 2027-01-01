@@ -4,24 +4,29 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use parley_core::mcp::{EnvVar, McpServer, McpTool, ToolCache, Transport};
+use parley_core::attachment::Item;
+use parley_core::mcp::{EnvVar, McpServer, McpTool, ServerId, ToolCache, Transport};
 use parley_core::net::is_local;
 use parley_core::schema::{Removed, keep_referenced, referenced};
 use parley_core::text::shortened;
 use parley_core::tools::ToolOutput;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::{
-    CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotification,
-    CancelledNotificationParam, ClientCapabilities, ClientConfig, ClientRequest, Implementation,
-    ProtocolVersion, RequestId, ServerResult, SubscriptionFilter,
+    ArgumentInfo, CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotification,
+    CancelledNotificationParam, ClientCapabilities, ClientConfig, ClientRequest,
+    CompleteRequestParams, CompletionContext, ErrorCode, GetPromptRequestParams, GetPromptResponse,
+    Implementation, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
+    ReadResourceResponse, Reference, RequestId, ServerCapabilities, ServerNotification,
+    ServerResult, SubscriptionFilter,
 };
 use rmcp::service::{
-    ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _, NotificationContext, Peer,
-    PeerRequestOptions, RunningService, RunningServiceCancellationToken, ServiceError,
+    ClientCacheConfig, ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _,
+    NotificationContext, Peer, PeerRequestOptions, RunningService, RunningServiceCancellationToken,
+    ServiceError,
 };
 use rmcp::transport::auth::{AuthClient, AuthorizationManager};
 use rmcp::transport::streamable_http_client::{
@@ -31,7 +36,7 @@ use rmcp::transport::{IntoTransport, StreamableHttpClientTransport};
 use rmcp::{ClientHandler, RoleClient};
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OnceCell};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -39,6 +44,7 @@ use tokio_util::sync::CancellationToken;
 use crate::oauth::{self, Challenge, Slot};
 use crate::output::Output;
 use crate::process::{Command, Process};
+use crate::resources::{self, Completed, Completion, Listed, Prompt, PromptMessage, Resources};
 use crate::secrets::Secrets;
 use crate::{content, path};
 
@@ -48,6 +54,10 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Between attempts to hear about changed tools.
 const LISTEN_AGAIN: Duration = Duration::from_secs(30);
 const MAX_ERROR: usize = 500;
+/// Of each list of resources or prompts.
+const MAX_PAGES: usize = 10;
+/// Until Parley can ask the user for it.
+const NEEDS_INPUT: &str = "This server needs input Parley cannot provide yet";
 /// For errors after which nobody knows.
 const MAY_HAVE_RUN: &str = "The tool may have run.";
 /// Of a server whose headers are not accepted.
@@ -115,13 +125,36 @@ pub(crate) trait Call: Send + Sync {
         input: Value,
         limit: Duration,
     ) -> Result<ToolOutput, CallError>;
+
+    /// What it says it has.
+    fn offers(&self) -> Offers;
+
+    /// Known ones without asking again. Like the following, `limit` is for all of it,
+    /// and errors are without the server's name.
+    async fn resources(&self, limit: Duration) -> Result<Arc<Resources>, CallError>;
+    async fn prompts(&self, limit: Duration) -> Result<Arc<Listed<Prompt>>, CallError>;
+    /// Nothing if the server cannot do it.
+    async fn complete(&self, what: Completion, limit: Duration) -> Result<Vec<String>, CallError>;
+    /// `name`: of the resource. Each of its contents, or why it cannot be used.
+    async fn read(
+        &self,
+        uri: String,
+        name: &str,
+        limit: Duration,
+    ) -> Result<Vec<Result<Item, String>>, CallError>;
+    async fn prompt(
+        &self,
+        name: String,
+        arguments: Vec<(String, String)>,
+        limit: Duration,
+    ) -> Result<Vec<PromptMessage>, CallError>;
 }
 
 #[derive(Debug)]
 pub(crate) enum CallError {
-    /// For the model and the user.
+    /// For the user, and of tools for the model.
     Failed(String),
-    /// The call did not run.
+    /// It did not run.
     SignIn(Challenge),
 }
 
@@ -138,6 +171,18 @@ struct Hidden {
     secrets: Secrets,
     /// If the user can sign in to the server.
     sign_in: Option<Arc<Slot>>,
+}
+
+impl From<String> for CallError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for CallError {
+    fn from(error: &str) -> Self {
+        error.to_owned().into()
+    }
 }
 
 impl Hidden {
@@ -167,10 +212,78 @@ impl Hidden {
     }
 }
 
-/// Our side: it offers the server nothing, and hears of changed tools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Offers {
+    pub resources: bool,
+    pub prompts: bool,
+    pub completions: bool,
+}
+
+/// What a server lists, until that changes.
+struct Known<T>(Mutex<Arc<OnceCell<Arc<T>>>>);
+
+impl<T> Default for Known<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T> Known<T> {
+    fn cell(&self) -> MutexGuard<'_, Arc<OnceCell<Arc<T>>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What is being listed now may be outdated already: it goes to the old cell.
+    fn clear(&self) {
+        *self.cell() = Arc::default();
+    }
+
+    /// The known ones, or what `list` gives. `is_told`: of changes.
+    async fn get<E>(
+        &self,
+        is_told: bool,
+        list: impl Future<Output = Result<T, E>>,
+    ) -> Result<Arc<T>, E> {
+        if !is_told {
+            self.clear();
+        }
+        let cell = self.cell().clone();
+        let listed = cell.get_or_try_init(|| async { Ok(Arc::new(list.await?)) });
+        listed.await.cloned()
+    }
+}
+
+/// Filled when the user looks at them.
+#[derive(Default)]
+struct Lists {
+    /// The server refused to tell of changes.
+    is_untold: AtomicBool,
+    resources: Known<Resources>,
+    prompts: Known<Listed<Prompt>>,
+}
+
+/// Our side: it offers the server nothing, and hears of changed lists.
 #[derive(Clone)]
 struct Client {
     tools_changed: Arc<Notify>,
+    lists: Arc<Lists>,
+}
+
+impl Client {
+    fn changed(&self, list: List) {
+        match list {
+            List::Tools => self.tools_changed.notify_one(),
+            List::Resources => self.lists.resources.clear(),
+            List::Prompts => self.lists.prompts.clear(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum List {
+    Tools,
+    Resources,
+    Prompts,
 }
 
 impl ClientHandler for Client {
@@ -180,7 +293,15 @@ impl ClientHandler for Client {
     }
 
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        self.tools_changed.notify_one();
+        self.changed(List::Tools);
+    }
+
+    async fn on_resource_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        self.changed(List::Resources);
+    }
+
+    async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        self.changed(List::Prompts);
     }
 }
 
@@ -217,8 +338,8 @@ impl Connection {
     ) -> Result<Self, Failure> {
         let client = Client {
             tools_changed: Arc::default(),
+            lists: Arc::default(),
         };
-        let tools_changed = client.tools_changed.clone();
         let attempt = async |mode| match &server.transport {
             Transport::Stdio {
                 command,
@@ -288,17 +409,22 @@ impl Connection {
         let caller = Caller {
             peer: service.peer().clone(),
             hidden,
+            server: server.id.clone(),
+            lists: client.lists.clone(),
             was_closed: AtomicBool::new(false),
         };
+        // Its old answers would look like the current ones.
+        let uncached = ClientCacheConfig::disabled();
+        caller.peer.set_response_cache_config(uncached).await;
         let ended = CancellationToken::new();
         let on_end = ended.clone().drop_guard();
         let info = caller.peer.peer_info();
         let is_older = info.is_some_and(|info| info.protocol_version.has_initialize());
-        let listener = tokio::spawn(listen(caller.peer.clone(), tools_changed.clone()));
+        let listener = tokio::spawn(listen(caller.peer.clone(), client.clone()));
         Ok(Self {
             caller: Arc::new(caller),
             identity: server.identity(),
-            tools_changed,
+            tools_changed: client.tools_changed,
             close: Some(service.cancellation_token()),
             service: tokio::spawn(async move {
                 let _ended = on_end;
@@ -391,27 +517,42 @@ impl Drop for Connection {
     }
 }
 
-/// Newer servers tell of changed tools only if asked.
-async fn listen(peer: Peer<RoleClient>, tools_changed: Arc<Notify>) {
-    let tells = peer.peer_info().is_some_and(|info| {
-        let tools = info.capabilities.tools.as_ref();
-        !info.protocol_version.has_initialize()
-            && tools.is_some_and(|tools| tools.list_changed == Some(true))
-    });
-    if !tells {
+/// Newer servers tell of changed lists only if asked.
+async fn listen(peer: Peer<RoleClient>, client: Client) {
+    let Some(info) = peer
+        .peer_info()
+        .filter(|i| !i.protocol_version.has_initialize())
+    else {
+        return;
+    };
+    let filter = SubscriptionFilter::builder()
+        .tools_list_changed()
+        .prompts_list_changed()
+        .resources_list_changed()
+        .build()
+        .supported_by(&info.capabilities);
+    if filter == SubscriptionFilter::default() {
         return;
     }
     loop {
-        let filter = SubscriptionFilter::builder().tools_list_changed().build();
-        match peer.listen(filter).await {
+        match peer.listen(filter.clone()).await {
             Ok(mut changes) => {
-                while let Ok(Some(_)) = changes.next().await {
-                    tools_changed.notify_one();
+                // What changed before is not told.
+                client.changed(List::Resources);
+                client.changed(List::Prompts);
+                while let Ok(Some(change)) = changes.next().await {
+                    client.changed(match change {
+                        ServerNotification::ToolListChangedNotification(_) => List::Tools,
+                        ServerNotification::ResourceListChangedNotification(_) => List::Resources,
+                        ServerNotification::PromptListChangedNotification(_) => List::Prompts,
+                        _ => continue,
+                    });
                 }
             }
             Err(error) => {
-                tracing::debug!(target: "mcp", %error, "no news of changed tools");
+                tracing::debug!(target: "mcp", %error, "no news of changed lists");
                 if matches!(error, ServiceError::McpError(_)) {
+                    client.lists.is_untold.store(true, Ordering::Relaxed);
                     return;
                 }
             }
@@ -645,10 +786,12 @@ fn collect_branches<'a>(
     }
 }
 
-/// Calls the tools of a server.
+/// Calls the tools of a server and reads its resources and prompts.
 struct Caller {
     peer: Peer<RoleClient>,
     hidden: Hidden,
+    server: ServerId,
+    lists: Arc<Lists>,
     /// A call found out. The peer may say so only a moment later.
     was_closed: AtomicBool,
 }
@@ -684,9 +827,10 @@ impl Call for Caller {
         let result = request.await_response().await;
         cancel.id = None;
         match result {
-            Ok(ServerResult::CallToolResult(result)) => Ok(content::output(result)),
+            Ok(ServerResult::CallToolResult(result)) => Ok(content::output(result, &self.server)),
             Ok(ServerResult::EmptyResult(_)) => {
-                Ok(content::output(CallToolResult::success(vec![])))
+                let empty = CallToolResult::success(vec![]);
+                Ok(content::output(empty, &self.server))
             }
             Ok(ServerResult::InputRequiredResult(_)) => Err(CallError::Failed(
                 "The tool asks for input, which Parley does not support yet.".into(),
@@ -696,16 +840,214 @@ impl Call for Caller {
             ))),
             // What the server says about the call.
             Err(ServiceError::McpError(error)) => {
-                let text = short(&self.hidden.redact(&error.message));
-                Err(CallError::Failed(text))
+                Err(CallError::Failed(self.shown(&error.message)))
             }
             Err(error) => Err(self.failed(server, &error)),
         }
     }
+
+    fn offers(&self) -> Offers {
+        let info = self.peer.peer_info();
+        info.map_or_default(|info| Offers {
+            resources: info.capabilities.resources.is_some(),
+            prompts: info.capabilities.prompts.is_some(),
+            completions: info.capabilities.completions.is_some(),
+        })
+    }
+
+    async fn resources(&self, limit: Duration) -> Result<Arc<Resources>, CallError> {
+        if !self.offers().resources {
+            return Ok(Arc::default());
+        }
+        let resources = pages(|page| {
+            let peer = self.peer.clone();
+            async move {
+                let page = peer.list_resources(page).await?;
+                Ok((page.resources, page.next_cursor))
+            }
+        });
+        let templates = pages(|page| {
+            let peer = self.peer.clone();
+            async move {
+                let page = peer.list_resource_templates(page).await?;
+                Ok((page.resource_templates, page.next_cursor))
+            }
+        });
+        let listed = async {
+            let (resources, templates) = tokio::join!(resources, templates);
+            let resources = resources?;
+            let templates = match templates {
+                // Having resources does not mean to know of templates.
+                Err(ServiceError::McpError(error)) if error.code == ErrorCode::METHOD_NOT_FOUND => {
+                    Listed::default()
+                }
+                templates => templates?,
+            };
+            Ok(Resources {
+                resources: Listed::of(resources),
+                templates: Listed::of(templates),
+            })
+        };
+        let listed = Box::pin(self.answer(listed, limit));
+        let is_told = self.is_told(|of| of.resources.as_ref()?.list_changed);
+        self.lists.resources.get(is_told, listed).await
+    }
+
+    async fn prompts(&self, limit: Duration) -> Result<Arc<Listed<Prompt>>, CallError> {
+        if !self.offers().prompts {
+            return Ok(Arc::default());
+        }
+        let prompts = async {
+            let prompts = pages(|page| {
+                let peer = self.peer.clone();
+                async move {
+                    let page = peer.list_prompts(page).await?;
+                    Ok((page.prompts, page.next_cursor))
+                }
+            });
+            Ok(Listed::of(prompts.await?))
+        };
+        let prompts = Box::pin(self.answer(prompts, limit));
+        let is_told = self.is_told(|of| of.prompts.as_ref()?.list_changed);
+        self.lists.prompts.get(is_told, prompts).await
+    }
+
+    async fn complete(&self, what: Completion, limit: Duration) -> Result<Vec<String>, CallError> {
+        if !self.offers().completions {
+            return Ok(vec![]);
+        }
+        let of = match what.of {
+            Completed::Template(uri) => Reference::for_resource(uri),
+            Completed::Prompt(name) => Reference::for_prompt(name),
+        };
+        let argument = ArgumentInfo::new(what.argument, what.value);
+        let mut params = CompleteRequestParams::new(of, argument);
+        if !what.earlier.is_empty() {
+            let earlier = what.earlier.into_iter().collect();
+            params = params.with_context(CompletionContext::with_arguments(earlier));
+        }
+        let completed = self.answer(self.peer.complete(params), limit).await?;
+        Ok(resources::suggested(completed.completion.values))
+    }
+
+    async fn read(
+        &self,
+        uri: String,
+        name: &str,
+        limit: Duration,
+    ) -> Result<Vec<Result<Item, String>>, CallError> {
+        let params = ReadResourceRequestParams::new(uri);
+        let read = self.answer(self.peer.read_resource_once(params), limit);
+        match read.await? {
+            ReadResourceResponse::Complete(result) if result.contents.is_empty() => {
+                Err("The resource is empty".into())
+            }
+            ReadResourceResponse::Complete(result) => {
+                let contents = result.contents.into_iter();
+                let items = contents.map(|contents| resources::item(&self.server, contents, name));
+                Ok(items.collect())
+            }
+            _ => Err(NEEDS_INPUT.into()),
+        }
+    }
+
+    async fn prompt(
+        &self,
+        name: String,
+        arguments: Vec<(String, String)>,
+        limit: Duration,
+    ) -> Result<Vec<PromptMessage>, CallError> {
+        let mut params = GetPromptRequestParams::new(name.clone());
+        if !arguments.is_empty() {
+            let arguments = arguments.into_iter();
+            let arguments = arguments
+                .map(|(name, value)| (name, value.into()))
+                .collect();
+            params = params.with_arguments(arguments);
+        }
+        let result = self.answer(self.peer.get_prompt_once(params), limit);
+        match result.await? {
+            GetPromptResponse::Complete(result) => {
+                let messages = result.messages.into_iter();
+                let messages =
+                    messages.map(|message| resources::prompt_message(&self.server, &name, message));
+                Ok(messages.collect())
+            }
+            _ => Err(NEEDS_INPUT.into()),
+        }
+    }
+}
+
+/// The items of all pages up to [`MAX_PAGES`].
+async fn pages<T, F>(
+    list: impl Fn(Option<PaginatedRequestParams>) -> F,
+) -> Result<Listed<T>, ServiceError>
+where
+    F: Future<Output = Result<(Vec<T>, Option<String>), ServiceError>>,
+{
+    let mut items = vec![];
+    let mut next = None;
+    for _ in 0..MAX_PAGES {
+        let page = PaginatedRequestParams::default().with_cursor(next);
+        let (found, cursor) = list(Some(page)).await?;
+        items.extend(found);
+        next = cursor;
+        if next.is_none() {
+            break;
+        }
+    }
+    Ok(Listed {
+        items,
+        is_cut: next.is_some(),
+    })
 }
 
 impl Caller {
+    /// Of changes of a list: otherwise it is asked for each time.
+    fn is_told(&self, tells: impl Fn(&ServerCapabilities) -> Option<bool>) -> bool {
+        let info = self.peer.peer_info();
+        info.is_some_and(|info| tells(&info.capabilities) == Some(true))
+            && !self.lists.is_untold.load(Ordering::Relaxed)
+    }
+
+    /// Of an error.
+    fn shown(&self, text: &str) -> String {
+        short(&self.hidden.redact(text))
+    }
+
+    async fn answer<T>(
+        &self,
+        request: impl Future<Output = Result<T, ServiceError>>,
+        limit: Duration,
+    ) -> Result<T, CallError> {
+        let Ok(answer) = timeout(limit, request).await else {
+            return Err(format!("No answer in {} s", limit.as_secs()).into());
+        };
+        answer.map_err(|error| {
+            self.note(&error);
+            match &error {
+                error if let Some(refusal) = self.hidden.refusal(error) => match refusal {
+                    Refusal::SignIn(challenge) => CallError::SignIn(challenge),
+                    Refusal::Unauthorized => AUTH_REQUIRED.into(),
+                },
+                ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
+                    "The server stopped before it answered".into()
+                }
+                ServiceError::McpError(error) => self.shown(&error.message).into(),
+                error => self.shown(&root(error)).into(),
+            }
+        })
+    }
+
+    /// For [`Call::is_gone`].
+    fn note(&self, error: &ServiceError) {
+        if matches!(error, ServiceError::TransportClosed) {
+            self.was_closed.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn failed(&self, server: &str, error: &ServiceError) -> CallError {
+        self.note(error);
         let text = match error {
             error if let Some(refusal) = self.hidden.refusal(error) => match refusal {
                 Refusal::SignIn(challenge) => return CallError::SignIn(challenge),
@@ -715,15 +1057,9 @@ impl Caller {
                 unknown(&format!("Tool timed out after {} s.", timeout.as_secs()))
             }
             ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
-                if matches!(error, ServiceError::TransportClosed) {
-                    self.was_closed.store(true, Ordering::Relaxed);
-                }
                 unknown(&format!("{server} stopped before it answered."))
             }
-            error => {
-                let text = short(&self.hidden.redact(&root(error)));
-                unknown(&format!("{server}: {text}."))
-            }
+            error => unknown(&format!("{server}: {}.", self.shown(&root(error)))),
         };
         CallError::Failed(text)
     }

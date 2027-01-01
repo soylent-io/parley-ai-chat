@@ -10,6 +10,7 @@ mod oauth;
 mod output;
 mod path;
 mod process;
+mod resources;
 mod secrets;
 mod valid;
 
@@ -18,6 +19,10 @@ mod valid;
 pub const UNSAFE_LOG_TARGET: &str = "rmcp::transport";
 
 pub use import::{ImportEntry, looks_secret, parse_import};
-pub use manager::{Event, Mcp, Pending, SearchPath, ServerStatus, SignIn};
+pub use manager::{ChatServer, Event, Mcp, Pending, SearchPath, ServerStatus, SignIn};
+pub use resources::{
+    Argument, Completed, Completion, Listed, Prompt, PromptContent, PromptMessage, Resource,
+    Resources, Template, Variable, file_name,
+};
 pub use secrets::{SecretSource, Secrets};
 pub use valid::check;

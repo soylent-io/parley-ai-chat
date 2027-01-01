@@ -24,6 +24,7 @@ pub fn attachment(sha256: &str, file_name: &str, kind: AttachmentKind) -> Attach
         media_type: media_type.into(),
         byte_size: 1234,
         kind,
+        source: None,
     }
 }
 
@@ -32,7 +33,7 @@ pub fn message(role: Role, text: &str) -> Message {
         id: MessageId::generate(),
         session_id: SessionId::generate(),
         role,
-        parts: vec![MessagePart::Text { text: text.into() }],
+        parts: vec![MessagePart::text(text)],
         attachments: vec![],
         created_at: TIME,
         status: MessageStatus::Complete,
@@ -57,6 +58,7 @@ pub fn tool_turn() -> Vec<Message> {
         }],
         is_error: false,
         outcome: ToolOutcome::Ok,
+        resources: vec![],
     };
     let with = |role, part| Message {
         parts: vec![part],

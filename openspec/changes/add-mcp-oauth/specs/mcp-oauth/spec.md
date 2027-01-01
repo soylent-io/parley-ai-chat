@@ -63,7 +63,7 @@ Access tokens, refresh tokens and client registrations SHALL be stored only in t
 - **THEN** the message is shown and logged without it
 
 ### Requirement: Re-authentication prompt
-When a tool call fails with 401 because the sign-in is no longer valid, the call SHALL wait while its card offers Sign in and Skip; after a successful sign-in the call SHALL run. Skip or a failed sign-in SHALL return an error result saying sign-in is required. A 403 with `insufficient_scope` SHALL prompt the same way and request the additional scopes.
+When a tool call fails with 401 because the sign-in is no longer valid, the call SHALL wait while its card offers Sign in and Skip; after a successful sign-in the call SHALL run. Skip or a failed sign-in SHALL return an error result saying sign-in is required. A 403 with `insufficient_scope` SHALL prompt the same way and request the additional scopes. Lists, resources and prompts SHALL fail with a message that names the server and the sign-in in Settings.
 
 #### Scenario: Revoked refresh token
 - **WHEN** a tool call gets 401 and refreshing fails
@@ -72,6 +72,10 @@ When a tool call fails with 401 because the sign-in is no longer valid, the call
 #### Scenario: Insufficient scope
 - **WHEN** a tool call gets 403 with `error="insufficient_scope", scope="write"`
 - **THEN** the card offers Sign in, and the sign-in asks for the granted scopes and `write`
+
+#### Scenario: Reading a resource
+- **WHEN** the user opens a resource and the server answers 401
+- **THEN** the error says to sign in to the server in Settings, where it shows "Sign-in required" with Sign in
 
 #### Scenario: Skip
 - **WHEN** the user presses Skip

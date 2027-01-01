@@ -63,15 +63,20 @@ pub fn view<'a>(
                     go_on: can_continue && is_last,
                 };
                 let cards = chat.cards(open, index, &tools).into_iter();
-                let cards = cards.map(|card| tool_card::view(open, view, card));
+                let cards = cards.map(|card| tool_card::view(open, view, card, settings));
                 let is_preparing = is_last && chat.is_preparing(open);
                 let waiting = if is_preparing { PREPARING } else { "…" };
                 let cards = cards.collect();
                 reply(view, cards, is_last, can, waiting, &style, &chat.formulas)
             }
             Role::User => match editor.filter(|editor| editor.message == view.message.id) {
-                Some(editor) => edited(open, editor, chat.can_save(open, editor, settings)),
-                None => user(open, view, can_edit),
+                Some(editor) => edited(
+                    open,
+                    editor,
+                    chat.can_save(open, editor, settings),
+                    settings,
+                ),
+                None => user(open, view, can_edit, settings),
             },
             // On the cards.
             Role::Tool => return None,
@@ -107,7 +112,12 @@ fn framed(message: Element<'_, Message>, is_match: bool) -> Element<'_, Message>
     frame.boxed()
 }
 
-fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Element<'a, Message> {
+fn user<'a>(
+    open: &'a OpenChat,
+    view: &'a MessageView,
+    can_edit: bool,
+    settings: &Settings,
+) -> Element<'a, Message> {
     let text = view.message.text();
     // There may be only attachments.
     let has_text = !text.trim().is_empty();
@@ -116,7 +126,7 @@ fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Elemen
             .padding([10.0, 16.0])
             .style(|theme| weak_box(theme, 18))
     });
-    let files = attachments::sent(open, &view.message.attachments);
+    let files = attachments::sent(open, &view.message.attachments, settings);
     let edit = can_edit.then(|| {
         let edit = Message::Chat(Action::EditMessage(view.message.id));
         icon_button(icons::EDIT, "Edit", Some(edit))
@@ -141,12 +151,18 @@ fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Elemen
 }
 
 /// The user's message while it is edited.
-fn edited<'a>(open: &'a OpenChat, editor: &'a Editor, can_save: bool) -> Element<'a, Message> {
+fn edited<'a>(
+    open: &'a OpenChat,
+    editor: &'a Editor,
+    can_save: bool,
+    settings: &Settings,
+) -> Element<'a, Message> {
     let keys = Keys {
         enter: Action::SaveEdit,
         escape: Some(Action::CancelEdit),
         // Only text: attachments cannot be added.
         paste: None,
+        has_menu: false,
     };
     let field = composer::field(&editor.text, EDITOR_ID, keys)
         .on_action(|action| Message::Chat(Action::EditorInput(action)));
@@ -156,7 +172,7 @@ fn edited<'a>(open: &'a OpenChat, editor: &'a Editor, can_save: bool) -> Element
     } else {
         field
     };
-    let attachments = attachments::edited(open, &editor.attachments);
+    let attachments = attachments::edited(open, &editor.attachments, settings);
     let buttons = row![
         small_button("Cancel")
             .style(secondary)

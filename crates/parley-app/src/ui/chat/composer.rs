@@ -12,14 +12,15 @@ use parley_core::os::Os;
 use parley_core::settings::Settings;
 
 use crate::app::{Message, WindowKind};
-use crate::chat::{Action, COMPOSER_ID, Chat, OpenChat, Readiness};
+use crate::chat::{Action, COMPOSER_ID, Chat, OpenChat, Readiness, SheetAction};
 use crate::models::Models;
 use crate::shortcut::Shortcut;
+use crate::sidebar::Direction;
 use crate::ui::fonts;
 use crate::ui::icons::{self, icon_button, main_button};
 use crate::ui::map_events::{editor_without_shortcuts, keyed};
 use crate::ui::models as ui_models;
-use crate::ui::style::{STYLE, muted, slot};
+use crate::ui::style::{STYLE, muted, quiet, slot, small_button};
 
 use super::attachments;
 
@@ -36,6 +37,7 @@ pub fn view<'a>(
     open: &'a OpenChat,
     settings: &'a Settings,
     models: &'a Models,
+    has_menu: bool,
 ) -> Element<'a, Message> {
     let readiness = open.readiness(settings);
     let is_replying = chat.is_replying(open.id);
@@ -46,10 +48,16 @@ pub fn view<'a>(
         Readiness::Loading | Readiness::Ready => None,
     };
     let enabled = problem.is_none();
-    let escape = is_replying.then_some(Action::Stop);
+    let (enter, escape) = if has_menu {
+        let pick = Action::Sheet(SheetAction::PickRow(None));
+        (pick, Some(Action::Sheet(SheetAction::CloseMenu)))
+    } else {
+        (Action::Send, is_replying.then_some(Action::Stop))
+    };
     let keys = Keys {
-        enter: Action::Send,
+        enter,
         escape,
+        has_menu,
         // Also of files and images.
         paste: Some(Action::Paste),
     };
@@ -96,9 +104,11 @@ pub fn view<'a>(
         });
     let attach = enabled.then_some(Message::Chat(Action::PickFiles));
     let attach = icon_button(icons::ATTACH, "Attach files", attach);
+    let add_context = (!settings.mcp_servers.is_empty()).then(|| add_context(chat, open, enabled));
     let on_pick = |choice| Message::Chat(Action::Pick(choice));
     let tools = row![
         attach,
+        add_context,
         // Another chat's lists are not open.
         keyed(
             open.id,
@@ -110,7 +120,10 @@ pub fn view<'a>(
     .align_y(Alignment::Center);
 
     let bar = column![
-        slot(attachments::chips(&open.chips), STYLE.spacing / 2.0),
+        slot(
+            attachments::chips(&open.chips, settings),
+            STYLE.spacing / 2.0
+        ),
         slot(Some(editor_without_shortcuts(field)), STYLE.spacing / 2.0),
         tools
     ];
@@ -129,11 +142,22 @@ pub fn view<'a>(
     .boxed()
 }
 
+fn add_context<'a>(chat: &Chat, open: &OpenChat, is_enabled: bool) -> Element<'a, Message> {
+    let can_add = is_enabled && chat.has_resources(open);
+    let add = Message::Chat(Action::Sheet(SheetAction::Open));
+    small_button("Add context")
+        .style(quiet)
+        .on_press_maybe(can_add.then_some(add))
+        .boxed()
+}
+
 /// What keys do in a field; the field itself handles the others.
 pub struct Keys {
     pub enter: Action,
     pub escape: Option<Action>,
     pub paste: Option<Action>,
+    /// The up and down arrows are for the menu above it.
+    pub has_menu: bool,
 }
 
 /// A field for a message.
@@ -176,6 +200,17 @@ fn binding(press: KeyPress, keys: &Keys) -> Option<Binding<Message>> {
         } else {
             Binding::Custom(Message::Chat(keys.enter.clone()))
         });
+    }
+    if keys.has_menu && modifiers.is_empty() {
+        let direction = match key {
+            Key::Named(Named::ArrowUp) => Some(Direction::Previous),
+            Key::Named(Named::ArrowDown) => Some(Direction::Next),
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            let step = Action::Sheet(SheetAction::StepMenu(direction));
+            return Some(Binding::Custom(Message::Chat(step)));
+        }
     }
     match Shortcut::for_key(Os::current(), key, *physical_key, *modifiers) {
         Some(Shortcut::Escape) if let Some(escape) = &keys.escape => {

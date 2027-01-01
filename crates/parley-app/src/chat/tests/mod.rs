@@ -7,6 +7,7 @@ mod formulas;
 mod header;
 mod matches;
 mod pane;
+mod resources;
 mod servers;
 mod tools;
 mod updates;
