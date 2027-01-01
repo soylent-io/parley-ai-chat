@@ -74,8 +74,13 @@ pub async fn mcp_server(tools: &'static [&'static str]) -> MockServer {
     server
 }
 
+/// Between two frames of a [`Screen`].
+const FRAME: Duration = Duration::from_millis(16);
+
 /// Unlike the simulator, keeps the state of the widgets from view to view.
 pub struct Screen {
+    /// Of the last frame. Not the real time, which depends on the load.
+    now: std::time::Instant,
     renderer: iced::Renderer,
     cache: Cache,
 }
@@ -83,6 +88,7 @@ pub struct Screen {
 impl Screen {
     pub async fn new() -> Self {
         Self {
+            now: std::time::Instant::now(),
             renderer: renderer().await,
             cache: Cache::default(),
         }
@@ -106,7 +112,8 @@ impl Screen {
         if let Some(operation) = operation {
             ui.operate(&self.renderer, operation);
         }
-        let redraw = window::Event::RedrawRequested(std::time::Instant::now());
+        self.now += FRAME;
+        let redraw = window::Event::RedrawRequested(self.now);
         let events: Vec<_> = std::iter::once(Event::Window(redraw))
             .chain(events)
             .collect();

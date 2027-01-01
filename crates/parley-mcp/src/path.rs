@@ -211,7 +211,9 @@ mod tests {
     #[tokio::test]
     async fn a_program_in_the_background_does_not_delay_the_answer() {
         let command = format!("sleep 20 & printf '{MARK}/x{MARK}'");
-        let output = tokio::time::timeout(SHELL_TIMEOUT, LoginShell.output(&command)).await;
+        // Shorter than the program runs, but enough for a slow shell.
+        let limit = Duration::from_secs(15);
+        let output = tokio::time::timeout(limit, LoginShell.output(&command)).await;
         assert_eq!(marked(&output.unwrap().unwrap()), Some("/x"));
     }
 

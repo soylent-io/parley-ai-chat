@@ -485,7 +485,6 @@ async fn selecting_beyond_the_edge_scrolls() {
                 _ => {}
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
         (steps, copied, position)
     };
     let to = |y| {

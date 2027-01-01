@@ -12,7 +12,6 @@ mod tools;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::stream::SelectAll;
@@ -22,7 +21,7 @@ use iced_test::runtime::{
     Action as RuntimeAction, clipboard as runtime_clipboard, task::into_stream,
     window as runtime_window,
 };
-use parley_core::clock::SystemClock;
+use parley_core::clock::{FakeClock, SystemClock};
 use parley_core::dirs::AppDirs;
 use parley_core::domain::{MessagePart, Usage};
 use parley_core::endpoint::{EndpointId, PresetId, Protocol};
@@ -141,25 +140,10 @@ fn with_endpoints(ids: &[&str]) -> Settings {
     }
 }
 
-/// The system's, which tests can put forward.
-#[derive(Default)]
-struct TestClock(AtomicI64);
-
-impl TestClock {
-    fn advance(&self, by: UnixMillis) {
-        self.0.fetch_add(by, Ordering::Relaxed);
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> UnixMillis {
-        SystemClock.now() + self.0.load(Ordering::Relaxed)
-    }
-}
-
 struct Fixture {
     app: App,
-    clock: Arc<TestClock>,
+    /// Stands still unless a test advances it.
+    clock: Arc<FakeClock>,
     /// Without tools at first.
     tools: Arc<FakeToolRegistry>,
     window: window::Id,
@@ -227,7 +211,7 @@ impl Fixture {
         if !has_mcp {
             services.tools = tools.clone();
         }
-        let clock = Arc::new(TestClock::default());
+        let clock = Arc::new(FakeClock::new(SystemClock.now()));
         let mut fixture = Self {
             app: App::new(Deps {
                 settings,
