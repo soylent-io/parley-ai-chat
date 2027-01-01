@@ -33,7 +33,7 @@ The user SHALL import servers from Claude Desktop-style JSON (`{"mcpServers": {.
 - **THEN** it is shown as skipped with "legacy SSE transport not supported"
 
 ### Requirement: Command confirmation
-A stdio server's command MUST NOT run until the user has confirmed it in a dialog showing the full command line, working directory and environment variable names. Confirmation SHALL be asked again whenever the command, arguments, working directory or environment variable names change.
+A stdio server's command MUST NOT run until the user has confirmed it in a dialog showing the full command line, working directory and environment variables with the values that are not secret. Confirmation SHALL be asked again whenever the command, arguments, working directory or environment variable names change.
 
 #### Scenario: First start
 - **WHEN** a tool of a newly imported stdio server is needed for the first time

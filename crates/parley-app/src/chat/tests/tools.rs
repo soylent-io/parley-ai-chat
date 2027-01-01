@@ -637,8 +637,11 @@ async fn model_without_tools() {
     assert!(!f.finds(TOOLS_OFF) && !f.finds("No tools"));
     f.tools.offer(&["find"]);
     assert!(f.finds(TOOLS_OFF) && f.finds("No tools"));
+    // No server starts for it.
+    f.tools.offer_prepared(&["find"], Duration::from_secs(9999));
     f.ask("Hello").await;
     assert_eq!(f.request(0).tools, []);
+    f.tools.offer_prepared(&["find"], Duration::ZERO);
     f.finish_reply("Hi.").await;
 
     f.act(Action::Pick(Pick::Model("a-2".into())));

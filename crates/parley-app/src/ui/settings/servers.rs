@@ -25,6 +25,8 @@ const FORM_WIDTH: f32 = 560.0;
 const NAME_WIDTH: f32 = 170.0;
 const TIMEOUT_WIDTH: f32 = 80.0;
 const LOG_HEIGHT: f32 = 200.0;
+/// Of its output, below the error of a failed server; the log has more.
+const FAILED_LINES: usize = 5;
 const IMPORT_HEIGHT: f32 = 180.0;
 /// Of descriptions, which servers write for models.
 const DESCRIPTION_CHARS: usize = 200;
@@ -94,20 +96,22 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
             "Connecting…"
         }))
     } else {
-        servers.check_result(&server.id).map(|result| match result {
-            Ok(found) => small(format!("Connected: {found}")),
-            Err(error) => small(visible(error).into_owned()).style(text::danger),
-        })
-    };
-    // Else the line above says the same.
-    let failure = match &status {
-        ServerStatus::Failed(error) if check.is_none() => {
-            Some(small(visible(error).into_owned()).style(text::danger))
+        // The status is newer than the result of a check.
+        match (&status, servers.check_result(&server.id)) {
+            (ServerStatus::Failed(error), _) => Some(failure(error)),
+            (_, Some(Ok(found))) => Some(small(format!("Connected: {found}"))),
+            (ServerStatus::Running, _) | (_, None) => None,
+            (_, Some(Err(error))) => Some(failure(error)),
         }
-        _ => None,
     };
     let shown = servers.shown.as_ref().filter(|(of, _)| *of == server.id);
     let shown = shown.map(|(_, details)| *details);
+    let has_failed = matches!(status, ServerStatus::Failed(_));
+    let last_output = (has_failed && shown != Some(Details::Log)).then(|| {
+        let lines = mcp.output(&server.id);
+        let last = lines[lines.len().saturating_sub(FAILED_LINES)..].join("\n");
+        (!last.is_empty()).then(|| small(visible(&last).into_owned()).font(Font::MONOSPACE))
+    });
     let below = shown.map(|details| match details {
         Details::Tools => match &cache {
             Some(cache) => tools_view(server, &cache.tools),
@@ -119,12 +123,16 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
         line([toggle.boxed(), muted(details).boxed()]),
         small(address(server)).font(Font::MONOSPACE),
         check,
-        failure,
+        last_output,
         actions(servers, server, is_checking, shown),
         below,
     ]
     .spacing(STYLE.spacing / 2.0)
     .boxed()
+}
+
+fn failure<'a>(error: &str) -> text::Text<'a> {
+    small(visible(error).into_owned()).style(text::danger)
 }
 
 fn actions<'a>(

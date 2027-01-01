@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use parley_core::Redacted;
 use parley_core::mcp::ServerId;
 
+/// Lines of a value that are hidden on their own have at least this many bytes.
+const MIN_LINE: usize = 8;
+
 /// Values by name; `Debug` hides them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Secrets(Redacted<BTreeMap<String, String>>);
@@ -39,9 +42,14 @@ impl Secrets {
     /// `text` with each value replaced by `***`.
     pub fn redact(&self, text: &str) -> String {
         let values = self.0.expose().values().map(|value| value.trim());
-        // `Bearer abc`: the server may print only the last part.
-        let parts = values.flat_map(|value| [Some(value), value.split_whitespace().nth(1)]);
-        let mut values: Vec<&str> = parts.flatten().filter(|value| !value.is_empty()).collect();
+        let parts = values.flat_map(|value| {
+            // `Bearer abc`: the server may print only the last part.
+            let last = value.split_whitespace().nth(1);
+            // Output is read by lines. Short ones, such as `}`, are in any text.
+            let lines = value.lines().map(str::trim).filter(|l| l.len() >= MIN_LINE);
+            [Some(value), last].into_iter().flatten().chain(lines)
+        });
+        let mut values: Vec<&str> = parts.filter(|value| !value.is_empty()).collect();
         // A longer one may contain a shorter one.
         values.sort_by_key(|value| std::cmp::Reverse(value.len()));
         values.into_iter().fold(text.to_owned(), |text, value| {
@@ -85,12 +93,14 @@ mod tests {
             ("B", "abcdef"),
             ("C", "Bearer xyz"),
             ("D", " "),
+            ("E", "-----BEGIN KEY-----\nMIIEvQIBADAN\n}\n"),
         ]);
         for (text, expected) in [
             ("token=abcdef abc", "token=*** ***"),
             ("Bearer xyz", "***"),
             ("got xyz", "got ***"),
-            ("nothing here", "nothing here"),
+            ("nothing here }", "nothing here }"),
+            ("key: MIIEvQIBADAN", "key: ***"),
         ] {
             assert_eq!(all.redact(text), expected);
         }

@@ -409,6 +409,35 @@ async fn refused_and_abandoned_questions() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn nobody_is_asked_for_a_server_that_is_turned_off() {
+    let (mcp, world, _events) = setup();
+    let files = unconfirmed("files");
+    let off = McpServer {
+        enabled: false,
+        ..files.clone()
+    };
+    mcp.configure(std::slice::from_ref(&files));
+    mcp.add_caches([(files.id.clone(), cache(files.identity(), &["a"]))]);
+    let calling = tokio::spawn({
+        let mcp = mcp.clone();
+        async move { call(&mcp, "files__a").await }
+    });
+    let restarting = tokio::spawn({
+        let (mcp, id) = (mcp.clone(), files.id.clone());
+        async move { mcp.restart(&id).await }
+    });
+    settle().await;
+    assert_eq!(mcp.pending().len(), 1);
+    mcp.configure(std::slice::from_ref(&off));
+    settle().await;
+    assert_eq!(mcp.pending(), []);
+    let error = "files is turned off".to_owned();
+    assert_eq!(calling.await.unwrap(), Err(error.clone()));
+    assert_eq!(restarting.await.unwrap(), Err(error));
+    assert_eq!(world.starts(), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_changed_server_does_not_get_the_call() {
     let (mcp, world, _events) = setup();
     let files = unconfirmed("files");
@@ -424,7 +453,8 @@ async fn a_changed_server_does_not_get_the_call() {
         ..files.clone()
     };
     mcp.configure(std::slice::from_ref(&changed));
-    mcp.answer(&files.id, &changed.identity(), true);
+    settle().await;
+    assert_eq!(mcp.pending(), []);
     let error = Err("files was changed".into());
     assert_eq!(waiting.await.unwrap(), error);
     assert_eq!(world.starts(), 0);

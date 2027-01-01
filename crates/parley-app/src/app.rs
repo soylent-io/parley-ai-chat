@@ -1705,8 +1705,12 @@ impl App {
                 self.start_work(session, Task::stream(stream))
             }
             chat::Effect::PrepareTools(session, reply, chosen) => {
-                let tools = self.services.tools.clone();
-                let task = chat::prepare_tools(session, reply, *chosen, tools);
+                let task = if self.lacks_tools(session) {
+                    Task::done(Message::ChatEvent(chat::Event::ToolsReady(session, reply)))
+                } else {
+                    let tools = self.services.tools.clone();
+                    chat::prepare_tools(session, reply, *chosen, tools)
+                };
                 self.start_work(session, task)
             }
             chat::Effect::RunTool(run) => {
@@ -1769,6 +1773,16 @@ impl App {
                 Subscription::none()
             },
         ])
+    }
+
+    /// Whether the model that replies is known not to use tools.
+    fn lacks_tools(&self, session: SessionId) -> bool {
+        self.chat
+            .replying(session)
+            .is_some_and(|(endpoint, model)| {
+                self.models.known(&endpoint.id, model).is_some()
+                    && !self.models.capabilities(endpoint, model).tools
+            })
     }
 
     /// Something drawn changes with the time.

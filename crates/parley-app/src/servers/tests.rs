@@ -398,7 +398,13 @@ async fn a_removed_server_leaves_nothing() {
 async fn a_command_runs_only_after_the_user_confirmed_it() {
     let mut h = Harness::new();
     let command = "parley-no-such-command --all";
-    h.add("Git", Kind::Stdio, command, &[("KEY", "1")]).await;
+    h.add(
+        "Git",
+        Kind::Stdio,
+        command,
+        &[("KEY", "1"), ("NODE_OPTIONS", "--require x")],
+    )
+    .await;
     h.click("Test connection");
     h.until(|h| h.servers.question().is_some()).await;
     let question = h.servers.question().unwrap();
@@ -408,7 +414,8 @@ async fn a_command_runs_only_after_the_user_confirmed_it() {
     for shown in [
         "Run the command of “Git”?",
         command,
-        "With the environment variables KEY",
+        "With the environment variables",
+        "KEY (secret)\nNODE_OPTIONS=--require x",
     ] {
         assert!(ui.find(shown).is_ok(), "{shown}");
     }
@@ -507,6 +514,32 @@ async fn a_failed_server_shows_why() {
     assert!(h.finds(&error), "{error}");
     h.click("▸ Log");
     assert!(h.finds("The server wrote nothing."));
+}
+
+/// The program of the tests; it ends at once as it does not know the argument.
+#[tokio::test]
+async fn a_later_failure_replaces_the_result_of_a_test() {
+    let mut h = Harness::new();
+    let program = std::env::current_exe().unwrap();
+    let command = format!("\"{}\" --no-such-option", program.display());
+    h.add("Files", Kind::Stdio, &command, &[]).await;
+    let id = h.server(0).id.clone();
+    let check = Check {
+        number: 0,
+        work: None,
+        result: Some(Ok("old result".into())),
+    };
+    h.servers.checks.insert(id.clone(), check);
+    assert!(h.finds("Connected: old result"));
+    let identity = h.server(0).identity();
+    h.settings.mcp_servers[0].approved_command = Some(identity);
+    h.servers.mcp().configure(&h.settings.mcp_servers);
+    assert!(h.servers.mcp().test(&id).await.is_err());
+    assert!(!h.finds("Connected: old result"));
+    assert!(h.finds("The server stopped while it was starting"));
+    let output = h.servers.mcp().output(&id);
+    let last = output[output.len().saturating_sub(5)..].join("\n");
+    assert!(last.contains("no-such-option") && h.finds(&last), "{last}");
 }
 
 #[tokio::test]

@@ -253,14 +253,17 @@ impl Mcp {
             let entry = match known.map(|index| old.swap_remove(index)) {
                 Some(mut entry) => {
                     let is_same = entry.server.transport == server.transport;
-                    if !is_same || (entry.server.enabled && !server.enabled) {
+                    let is_turned_off = entry.server.enabled && !server.enabled;
+                    if !is_same || is_turned_off {
                         entry.stop();
                     }
                     let identity = server.identity();
-                    entry.is_refused &= identity == entry.identity;
+                    let is_other = identity != entry.identity;
+                    entry.is_refused &= !is_other;
                     entry.identity = identity;
                     entry.server = server.clone();
-                    if !server.needs_confirmation() {
+                    // Who waits looks again.
+                    if is_other || is_turned_off || !server.needs_confirmation() {
                         entry.answer(true);
                     }
                     entry
@@ -369,7 +372,7 @@ impl Mcp {
     /// Connects, lists the tools and stops the server again if it did not run. The
     /// error is for the user.
     pub async fn test(&self, id: &ServerId) -> Result<Arc<ToolCache>, String> {
-        self.0.confirmed(id, true).await?;
+        self.0.confirmed(id, true, |_| Ok(())).await?;
         let result = {
             let mut state = self.0.state();
             let entry = state.entry(id).ok_or("The server was removed")?;
@@ -393,9 +396,10 @@ impl Mcp {
 
     /// Starts it, also if it runs or has failed.
     pub async fn restart(&self, id: &ServerId) -> Result<(), String> {
-        self.0.confirmed(id, true).await?;
+        self.0.confirmed(id, true, Entry::is_on).await?;
         let mut state = self.0.state();
         if let Some(entry) = state.entry(id) {
+            entry.is_on()?;
             entry.stop();
         }
         self.0.start(&mut state, id, None);
@@ -574,6 +578,15 @@ impl Entry {
         format!("{}/{}", self.server.id, self.identity)
     }
 
+    /// The error is for the user.
+    fn is_on(&self) -> Result<(), String> {
+        if self.server.enabled {
+            Ok(())
+        } else {
+            Err(format!("{} is turned off", self.server.name))
+        }
+    }
+
     fn is_up(&self) -> bool {
         let status = self.status.borrow();
         matches!(&*status, Status::Starting | Status::Running(_))
@@ -634,8 +647,14 @@ impl Inner {
         }
     }
 
-    /// Waits until the user confirmed the command, if that is needed.
-    async fn confirmed(self: &Arc<Self>, id: &ServerId, in_settings: bool) -> Result<(), String> {
+    /// Waits until the user confirmed the command, if that is needed. Does not ask
+    /// if `check` has an error.
+    async fn confirmed(
+        self: &Arc<Self>,
+        id: &ServerId,
+        in_settings: bool,
+        check: impl Fn(&Entry) -> Result<(), String>,
+    ) -> Result<(), String> {
         loop {
             let (_guard, answer) = {
                 let mut state = self.state();
@@ -643,6 +662,7 @@ impl Inner {
                     return Err("Parley is quitting".into());
                 }
                 let entry = state.entry(id).ok_or("The server was removed")?;
+                check(entry)?;
                 if !entry.server.needs_confirmation() {
                     return Ok(());
                 }
@@ -674,19 +694,21 @@ impl Inner {
         identity: Option<&str>,
         limit: Duration,
     ) -> Result<(Arc<dyn Call>, McpServer), String> {
+        let check = |entry: &Entry| {
+            entry.is_on()?;
+            if identity.is_some_and(|identity| identity != entry.identity) {
+                return Err(format!("{} was changed", entry.server.name));
+            }
+            Ok(())
+        };
         let mut left = limit;
         loop {
-            self.confirmed(id, false).await?;
+            self.confirmed(id, false, check).await?;
             {
                 let mut state = self.state();
                 let entry = state.entry(id).ok_or("The server was removed")?;
+                check(entry)?;
                 let name = &entry.server.name;
-                if !entry.server.enabled {
-                    return Err(format!("{name} is turned off"));
-                }
-                if identity.is_some_and(|identity| identity != entry.identity) {
-                    return Err(format!("{name} was changed"));
-                }
                 if entry.server.needs_confirmation() {
                     continue;
                 }

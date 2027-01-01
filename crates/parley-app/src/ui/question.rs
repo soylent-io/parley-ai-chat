@@ -13,6 +13,7 @@ use crate::servers::{self, Question, address};
 const WIDTH: f32 = 560.0;
 /// Longer commands scroll.
 const COMMAND_HEIGHT: f32 = 160.0;
+const VARIABLES_HEIGHT: f32 = 100.0;
 
 /// Covers the window.
 pub fn view(question: &Question) -> Element<'_, Message> {
@@ -25,18 +26,30 @@ pub fn view(question: &Question) -> Element<'_, Message> {
     let command = body(address(server)).font(Font::MONOSPACE);
     let (folder, variables) = match &server.transport {
         Transport::Stdio { cwd, env, .. } => {
-            let names: Vec<&str> = env.iter().map(|var| var.name.as_str()).collect();
             let folder = cwd.as_ref().map(|cwd| cwd.to_string_lossy());
-            (folder, (!names.is_empty()).then(|| names.join(", ")))
+            (folder, env.as_slice())
         }
-        Transport::Http { .. } => (None, None),
+        Transport::Http { .. } => (None, &[][..]),
     };
     let folder = folder.map(|folder| small(format!("In the folder {}", visible_line(&folder))));
-    let variables = variables.map(|names| {
-        small(format!(
-            "With the environment variables {}",
-            visible_line(&names)
-        ))
+    // Some change what runs, as `NODE_OPTIONS` does.
+    let variables = variables.iter().map(|var| {
+        let text = match &var.value {
+            Some(value) => format!("{}={value}", var.name),
+            None => format!("{} (secret)", var.name),
+        };
+        visible_line(&text).into_owned()
+    });
+    let variables = variables.collect::<Vec<_>>().join("\n");
+    let variables = (!variables.is_empty()).then(|| {
+        column![
+            small("With the environment variables"),
+            scrolled_box(
+                scrolled(small(variables).font(Font::MONOSPACE)),
+                VARIABLES_HEIGHT
+            ),
+        ]
+        .spacing(STYLE.spacing / 2.0)
     });
     let card = column![
         text(format!("Run the command of “{}”?", visible_line(&server.name)))

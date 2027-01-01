@@ -29,7 +29,7 @@ Claude Desktop's file is `~/Library/Application Support/Claude/claude_desktop_co
 
 ## Before a command runs
 
-A local server is a program that runs with your rights: it can read and change your files. Parley shows its full command line, folder and the names of its variables before it runs for the first time, and again after any of these changed. **Cancel** leaves it stopped.
+A local server is a program that runs with your rights: it can read and change your files. Parley shows its full command line, folder and variables (without the values of secrets) before it runs for the first time, and again after the command, the folder or the names of variables changed. **Cancel** leaves it stopped.
 
 "Always allow" for a tool also ends when the command, folder or names of variables, or the URL or names of headers, change.
 

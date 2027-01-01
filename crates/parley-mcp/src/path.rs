@@ -11,11 +11,13 @@ use tokio::io::AsyncReadExt as _;
 const SHELL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Around the value: shells may print something else when they start.
 const MARK: &str = "__PARLEY_PATH__";
+/// In bytes.
+const MAX_OUTPUT: usize = 1024 * 1024;
 
 /// Runs the user's shell; faked in tests.
 #[async_trait::async_trait]
 pub(crate) trait Shell: Send + Sync {
-    /// What it prints for this command.
+    /// What it prints for this command, at least up to the second [`MARK`].
     async fn output(&self, command: &str) -> std::io::Result<String>;
 }
 
@@ -40,8 +42,14 @@ impl Shell for LoginShell {
         wrap.wrap(process_wrap::tokio::ProcessSession);
         let mut child = wrap.spawn()?;
         let mut text = Vec::new();
-        if let Some(stdout) = child.stdout().take() {
-            stdout.take(1024 * 1024).read_to_end(&mut text).await?;
+        if let Some(mut stdout) = child.stdout().take() {
+            // Not until the end: a program that the shell started in the background
+            // may keep the pipe open.
+            while text.len() < MAX_OUTPUT && marked(&String::from_utf8_lossy(&text)).is_none() {
+                if stdout.read_buf(&mut text).await? == 0 {
+                    break;
+                }
+            }
         }
         Ok(String::from_utf8_lossy(&text).into_owned())
     }
@@ -197,6 +205,14 @@ mod tests {
         for same in ["~other/x", "a~/x", "/x", ""] {
             assert_eq!(expanded(same), same);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_in_the_background_does_not_delay_the_answer() {
+        let command = format!("sleep 20 & printf '{MARK}/x{MARK}'");
+        let output = tokio::time::timeout(SHELL_TIMEOUT, LoginShell.output(&command)).await;
+        assert_eq!(marked(&output.unwrap().unwrap()), Some("/x"));
     }
 
     #[cfg(unix)]

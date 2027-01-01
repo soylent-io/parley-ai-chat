@@ -1425,6 +1425,12 @@ impl Chat {
         chosen.map_or_default(|chosen| self.tools.tools(chosen))
     }
 
+    /// The model of the running turn.
+    pub fn replying(&self, session: SessionId) -> Option<(&Endpoint, &str)> {
+        let active = self.replies.get(&session)?;
+        Some((&active.endpoint, &active.model))
+    }
+
     /// Tool servers are being started for the reply at the end.
     pub fn is_preparing(&self, open: &OpenChat) -> bool {
         let active = self.replies.get(&open.id).map(|active| &active.state);
