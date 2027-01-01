@@ -35,10 +35,10 @@ pub type ApiKey = Redacted<String>;
 ///    the order the provider sent them, and between them one
 ///    [`ChatEvent::ToolCallStart`] per tool call as soon as its name is known,
 /// 2. at most one [`ChatEvent::ThinkingSignature`],
-/// 3. one [`ChatEvent::ToolCall`] per tool call, each after its start, then at most
-///    one [`ChatEvent::Blocks`],
-/// 4. at most one [`ChatEvent::Usage`],
-/// 5. [`ChatEvent::Done`],
+/// 3. one [`ChatEvent::ToolCall`] per tool call, each after its start,
+/// 4. at most one [`ChatEvent::Blocks`],
+/// 5. at most one [`ChatEvent::Usage`],
+/// 6. [`ChatEvent::Done`],
 ///
 /// and ends after `Done` or after the first `Err`. An error may follow deltas:
 /// the text received so far stays valid. A reply stopped by a content filter
@@ -249,8 +249,8 @@ pub enum ChatEvent {
         /// Opaque; to be stored with the call.
         signatures: Vec<String>,
     },
-    /// The order of everything in the reply, for providers that want it back block by
-    /// block. Its thinking replaces the thinking received as deltas.
+    /// The whole reply in its order, for providers that want it back block by block.
+    /// Replaces the thinking and the text received as deltas.
     Blocks(Vec<Block>),
     Usage(Usage),
     /// The reply is complete.
@@ -263,13 +263,13 @@ pub enum ChatEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     Thinking(ThinkingBlock),
-    /// The next bytes of the text received as deltas.
-    Text(usize),
+    Text(String),
     /// The next call.
     ToolUse,
 }
 
 /// Opaque except for `text`; store it with the message in [`Part::Thinking`].
+/// Without a signature if the reply was cut off in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThinkingBlock {
     /// Empty if the provider does not show it.

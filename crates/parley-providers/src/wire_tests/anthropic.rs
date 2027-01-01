@@ -169,7 +169,7 @@ async fn thinking_blocks_of_a_reply() {
     ] {
         let events = anthropic().await.reply(sse(response)).await;
         let blocks = blocks.into_iter().map(Block::Thinking);
-        let blocks = blocks.chain([Block::Text(5)]).collect();
+        let blocks = blocks.chain([Block::Text("Hello".into())]).collect();
         let mut expected: Vec<_> = deltas.into_iter().map(thinking).collect();
         expected.extend([
             text("Hello"),
@@ -181,14 +181,18 @@ async fn thinking_blocks_of_a_reply() {
     }
 }
 
-/// A second turn after a reply of `model` with these blocks.
-fn second_turn(model: &str, blocks: Vec<ThinkingBlock>) -> ChatRequest {
-    let thinking = blocks.into_iter().map(|block| Part::Thinking {
+fn thinking_part(model: &str, block: ThinkingBlock) -> Part {
+    Part::Thinking {
         text: block.text,
         signature: Some(block.signature),
         redacted: block.redacted,
         model: Some(model.into()),
-    });
+    }
+}
+
+/// A second turn after a reply of `model` with these blocks.
+fn second_turn(model: &str, blocks: Vec<ThinkingBlock>) -> ChatRequest {
+    let thinking = blocks.into_iter().map(|block| thinking_part(model, block));
     let unsigned = Part::Thinking {
         text: "unsigned".into(),
         signature: None,

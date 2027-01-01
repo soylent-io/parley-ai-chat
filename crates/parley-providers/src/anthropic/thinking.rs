@@ -1,6 +1,6 @@
 //! Thinking blocks, which go back unchanged to the model that wrote them.
 
-use genai::chat::{ChatMessage, ChatRole, ContentPart, MessageContent};
+use genai::chat::{ChatMessage, ContentPart, MessageContent};
 use parley_core::llm::{ProviderError, ThinkingBlock};
 use serde_json::Value;
 
@@ -63,17 +63,11 @@ fn is_thinking(part: &ContentPart) -> bool {
 /// genai sends the thinking of a message before its other parts, but Anthropic
 /// wants it where it was. So another message begins where thinking follows
 /// something else; Anthropic combines messages of the same role.
-pub(crate) fn split(parts: Vec<ContentPart>) -> Vec<Vec<ContentPart>> {
-    let mut messages: Vec<Vec<ContentPart>> = Vec::new();
-    for part in parts {
-        let last = messages.last_mut();
-        let fits = |last: &&mut Vec<_>| !is_thinking(&part) || last.last().is_some_and(is_thinking);
-        match last.filter(fits) {
-            Some(message) => message.push(part),
-            None => messages.push(vec![part]),
-        }
-    }
-    messages
+pub(crate) fn split(parts: &[ContentPart]) -> Vec<Vec<ContentPart>> {
+    parts
+        .chunk_by(|a, b| is_thinking(a) || !is_thinking(b))
+        .map(<[_]>::to_vec)
+        .collect()
 }
 
 pub(crate) fn has_thinking(messages: &[ChatMessage]) -> bool {
@@ -92,46 +86,36 @@ const REJECTED: [&str; 4] = [
 
 /// Takes thinking out of a request whose thinking blocks were rejected; `false` if
 /// sending it again would not help. Anthropic ties the blocks to everything before
-/// them. Those of the running turn, which its tool results need, go only if there
-/// are no others.
-pub(crate) fn remove_rejected(failure: &ProviderError, messages: &mut Vec<ChatMessage>) -> bool {
+/// them. Those of the running turn, from `turn_start` on, go only if there are no
+/// others: its tool results need them.
+pub(crate) fn remove_rejected(
+    failure: &ProviderError,
+    messages: &mut Vec<ChatMessage>,
+    turn_start: &mut usize,
+) -> bool {
     let message = failure.provider_message.as_deref().unwrap_or_default();
     if failure.status != Some(400) || !REJECTED.iter().any(|text| message.contains(text)) {
         return false;
     }
-    let start = turn_start(messages);
-    let (earlier, running) = messages.split_at_mut(start);
-    let removed = remove(earlier) || remove(running);
-    // The API refuses messages without content.
-    messages.retain(|message| !message.content.is_empty());
+    let mut running = messages.split_off(*turn_start);
+    let removed = remove(messages) || remove(&mut running);
+    *turn_start = messages.len();
+    messages.append(&mut running);
     removed
 }
 
-/// Where the running turn begins: after the last message of the user that does not
-/// belong to tool results.
-fn turn_start(messages: &[ChatMessage]) -> usize {
-    let (mut start, mut after_results) = (0, false);
-    for (index, message) in messages.iter().enumerate() {
-        match message.role {
-            ChatRole::Tool => after_results = true,
-            ChatRole::User if after_results => {}
-            ChatRole::User => start = index + 1,
-            _ => after_results = false,
-        }
+/// Also takes out messages that are empty then, which the API refuses. `false` if
+/// there was no thinking.
+fn remove(messages: &mut Vec<ChatMessage>) -> bool {
+    if !has_thinking(messages) {
+        return false;
     }
-    start
-}
-
-/// `false` if there was none.
-fn remove(messages: &mut [ChatMessage]) -> bool {
-    let has_any = has_thinking(messages);
-    for message in messages {
-        if message.content.parts().iter().any(is_thinking) {
-            let parts = std::mem::take(&mut message.content).into_iter();
-            message.content = parts.filter(|part| !is_thinking(part)).collect();
-        }
+    for message in &mut *messages {
+        let parts = std::mem::take(&mut message.content).into_iter();
+        message.content = parts.filter(|part| !is_thinking(part)).collect();
     }
-    has_any
+    messages.retain(|message| !message.content.is_empty());
+    true
 }
 
 #[cfg(test)]
@@ -197,9 +181,9 @@ mod tests {
             parts(block("two", "s2")),
             vec![text("b"), text("c")],
         ];
-        let lengths: Vec<_> = split(all.concat()).iter().map(Vec::len).collect();
+        let lengths: Vec<_> = split(&all.concat()).iter().map(Vec::len).collect();
         assert_eq!(lengths, [4, 4]);
-        assert!(split(vec![]).is_empty());
+        assert!(split(&[]).is_empty());
     }
 
     #[test]
@@ -226,11 +210,14 @@ mod tests {
         let lengths = |messages: &[ChatMessage]| -> Vec<_> {
             messages.iter().map(|m| m.content.parts().len()).collect()
         };
-        assert!(!remove_rejected(&rejected("other"), &mut messages));
-        assert!(remove_rejected(&rejected(REJECTED[0]), &mut messages));
+        let mut start = 4;
+        let mut remove =
+            |text, messages: &mut Vec<_>| remove_rejected(&rejected(text), messages, &mut start);
+        assert!(!remove("other", &mut messages));
+        assert!(remove(REJECTED[0], &mut messages));
         assert_eq!(lengths(&messages), [1, 1, 1, 3, 1, 1, 3, 1]);
-        assert!(remove_rejected(&rejected(REJECTED[3]), &mut messages));
+        assert!(remove(REJECTED[3], &mut messages));
         assert_eq!(lengths(&messages), [1; 8]);
-        assert!(!remove_rejected(&rejected(REJECTED[0]), &mut messages));
+        assert!(!remove(REJECTED[0], &mut messages));
     }
 }

@@ -1,29 +1,9 @@
 //! Anthropic: tool calls and results.
 
-use super::super::tools::{call, result, schema, second_step, with_tools};
+use super::super::tools::{
+    call, called, invalid, result, schema, second_step, started, with_tools,
+};
 use super::*;
-
-fn start(id: &str, name: &str) -> Result<ChatEvent, ProviderError> {
-    Ok(ChatEvent::ToolCallStart {
-        id: id.into(),
-        name: name.into(),
-    })
-}
-
-fn called(
-    id: &str,
-    name: &str,
-    input: Value,
-    invalid: Option<&str>,
-) -> Result<ChatEvent, ProviderError> {
-    Ok(ChatEvent::ToolCall {
-        id: id.into(),
-        name: name.into(),
-        input,
-        invalid_input: invalid.map(str::to_owned),
-        signatures: vec![],
-    })
-}
 
 fn blocks(blocks: Vec<Block>) -> Result<ChatEvent, ProviderError> {
     Ok(ChatEvent::Blocks(blocks))
@@ -37,10 +17,10 @@ async fn reply(response: &str) -> Vec<Result<ChatEvent, ProviderError>> {
 
 #[tokio::test]
 async fn replies_with_calls() {
-    let find = || start("toolu_01", "find");
-    let list = || start("toolu_02", "list");
-    let found = || called("toolu_01", "find", json!({"q": "rust"}), None);
-    let listed = || called("toolu_02", "list", json!({"q": "b"}), None);
+    let find = || started("toolu_01", "find");
+    let list = || started("toolu_02", "list");
+    let found = || called("toolu_01", "find", json!({"q": "rust"}), &[]);
+    let listed = || called("toolu_02", "list", json!({"q": "b"}), &[]);
     let signed = |text, signature| Block::Thinking(block(text, signature));
     for (response, events, reasoning, stop_reason) in [
         (
@@ -80,11 +60,11 @@ async fn replies_with_calls() {
                 listed(),
                 blocks(vec![
                     signed("One.", "c2lnMQ=="),
-                    Block::Text(12),
+                    Block::Text("Let me look.".into()),
                     signed("First.", "c2lnMg=="),
                     Block::ToolUse,
                     signed("", "c2lnMw=="),
-                    Block::Text(2),
+                    Block::Text("\n\n".into()),
                     Block::ToolUse,
                 ]),
             ],
@@ -93,16 +73,13 @@ async fn replies_with_calls() {
         ),
         (
             fixture!("anthropic/tools/empty_input.sse"),
-            vec![find(), called("toolu_01", "find", json!({}), None)],
+            vec![find(), called("toolu_01", "find", json!({}), &[])],
             None,
             StopReason::ToolUse,
         ),
         (
             fixture!("anthropic/tools/invalid_json.sse"),
-            vec![
-                find(),
-                called("toolu_01", "find", json!({}), Some("{\"q\": rust}")),
-            ],
+            vec![find(), invalid("toolu_01", "find", "{\"q\": rust}")],
             None,
             StopReason::ToolUse,
         ),
@@ -112,7 +89,7 @@ async fn replies_with_calls() {
                 find(),
                 list(),
                 found(),
-                called("toolu_02", "list", json!({}), Some("{\"q\": \"b")),
+                invalid("toolu_02", "list", "{\"q\": \"b"),
             ],
             None,
             StopReason::MaxTokens,
@@ -171,20 +148,11 @@ async fn request_with_results() {
     );
 }
 
-fn signed(signature: &str) -> Part {
-    Part::Thinking {
-        text: String::new(),
-        signature: Some(signature.into()),
-        redacted: false,
-        model: Some(MODEL.into()),
-    }
-}
-
 /// A complete turn and the first step of another, both with thinking.
 fn running_turn() -> ChatRequest {
-    let earlier = second_turn(MODEL, vec![block("One.", "s1")]);
-    let mut messages = earlier.messages;
-    messages.extend([
+    let signed = |signature| thinking_part(MODEL, block("", signature));
+    let mut request = second_turn(MODEL, vec![block("One.", "s1")]);
+    request.messages.extend([
         ChatMessage {
             role: Role::Assistant,
             parts: vec![
@@ -201,10 +169,7 @@ fn running_turn() -> ChatRequest {
                 .to_vec(),
         },
     ]);
-    with_tools(ChatRequest {
-        messages,
-        ..question(MODEL)
-    })
+    with_tools(request)
 }
 
 /// The types of all blocks, a message per entry.

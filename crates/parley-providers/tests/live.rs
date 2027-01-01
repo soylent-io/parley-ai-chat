@@ -4,9 +4,10 @@
 
 use futures::StreamExt;
 use parley_core::Redacted;
-use parley_core::chat::apply;
-use parley_core::domain::{self, Message, MessageId, MessagePart, MessageStatus, SessionId};
+use parley_core::chat::{apply, build_request};
+use parley_core::domain::{MessagePart, ResultContent, SessionSettings, ToolOutcome};
 use parley_core::endpoint::{Endpoint, PresetId};
+use parley_core::export::samples::message;
 use parley_core::llm::{
     Block, ChatEvent, ChatMessage, ChatProtocol, ChatRequest, ModelInfo, Params, Part,
     ReasoningEffort, Role, ThinkingBlock,
@@ -15,6 +16,7 @@ use parley_core::require_env;
 use parley_core::tools::ToolSpec;
 use parley_providers::{Shared, default_model, preset, protocol_for};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 struct Reply {
@@ -62,37 +64,44 @@ async fn check_tools(protocol: &dyn ChatProtocol, model: &str, reasoning: Option
             "additionalProperties": false,
         }),
     };
-    let ask = "Use the tool to get the secret word, then say it.";
-    let mut request = ChatRequest {
-        messages: vec![ChatMessage::text(Role::User, ask)],
-        tools: vec![echo],
-        ..question(model, reasoning)
+    let session = SessionSettings {
+        params: question(model, reasoning).params,
+        ..SessionSettings::default()
     };
-    request.system = None;
+    let ask = "Use the tool to get the secret word, then say it.";
+    let mut history = vec![message(Role::User, ask)];
     for step in 0..3 {
-        // Put together as in the app, so that its parts have their order.
-        let mut reply = Message {
-            id: MessageId::generate(),
-            session_id: SessionId::generate(),
-            role: Role::Assistant,
-            parts: vec![],
-            attachments: vec![],
-            created_at: 0,
-            status: MessageStatus::Streaming,
-            usage: domain::Usage::default(),
-            model: Some(model.to_owned()),
-        };
-        let mut stream = protocol.stream(request.clone());
+        // As in the app.
+        let (capabilities, files) = (protocol.capabilities(model), BTreeMap::new());
+        let tools = std::slice::from_ref(&echo);
+        let request = build_request(model, &session, &capabilities, tools, &history, &files);
+        let mut reply = message(Role::Assistant, "");
+        reply.parts.clear();
+        reply.model = Some(model.to_owned());
+        let mut stream = protocol.stream(request);
         while let Some(event) = stream.next().await {
             apply(&mut reply, event.expect("reply failed"));
         }
-        let results: Vec<_> = reply
-            .tool_calls()
-            .map(|call| Part::ToolResult {
+        for part in &reply.parts {
+            match part {
+                MessagePart::Thinking { signature, .. } => {
+                    eprintln!("{model}: signed thinking: {}", signature.is_some());
+                }
+                MessagePart::ToolUse { signatures, .. } => {
+                    eprintln!("{model}: call with {} signatures", signatures.len());
+                }
+                _ => {}
+            }
+        }
+        let calls = reply.tool_calls();
+        let results: Vec<_> = calls
+            .map(|call| MessagePart::ToolResult {
                 tool_use_id: call.id.to_owned(),
-                name: call.name.to_owned(),
-                content: vec![Part::Text("marzipan".into())],
+                content: vec![ResultContent::Text {
+                    text: "marzipan".into(),
+                }],
                 is_error: false,
+                outcome: ToolOutcome::default(),
             })
             .collect();
         if results.is_empty() {
@@ -101,50 +110,11 @@ async fn check_tools(protocol: &dyn ChatProtocol, model: &str, reasoning: Option
             assert!(text.to_lowercase().contains("marzipan"), "{text}");
             return;
         }
-        let parts = sent_parts(reply);
-        for (role, parts) in [(Role::Assistant, parts), (Role::Tool, results)] {
-            request.messages.push(ChatMessage { role, parts });
-        }
+        let mut result = message(Role::Tool, "");
+        result.parts = results;
+        history.extend([reply, result]);
     }
     panic!("no answer");
-}
-
-/// Logs what is signed.
-fn sent_parts(reply: Message) -> Vec<Part> {
-    let model = reply.model;
-    let parts = reply.parts.into_iter().filter_map(|part| match part {
-        MessagePart::Text { text } => Some(Part::Text(text)),
-        MessagePart::Thinking {
-            text,
-            signature,
-            redacted,
-        } => {
-            eprintln!("{model:?}: signed thinking: {}", signature.is_some());
-            Some(Part::Thinking {
-                text,
-                signature,
-                redacted,
-                model: model.clone(),
-            })
-        }
-        MessagePart::ToolUse {
-            id,
-            name,
-            input,
-            signatures,
-            ..
-        } => {
-            eprintln!("{model:?}: call with {} signatures", signatures.len());
-            Some(Part::ToolUse {
-                id,
-                name,
-                input,
-                signatures,
-            })
-        }
-        MessagePart::ToolResult { .. } => None,
-    });
-    parts.collect()
 }
 
 /// Collects a reply and checks the order of its last events.

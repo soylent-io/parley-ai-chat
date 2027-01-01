@@ -221,14 +221,14 @@ async fn a_name_providers_reject_is_not_sent() {
 
 // Replies
 
-fn started(id: &str, name: &str) -> Result<ChatEvent, ProviderError> {
+pub(super) fn started(id: &str, name: &str) -> Result<ChatEvent, ProviderError> {
     Ok(ChatEvent::ToolCallStart {
         id: id.into(),
         name: name.into(),
     })
 }
 
-fn called(
+pub(super) fn called(
     id: &str,
     name: &str,
     input: Value,
@@ -243,7 +243,7 @@ fn called(
     })
 }
 
-fn invalid(id: &str, name: &str, raw: &str) -> Result<ChatEvent, ProviderError> {
+pub(super) fn invalid(id: &str, name: &str, raw: &str) -> Result<ChatEvent, ProviderError> {
     Ok(ChatEvent::ToolCall {
         id: id.into(),
         name: name.into(),

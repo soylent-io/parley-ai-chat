@@ -7,7 +7,7 @@ use genai::chat::{
     ChatMessage as GenaiMessage, ContentPart, MessageContent, StreamEnd, Tool, ToolCall,
     ToolResponse,
 };
-use parley_core::endpoint::PresetId;
+use parley_core::endpoint::{PresetId, Protocol};
 use parley_core::llm::{ChatEvent, ChatMessage, ErrorKind, Part, ProviderError};
 use parley_core::tools::ToolSpec;
 use serde_json::{Map, Value};
@@ -60,13 +60,13 @@ pub(crate) fn call_parts(
     before
 }
 
-/// One message per result, as genai sends only the last one of a message to Ollama,
-/// or all `together`, as Anthropic wants them. Results are only text, so images
+/// All results in one message, as Anthropic wants them, except for Ollama, to which
+/// genai sends only the last one of a message. Results are only text, so images
 /// follow in messages of the user, one per result: genai sends the texts of a
 /// message to Ollama apart from its images.
 pub(crate) fn result_messages(
     results: Vec<Part>,
-    together: bool,
+    protocol: Protocol,
 ) -> Result<Vec<GenaiMessage>, ProviderError> {
     let mut responses = Vec::new();
     let mut images = Vec::new();
@@ -112,10 +112,10 @@ pub(crate) fn result_messages(
         }
         responses.push(ToolResponse::new(tool_use_id, text).with_fn_name(name));
     }
-    let mut messages: Vec<GenaiMessage> = if together {
-        vec![responses.into()]
-    } else {
+    let mut messages: Vec<GenaiMessage> = if protocol == Protocol::Ollama {
         responses.into_iter().map(Into::into).collect()
+    } else {
+        vec![responses.into()]
     };
     messages.extend(images);
     Ok(messages)
@@ -553,10 +553,10 @@ mod tests {
                 result("4", vec![image()], false),
             ]
         };
-        let together = result_messages(results(), true).unwrap();
+        let together = result_messages(results(), Protocol::Anthropic).unwrap();
         let counts: Vec<_> = together.iter().map(|m| m.content.parts().len()).collect();
         assert_eq!(counts, [4, 3, 2]);
-        let messages = result_messages(results(), false).unwrap();
+        let messages = result_messages(results(), Protocol::Ollama).unwrap();
         let shown: Vec<_> = messages
             .into_iter()
             .map(|message| {

@@ -130,36 +130,20 @@ pub fn apply(reply: &mut Message, event: ChatEvent) {
     }
 }
 
-/// Puts the text and the calls in the order of `blocks`, with their thinking.
+/// Puts the reply in the order of `blocks`, which have its thinking and text.
 fn arrange(parts: &mut Vec<MessagePart>, blocks: Vec<Block>) {
-    let (mut all, mut calls) = (String::new(), Vec::new());
-    for part in std::mem::take(parts) {
-        match part {
-            MessagePart::Text { text } => all.push_str(&text),
-            MessagePart::Thinking { .. } => {}
-            call => calls.push(call),
-        }
-    }
-    let mut calls = calls.into_iter();
-    let mut rest = all.as_str();
+    parts.retain(|part| matches!(part, MessagePart::ToolUse { .. }));
+    let mut calls = std::mem::take(parts).into_iter();
     for block in blocks {
         match block {
             Block::Thinking(block) => parts.push(MessagePart::Thinking {
                 text: block.text,
-                signature: Some(block.signature),
+                signature: Some(block.signature).filter(|s| !s.is_empty()),
                 redacted: block.redacted,
             }),
-            Block::Text(len) => {
-                let (text, after) = rest.split_at(rest.floor_char_boundary(len));
-                parts.push(MessagePart::Text { text: text.into() });
-                rest = after;
-            }
+            Block::Text(text) => parts.push(MessagePart::Text { text }),
             Block::ToolUse => parts.extend(calls.next()),
         }
-    }
-    // Nothing that was received is lost.
-    if !rest.is_empty() {
-        parts.push(MessagePart::Text { text: rest.into() });
     }
     parts.extend(calls);
 }
@@ -496,7 +480,8 @@ mod tests {
                 block("one", "s1", false),
                 block("", "{}", true),
                 block("two", "s2", false),
-                Block::Text(2),
+                block("cut", "", false),
+                Block::Text("Hi".into()),
             ]),
         ]);
         let redacted = MessagePart::Thinking {
@@ -510,10 +495,11 @@ mod tests {
                 thinking("one", Some("s1")),
                 redacted,
                 thinking("two", Some("s2")),
+                thinking("cut", None),
                 text("Hi")
             ]
         );
-        assert_eq!(reply.thinking(), "one\n\ntwo");
+        assert_eq!(reply.thinking(), "one\n\ntwo\n\ncut");
 
         let sent = build_request(
             "m",
@@ -543,8 +529,7 @@ mod tests {
         };
         let order = |blocks| {
             let reply = reply_from([
-                ChatEvent::TextDelta("äb".into()),
-                ChatEvent::TextDelta("c".into()),
+                ChatEvent::TextDelta("ab".into()),
                 call("1"),
                 call("2"),
                 ChatEvent::Blocks(blocks),
@@ -556,12 +541,11 @@ mod tests {
             });
             parts.collect::<Vec<_>>()
         };
-        let (text, call) = (Block::Text, Block::ToolUse);
-        let all = vec![text(2), call.clone(), text(2), call.clone()];
-        assert_eq!(order(all), ["ä", "1", "bc", "2"]);
-        // Never lost, even if the order does not fit.
-        assert_eq!(order(vec![call, text(3)]), ["1", "äb", "c", "2"]);
-        assert_eq!(order(vec![text(9)]), ["äbc", "1", "2"]);
+        let text = |text: &str| Block::Text(text.into());
+        let all = vec![text("a"), Block::ToolUse, text("b"), Block::ToolUse];
+        assert_eq!(order(all), ["a", "1", "b", "2"]);
+        // No call is lost.
+        assert_eq!(order(vec![Block::ToolUse, text("ab")]), ["1", "ab", "2"]);
     }
 
     #[test]
