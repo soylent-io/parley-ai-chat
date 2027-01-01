@@ -19,6 +19,7 @@ const MAX_BLOB: usize = 32_000_000;
 /// Of the URI, the names and the type of something together, in bytes. They are stored
 /// and shown whole, so what has longer ones is left out.
 const MAX_LABELS: usize = 4 * 1024;
+const NO_IMAGE: &str = "[image omitted]";
 /// In characters.
 const MAX_DESCRIPTION: usize = 1000;
 /// In characters.
@@ -87,6 +88,12 @@ impl Labels for Prompt {
 
 pub(crate) fn are_short<'a>(labels: impl IntoIterator<Item = &'a str>) -> bool {
     labels.into_iter().map(str::len).sum::<usize>() <= MAX_LABELS
+}
+
+/// Those that can be shown.
+pub(crate) fn suggested(mut values: Vec<String>) -> Vec<String> {
+    values.retain(|value| are_short([&**value]));
+    values
 }
 
 fn description(text: Option<String>) -> Option<String> {
@@ -373,6 +380,7 @@ pub(crate) fn prompt_message(
     let text = PromptContent::Text;
     let content = match message.content {
         ContentBlock::Text(content) => text(content.text),
+        ContentBlock::Image(image) if !are_short([&*image.mime_type]) => text(NO_IMAGE.into()),
         ContentBlock::Image(image) if is_user => match decoded(&image.data) {
             Ok(bytes) => PromptContent::Item(Item {
                 file_name: "image".into(),
@@ -385,7 +393,7 @@ pub(crate) fn prompt_message(
             }),
             Err(error) => text(format!("[image omitted: {error}]")),
         },
-        ContentBlock::Image(_) => text("[image omitted]".into()),
+        ContentBlock::Image(_) => text(NO_IMAGE.into()),
         ContentBlock::Audio(_) => text(content::AUDIO.into()),
         ContentBlock::ResourceLink(link) if is_user => {
             let link = Resource::from(link);
@@ -485,6 +493,10 @@ mod tests {
         let link = json!({"type": "resource_link", "uri": uri, "name": "a"});
         let content = message("user", &link).content;
         assert_eq!(content, PromptContent::Text("[resource omitted]".into()));
+        let image = json!({"type": "image", "data": "AAAA", "mimeType": format!("text/{long}")});
+        let content = message("user", &image).content;
+        assert_eq!(content, PromptContent::Text(NO_IMAGE.into()));
+        assert_eq!(suggested(vec![format!("{long}x"), "a".into()]), ["a"]);
         let prompt = model::Prompt::new("p", Some(long), None);
         let described = Prompt::from(prompt).description.unwrap();
         assert_eq!(described.chars().count(), MAX_DESCRIPTION + 1);

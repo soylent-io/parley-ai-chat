@@ -807,7 +807,7 @@ impl Call for Caller {
             params = params.with_context(CompletionContext::with_arguments(earlier));
         }
         let completed = self.answer(self.peer.complete(params), limit).await?;
-        Ok(completed.completion.values)
+        Ok(resources::suggested(completed.completion.values))
     }
 
     async fn read(
