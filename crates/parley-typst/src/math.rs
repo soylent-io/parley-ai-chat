@@ -172,6 +172,9 @@ fn render_svg(
         typst_svg::svg(page, &SvgOptions::default())
     }));
     let svg = svg.map_err(|_| MathError::Typesetting)?;
+    if has_bitmap(&svg) {
+        return Err(MathError::Typesetting);
+    }
     let size = page.frame.size();
     let (width, height) = (whole(size.x.to_pt()), whole(size.y.to_pt()));
     let (Some(width), Some(height)) = (width, height) else {
@@ -192,6 +195,12 @@ fn render_svg(
          width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{content}"
     );
     Ok(RenderedFormula { svg, width, height })
+}
+
+/// A glyph of some emoji fonts, which iced would leave out.
+fn has_bitmap(svg: &str) -> bool {
+    let mut images = svg.split("data:image/").skip(1);
+    images.any(|image| !image.starts_with("svg+xml"))
 }
 
 /// Rounded up to a multiple of 4; `None` if a picture of this size is too large.
@@ -546,6 +555,15 @@ mod tests {
         assert!(render(r"\frac{a}{b}", style).unwrap().height > fraction.height);
         let red = render(r"y \color{red}{x}", STYLE).unwrap().svg;
         assert!(red.contains("#123456") && red.contains("#ff0000"), "{red}");
+    }
+
+    #[test]
+    fn bitmaps_are_found() {
+        assert!(has_bitmap(r#"<image href="data:image/png;base64,AA"/>"#));
+        assert!(!has_bitmap(
+            r#"<image href="data:image/svg+xml;base64,AA"/>"#
+        ));
+        assert!(!has_bitmap("<path/>"));
     }
 
     #[test]

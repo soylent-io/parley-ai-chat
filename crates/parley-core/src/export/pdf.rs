@@ -278,7 +278,7 @@ fn markdown(text: &str) -> Vec<Block> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let text = text.replace([FORMULA_START, FORMULA_END], "");
-    let (text, formulas) = without_formulas(&text);
+    let (text, formulas) = without_formulas(&text, options);
     let mut builder = Builder {
         open: vec![Open::new(Kind::Root)],
         skipped: 0,
@@ -300,13 +300,13 @@ struct Formula {
 }
 
 /// The Markdown with a placeholder for each formula.
-fn without_formulas(text: &str) -> (String, Vec<Formula>) {
+fn without_formulas(text: &str, options: Options) -> (String, Vec<Formula>) {
     let mut markdown = String::with_capacity(text.len());
     let mut formulas = Vec::new();
     if !math::may_have_formulas(text) {
         return (text.to_owned(), formulas);
     }
-    for segment in math::scan(text, true).segments {
+    for segment in math::scan(text, true, options).segments {
         match segment {
             Segment::Text(range) => markdown.push_str(&text[range]),
             Segment::Unclosed(formula) => markdown.push_str(&text[formula.range]),
@@ -743,6 +743,16 @@ mod tests {
         ] {
             assert_eq!(content(source), expected, "{source}");
         }
+    }
+
+    /// For iced, this is metadata.
+    #[test]
+    fn formulas_between_lines() {
+        let blocks = markdown("---\n# A\n$x$\n\n---\n");
+        let found = Block::Paragraph {
+            content: vec![formula("x", false)],
+        };
+        assert!(blocks.contains(&found), "{blocks:?}");
     }
 
     #[test]

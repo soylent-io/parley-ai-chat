@@ -49,12 +49,13 @@ pub fn may_have_formulas(text: &str) -> bool {
 }
 
 /// Cuts Markdown into text and formulas: `$…$` and `\(…\)` in a line, `$$…$$` and
-/// `\[…\]` displayed. `is_complete`: nothing will follow.
-pub fn scan(text: &str, is_complete: bool) -> Scan<'_> {
+/// `\[…\]` displayed. `is_complete`: nothing will follow. `options`: those the Markdown
+/// is parsed with.
+pub fn scan(text: &str, is_complete: bool, options: Options) -> Scan<'_> {
     let mut scanner = Scanner {
         text,
         is_complete,
-        structure: Structure::of(text),
+        structure: Structure::of(text, options),
         segments: Vec::new(),
         done: 0,
     };
@@ -96,13 +97,7 @@ fn has(ranges: &[Range<usize>], at: usize) -> Option<&Range<usize>> {
 }
 
 impl Structure {
-    fn of(text: &str) -> Self {
-        // As iced has them.
-        let options = Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-            | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS
-            | Options::ENABLE_TABLES
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_TASKLISTS;
+    fn of(text: &str, options: Options) -> Self {
         let parser = Parser::new_ext(text, options);
         let mut structure = Self::default();
         let definitions = parser.reference_definitions().iter();
@@ -508,7 +503,12 @@ fn is_inline_formula(latex: &str, before: &str, after: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::markdown::OPTIONS;
     use super::*;
+
+    fn scan(text: &str, is_complete: bool) -> Scan<'_> {
+        super::scan(text, is_complete, OPTIONS)
+    }
 
     /// The formulas, displayed ones in brackets.
     fn formulas(text: &str) -> Vec<String> {

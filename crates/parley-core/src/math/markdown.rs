@@ -3,9 +3,17 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
+use pulldown_cmark::Options;
+
 use super::scan::{Formula, Held, Scan, Segment, Structure, line_start, may_have_formulas, scan};
 use super::unicode::approximate;
 
+/// As iced has them.
+pub(super) const OPTIONS: Options = Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+    .union(Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS)
+    .union(Options::ENABLE_TABLES)
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS);
 const SCHEME: &str = "parley-math:";
 /// A line after a formula this long will not turn into a list item.
 const MAX_MARKER: usize = 12;
@@ -46,7 +54,7 @@ pub fn to_markdown(text: &str, is_complete: bool) -> Converted<'_> {
         segments,
         held,
         structure,
-    } = scan(text, is_complete);
+    } = scan(text, is_complete, OPTIONS);
     let mut writer = Writer {
         text,
         structure,

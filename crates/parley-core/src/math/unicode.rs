@@ -3,8 +3,8 @@
 use std::iter::Peekable;
 use std::str::CharIndices;
 
-/// Groups inside each other.
-const MAX_DEPTH: usize = 16;
+/// Groups and arguments inside each other.
+const MAX_DEPTH: usize = 32;
 /// The text may be this many times as long as the source.
 const MAX_GROWTH: usize = 3;
 
@@ -433,6 +433,10 @@ impl<'a> Parser<'a> {
 
     /// A group, a command or a character. Empty ones are an error.
     fn argument(&mut self) -> Option<String> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return None;
+        }
         self.skip_spaces();
         let argument = match self.next()? {
             '{' => self.sequence(Some('}'))?,
@@ -444,6 +448,7 @@ impl<'a> Parser<'a> {
             '}' | '^' | '_' | '&' | '%' | '#' | '$' => return None,
             c => c.to_string(),
         };
+        self.depth -= 1;
         (!argument.is_empty()).then_some(argument)
     }
 
@@ -748,6 +753,9 @@ mod tests {
             assert_eq!(approximate(latex), None, "{latex}");
         }
         let deep = format!("{}x{}", "{".repeat(5000), "}".repeat(5000));
+        for command in [r"\sqrt", r"\hat", r"\frac"] {
+            assert_eq!(approximate(&command.repeat(50_000)), None);
+        }
         assert_eq!(approximate(&deep), None);
     }
 

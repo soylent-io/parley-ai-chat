@@ -1,6 +1,7 @@
 //! Displayed formulas: a thread typesets them, and the pictures are kept while there is
 //! room for them.
 
+use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -147,8 +148,15 @@ impl Cache {
         };
         let entry = Entry { result, used };
         self.bytes += entry.bytes();
-        if let Some(old) = self.entries.insert(key, entry) {
-            self.bytes -= old.bytes();
+        match self.entries.entry(key) {
+            MapEntry::Occupied(mut old) => {
+                // It may have been asked for twice.
+                let used = old.get().used.max(used);
+                self.bytes -= old.insert(Entry { used, ..entry }).bytes();
+            }
+            MapEntry::Vacant(place) => {
+                place.insert(entry);
+            }
         }
         while self.entries.len() > MAX_ENTRIES || self.bytes > MAX_BYTES {
             let first = self.entries.iter().min_by_key(|(_, entry)| entry.used);
@@ -475,6 +483,8 @@ mod tests {
         assert!(cache.get(&key("a")).is_none() && cache.get(&key("b")).is_some());
         cache.insert((key("c"), Ok(picture(1))), true);
         assert_eq!(cache.bytes, MAX_BYTES / 2 + 1, "replaced");
+        cache.insert((key("c"), Ok(picture(1))), false);
+        assert_eq!(cache.entries[&key("c")].used, cache.newest, "still shown");
         cache.insert((key("d"), Ok(picture(1))), false);
         cache.insert((key("e"), Ok(picture(MAX_BYTES / 2))), true);
         assert!(cache.get(&key("d")).is_none(), "the one ahead goes first");
