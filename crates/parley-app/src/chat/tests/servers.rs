@@ -27,7 +27,7 @@ impl Fixture {
         f
     }
 
-    fn call(&self, name: &str, input: Value) {
+    pub fn call(&self, name: &str, input: Value) {
         self.answer_calls(&[(name, input)]);
     }
 

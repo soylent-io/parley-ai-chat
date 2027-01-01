@@ -13,6 +13,7 @@ pub mod menu;
 mod models;
 mod params;
 pub mod question;
+mod requests;
 mod selectable;
 pub mod settings;
 pub mod sidebar;
@@ -34,12 +35,14 @@ use crate::app::Message;
 use crate::chat::Chat;
 use crate::downloads::Downloads;
 use crate::models::Models;
+use crate::requests::Requests;
 use crate::servers::{Question, Servers};
 use crate::sidebar::Sidebar;
 use crate::updates::Updates;
 use confirm::Confirm;
 #[cfg(test)]
 pub use models::{ENDPOINT_ID, ENDPOINT_WIDTH};
+use requests::RequestsView;
 
 pub use parley_core::dirs::{APP as SHORT_NAME, APP_NAME};
 
@@ -67,6 +70,8 @@ pub struct MainView<'a> {
     pub dialog: Option<&'a Confirm>,
     /// As above; comes after `dialog`.
     pub question: Option<&'a Question>,
+    /// On the tool cards, or below `dialog` and `question`.
+    pub requests: &'a Requests,
     pub servers: &'a Servers,
     pub settings: &'a Settings,
     pub models: &'a Models,
@@ -74,7 +79,15 @@ pub struct MainView<'a> {
 
 pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let notices = downloads::notices(view.downloads);
-    let pane = column![updates::banner(view.updates), chat::view(view, notices)];
+    let requests = RequestsView {
+        requests: view.requests,
+        settings: view.settings,
+        models: view.models,
+    };
+    let pane = column![
+        updates::banner(view.updates),
+        chat::view(view, notices, &requests)
+    ];
     let width = view.sidebar_width;
     let window = row![
         sidebar::view(view.sidebar, width, &view.theme),
@@ -87,6 +100,7 @@ pub fn main_window<'a>(view: &MainView<'a>) -> Element<'a, Message> {
     let window = Stack::with_children([window.boxed()])
         .extend(sidebar::menu(view.sidebar, width))
         .extend(view.sidebar_resizing.then(sidebar::resize_cursor))
+        .extend(requests.sheet())
         .extend(view.dialog.map(confirm::view))
         .extend(view.question.map(question::view));
     container(window).id(MAIN_ID).boxed()

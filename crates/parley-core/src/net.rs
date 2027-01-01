@@ -4,6 +4,11 @@ use std::net::Ipv4Addr;
 
 use url::{Host, Url};
 
+/// Something a browser or an HTTP client can open.
+pub fn is_web(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.has_host()
+}
+
 /// This computer or the local network.
 pub fn is_local(url: &str) -> bool {
     match Url::parse(url).ok().as_ref().and_then(Url::host) {

@@ -3,12 +3,17 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsStr;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use futures::future::try_join_all;
 use parley_core::attachment::Item;
+use parley_core::domain::SessionId;
 use parley_core::mcp::{EnvVar, McpServer, McpTool, ServerId, ToolCache, Transport};
 use parley_core::net::is_local;
 use parley_core::schema::{Removed, keep_referenced, referenced};
@@ -18,28 +23,33 @@ use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::{
     ArgumentInfo, CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotification,
     CancelledNotificationParam, ClientCapabilities, ClientConfig, ClientRequest,
-    CompleteRequestParams, CompletionContext, ErrorCode, GetPromptRequestParams, GetPromptResponse,
-    Implementation, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
-    ReadResourceResponse, Reference, RequestId, ServerCapabilities, ServerNotification,
-    ServerResult, SubscriptionFilter,
+    CompleteRequestParams, CompletionContext, CustomRequest, CustomResult, ElicitRequestParams,
+    ElicitResult, ErrorCode, GetPromptRequest, GetPromptRequestParams, Implementation,
+    PaginatedRequestParams, ProgressNotificationParam, ProgressToken, ProtocolVersion,
+    ReadResourceRequest, ReadResourceRequestParams, Reference, RequestId, ServerCapabilities,
+    ServerNotification, ServerResult, SubscriptionFilter,
 };
 use rmcp::service::{
     ClientCacheConfig, ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _,
-    NotificationContext, Peer, PeerRequestOptions, RunningService, RunningServiceCancellationToken,
-    ServiceError,
+    NotificationContext, Peer, PeerRequestOptions, RequestContext, RunningService,
+    RunningServiceCancellationToken, ServiceError,
 };
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransportConfig, StreamableHttpError,
 };
 use rmcp::transport::{IntoTransport, StreamableHttpClientTransport};
-use rmcp::{ClientHandler, RoleClient};
+use rmcp::{ClientHandler, ErrorData, RoleClient};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, OnceCell};
+use tokio::sync::{Notify, OnceCell, watch};
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
+use crate::input::{self, Broker, ELICITATION, InputAnswer, SAMPLING, Scope};
 use crate::output::Output;
 use crate::process::{Command, Process};
 use crate::resources::{self, Completed, Completion, Listed, Prompt, PromptMessage, Resources};
@@ -52,10 +62,15 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Between attempts to hear about changed tools.
 const LISTEN_AGAIN: Duration = Duration::from_secs(30);
 const MAX_ERROR: usize = 500;
+/// As in the examples of the specification.
+const REFUSED_BY_USER: ErrorCode = ErrorCode(-1);
+/// How often a request is made again with what its server asked for.
+const MAX_ROUNDS: usize = 10;
+/// Before it is made again although the server asked for nothing.
+const ROUND_PAUSE: Duration = Duration::from_millis(250);
 /// Of each list of resources or prompts.
 const MAX_PAGES: usize = 10;
-/// Until Parley can ask the user for it.
-const NEEDS_INPUT: &str = "This server needs input Parley cannot provide yet";
+const NOT_UNDERSTOOD: &str = "The server gave an answer that Parley does not understand";
 /// For errors after which nobody knows.
 const MAY_HAVE_RUN: &str = "The tool may have run.";
 pub(crate) const AUTH_REQUIRED: &str = "Authentication required";
@@ -101,11 +116,12 @@ pub(crate) trait Call: Send + Sync {
     /// The server is gone; calls would not reach it.
     fn is_gone(&self) -> bool;
 
-    /// `server`: its name for the user. `limit`: without progress. Dropping the
-    /// future cancels the call.
+    /// `server`: its name for the user. `session`: the chat that calls. `limit`:
+    /// without progress. Dropping the future cancels the call.
     async fn call(
         &self,
         server: &str,
+        session: SessionId,
         tool: String,
         input: Value,
         limit: Duration,
@@ -185,11 +201,13 @@ struct Lists {
     prompts: Known<Listed<Prompt>>,
 }
 
-/// Our side: it offers the server nothing, and hears of changed lists.
+/// Our side: it hears of changed lists and asks the user for the server.
 #[derive(Clone)]
 struct Client {
     tools_changed: Arc<Notify>,
     lists: Arc<Lists>,
+    capabilities: ClientCapabilities,
+    desk: Arc<Desk>,
 }
 
 impl Client {
@@ -212,7 +230,52 @@ enum List {
 impl ClientHandler for Client {
     fn get_info(&self) -> ClientConfig {
         let info = Implementation::new("Parley", env!("CARGO_PKG_VERSION"));
-        ClientConfig::new(ClientCapabilities::default(), info)
+        ClientConfig::new(self.capabilities.clone(), info)
+    }
+
+    // Servers before 2026-07-28 ask in requests of their own.
+    #[expect(deprecated, reason = "older servers use it")]
+    async fn create_message(
+        &self,
+        params: rmcp::model::CreateMessageRequestParams,
+        context: RequestContext<RoleClient>,
+    ) -> Result<rmcp::model::CreateMessageResult, ErrorData> {
+        self.desk.ask_typed(SAMPLING, &params, context).await
+    }
+
+    async fn create_elicitation(
+        &self,
+        params: ElicitRequestParams,
+        context: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, ErrorData> {
+        self.desk.ask_typed(ELICITATION, &params, context).await
+    }
+
+    /// Also an elicitation whose schema `rmcp` does not know.
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleClient>,
+    ) -> Result<CustomResult, ErrorData> {
+        if request.method != ELICITATION {
+            let code = ErrorCode::METHOD_NOT_FOUND;
+            return Err(ErrorData::new(code, request.method, None));
+        }
+        self.desk
+            .ask_typed(ELICITATION, &request.params, context)
+            .await
+    }
+
+    fn on_progress(
+        &self,
+        params: ProgressNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) -> impl Future<Output = ()> + Send {
+        let progress = self.desk.progress();
+        if let Some(progress) = progress.get(&params.progress_token) {
+            progress.notify_one();
+        }
+        std::future::ready(())
     }
 
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
@@ -225,6 +288,161 @@ impl ClientHandler for Client {
 
     async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {
         self.changed(List::Prompts);
+    }
+}
+
+/// Brings together the calls that run and what the server asks for.
+struct Desk {
+    server: ServerId,
+    broker: Arc<Broker>,
+    /// The connection is over: nobody wants the answers.
+    ended: CancellationToken,
+    /// As above, by us.
+    closing: CancellationToken,
+    /// The process closed its output. `rmcp` ends the connection later: it waits for
+    /// the answers.
+    hung_up: Mutex<CancellationToken>,
+    /// The calls, reads and prompts that run.
+    scopes: Mutex<Vec<Arc<Scope>>>,
+    /// Requests of an older server that wait for an answer. Meanwhile the server
+    /// cannot go on with its calls.
+    waiting: watch::Sender<usize>,
+    progress: Mutex<HashMap<ProgressToken, Arc<Notify>>>,
+}
+
+impl Desk {
+    fn new(server: ServerId, broker: Arc<Broker>) -> Self {
+        Self {
+            server,
+            broker,
+            ended: CancellationToken::new(),
+            closing: CancellationToken::new(),
+            hung_up: Mutex::default(),
+            scopes: Mutex::default(),
+            waiting: watch::Sender::default(),
+            progress: Mutex::default(),
+        }
+    }
+
+    fn scopes(&self) -> MutexGuard<'_, Vec<Arc<Scope>>> {
+        self.scopes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn progress(&self) -> MutexGuard<'_, HashMap<ProgressToken, Arc<Notify>>> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hung_up(&self) -> MutexGuard<'_, CancellationToken> {
+        self.hung_up.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_over(&self) -> bool {
+        self.closing.is_cancelled() || self.ended.is_cancelled() || self.hung_up().is_cancelled()
+    }
+
+    /// We end the connection, unless it is over already.
+    fn close(&self) {
+        if !self.is_over() {
+            self.closing.cancel();
+        }
+    }
+
+    /// Waits for the end of the connection. Whether the server ended it.
+    async fn gone(&self) -> bool {
+        let hung_up = self.hung_up().clone();
+        tokio::select! {
+            biased;
+            () = self.closing.cancelled() => false,
+            () = hung_up.cancelled() => true,
+            () = self.ended.cancelled() => true,
+        }
+    }
+
+    /// Asks the user for an older server.
+    async fn ask_typed<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &impl Serialize,
+        context: RequestContext<RoleClient>,
+    ) -> Result<T, ErrorData> {
+        let internal = |error: serde_json::Error| {
+            // Not its text: that may quote the content.
+            tracing::warn!(target: "mcp", method, category = ?error.classify(), "odd request");
+            ErrorData::internal_error("Invalid request or answer", None)
+        };
+        let params = serde_json::to_value(params).map_err(internal)?;
+        // One of these made it ask.
+        let scopes = self.scopes().clone();
+        let scope = only(&scopes);
+        self.waiting.send_modify(|waiting| *waiting += 1);
+        let _waiting = OnDrop(|| self.waiting.send_modify(|waiting| *waiting -= 1));
+        let gone = async {
+            tokio::select! {
+                biased;
+                by_server = self.gone() => by_server,
+                () = context.ct.cancelled() => true,
+            }
+        };
+        let request = (method, &params);
+        let asked = self.broker.ask(&self.server, scope, request, false, gone);
+        let call_ended = async {
+            if scopes.is_empty() {
+                std::future::pending::<()>().await;
+            }
+            for scope in &scopes {
+                scope.ended.cancelled().await;
+            }
+        };
+        let answer = tokio::select! {
+            biased;
+            () = call_ended => InputAnswer::Cancelled.to_result(method == SAMPLING),
+            answer = asked => answer,
+        };
+        let answer = answer.map_err(|error| ErrorData::new(REFUSED_BY_USER, error, None))?;
+        serde_json::from_value(answer).map_err(internal)
+    }
+}
+
+/// The call an older server works on. It does not say so itself, thus only if there is
+/// just one.
+fn only(scopes: &[Arc<Scope>]) -> Option<&Scope> {
+    match scopes {
+        [scope] => Some(scope),
+        _ => None,
+    }
+}
+
+/// Tells when nothing more can be read.
+struct Watched<R> {
+    inner: R,
+    ended: CancellationToken,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Watched<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let (before, room) = (buffer.filled().len(), buffer.remaining());
+        let read = Pin::new(&mut self.inner).poll_read(context, buffer);
+        let is_over = match &read {
+            Poll::Ready(Ok(())) => room > 0 && buffer.filled().len() == before,
+            Poll::Ready(Err(_)) => true,
+            Poll::Pending => false,
+        };
+        if is_over {
+            self.ended.cancel();
+        }
+        read
+    }
+}
+
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
     }
 }
 
@@ -257,10 +475,14 @@ impl Connection {
         path: &OsStr,
         is_older: bool,
         output: &Arc<Output>,
+        broker: &Arc<Broker>,
     ) -> Result<Self, Failure> {
+        let desk = Arc::new(Desk::new(server.id.clone(), broker.clone()));
         let client = Client {
             tools_changed: Arc::default(),
             lists: Arc::default(),
+            capabilities: input::capabilities(server.offers()),
+            desk: desk.clone(),
         };
         let attempt = async |mode| match &server.transport {
             Transport::Stdio {
@@ -278,7 +500,14 @@ impl Connection {
                 let (output, id, secrets) = (output.clone(), server.id.clone(), secrets.clone());
                 let stderr = pipes.stderr;
                 tokio::spawn(async move { output.read(&id, stderr, &secrets).await });
-                let transport = (pipes.stdout, pipes.stdin);
+                // Of this attempt.
+                let hung_up = CancellationToken::new();
+                *desk.hung_up() = hung_up.clone();
+                let stdout = Watched {
+                    inner: pipes.stdout,
+                    ended: hung_up,
+                };
+                let transport = (stdout, pipes.stdin);
                 match serve(client.clone(), transport, mode).await {
                     Ok(service) => Ok((Some(process), service)),
                     Err(error) => {
@@ -314,16 +543,16 @@ impl Connection {
             Refused::Serving(error) if needs_sign_in(&error) => Failure::permanent(AUTH_REQUIRED),
             Refused::Serving(error) => Failure::passing(short(&secrets.redact(&reason(&error)))),
         })?;
+        let ended = desk.ended.clone();
         let caller = Caller {
             peer: service.peer().clone(),
             secrets,
-            server: server.id.clone(),
+            desk,
             lists: client.lists.clone(),
         };
         // Its old answers would look like the current ones.
         let uncached = ClientCacheConfig::disabled();
         caller.peer.set_response_cache_config(uncached).await;
-        let ended = CancellationToken::new();
         let on_end = ended.clone().drop_guard();
         let info = caller.peer.peer_info();
         let is_older = info.is_some_and(|info| info.protocol_version.has_initialize());
@@ -400,6 +629,7 @@ impl Link for Connection {
     }
 
     async fn stop(mut self: Box<Self>) {
+        self.caller.desk.close();
         if let Some(close) = self.close.take() {
             close.cancel();
         }
@@ -418,6 +648,7 @@ impl Link for Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         self.listener.abort();
+        self.caller.desk.close();
         if let Some(close) = self.close.take() {
             close.cancel();
         }
@@ -672,19 +903,20 @@ fn collect_branches<'a>(
 struct Caller {
     peer: Peer<RoleClient>,
     secrets: Secrets,
-    server: ServerId,
+    desk: Arc<Desk>,
     lists: Arc<Lists>,
 }
 
 #[async_trait::async_trait]
 impl Call for Caller {
     fn is_gone(&self) -> bool {
-        self.peer.is_transport_closed()
+        self.peer.is_transport_closed() || self.desk.hung_up().is_cancelled()
     }
 
     async fn call(
         &self,
         server: &str,
+        session: SessionId,
         tool: String,
         input: Value,
         limit: Duration,
@@ -693,36 +925,23 @@ impl Call for Caller {
         if let Value::Object(input) = input {
             params.arguments = Some(input);
         }
-        let options = PeerRequestOptions::with_timeout(limit)
-            .reset_timeout_on_progress()
-            .with_max_total_timeout(McpServer::MAX_CALL_TIME);
         let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
-        let request = self.peer.send_request_with_option(request, options).await;
-        let request = request.map_err(|error| self.failed(server, &error))?;
-        let mut cancel = CancelOnDrop {
-            peer: self.peer.clone(),
-            id: Some(request.id.clone()),
-            runtime: Handle::current(),
-        };
-        let result = request.await_response().await;
-        cancel.id = None;
-        match result {
-            Ok(ServerResult::CallToolResult(result)) => Ok(content::output(result, &self.server)),
-            Ok(ServerResult::EmptyResult(_)) => {
-                let empty = CallToolResult::success(vec![]);
-                Ok(content::output(empty, &self.server))
+        let left = McpServer::MAX_CALL_TIME;
+        match self.rounds(Some(session), request, limit, left).await {
+            Ok(ServerResult::CallToolResult(result)) => {
+                Ok(content::output(result, &self.desk.server))
             }
-            Ok(ServerResult::InputRequiredResult(_)) => Err(ToolError::Failed(
-                "The tool asks for input, which Parley does not support yet.".into(),
+            Ok(ServerResult::EmptyResult(_)) => Ok(content::output(
+                CallToolResult::success(vec![]),
+                &self.desk.server,
             )),
-            Ok(_) => Err(unknown(
-                "The server gave an answer that Parley does not understand.",
-            )),
+            Ok(_) => Err(unknown(&format!("{NOT_UNDERSTOOD}."))),
+            Err(Trouble::Input(error)) => Err(ToolError::Failed(error)),
             // What the server says about the call.
-            Err(ServiceError::McpError(error)) => {
+            Err(Trouble::Service(ServiceError::McpError(error))) => {
                 Err(ToolError::Failed(self.shown(&error.message)))
             }
-            Err(error) => Err(self.failed(server, &error)),
+            Err(Trouble::Service(error)) => Err(self.failed(server, &error)),
         }
     }
 
@@ -817,17 +1036,18 @@ impl Call for Caller {
         limit: Duration,
     ) -> Result<Vec<Result<Item, String>>, String> {
         let params = ReadResourceRequestParams::new(uri);
-        let read = self.answer(self.peer.read_resource_once(params), limit);
-        match read.await? {
-            ReadResourceResponse::Complete(result) if result.contents.is_empty() => {
+        let request = ClientRequest::ReadResourceRequest(ReadResourceRequest::new(params));
+        match self.asking(request, limit).await? {
+            ServerResult::ReadResourceResult(result) if result.contents.is_empty() => {
                 Err("The resource is empty".into())
             }
-            ReadResourceResponse::Complete(result) => {
+            ServerResult::ReadResourceResult(result) => {
                 let contents = result.contents.into_iter();
-                let items = contents.map(|contents| resources::item(&self.server, contents, name));
+                let server = &self.desk.server;
+                let items = contents.map(|contents| resources::item(server, contents, name));
                 Ok(items.collect())
             }
-            _ => Err(NEEDS_INPUT.into()),
+            _ => Err(NOT_UNDERSTOOD.into()),
         }
     }
 
@@ -845,15 +1065,165 @@ impl Call for Caller {
                 .collect();
             params = params.with_arguments(arguments);
         }
-        let result = self.answer(self.peer.get_prompt_once(params), limit);
-        match result.await? {
-            GetPromptResponse::Complete(result) => {
+        let request = ClientRequest::GetPromptRequest(GetPromptRequest::new(params));
+        match self.asking(request, limit).await? {
+            ServerResult::GetPromptResult(result) => {
                 let messages = result.messages.into_iter();
+                let server = &self.desk.server;
                 let messages =
-                    messages.map(|message| resources::prompt_message(&self.server, &name, message));
+                    messages.map(|message| resources::prompt_message(server, &name, message));
                 Ok(messages.collect())
             }
-            _ => Err(NEEDS_INPUT.into()),
+            _ => Err(NOT_UNDERSTOOD.into()),
+        }
+    }
+}
+
+/// Why a request has no result.
+enum Trouble {
+    Service(ServiceError),
+    /// The server did not get what it asked for. For the user.
+    Input(String),
+}
+
+/// For when the request is made again.
+fn set_answers(
+    request: &mut ClientRequest,
+    answers: Option<BTreeMap<String, Value>>,
+    state: Option<String>,
+) {
+    let (old_answers, old_state) = match request {
+        ClientRequest::CallToolRequest(CallToolRequest { params, .. }) => {
+            (&mut params.input_responses, &mut params.request_state)
+        }
+        ClientRequest::ReadResourceRequest(ReadResourceRequest { params, .. }) => {
+            (&mut params.input_responses, &mut params.request_state)
+        }
+        ClientRequest::GetPromptRequest(GetPromptRequest { params, .. }) => {
+            (&mut params.input_responses, &mut params.request_state)
+        }
+        // Others are not made again.
+        _ => return,
+    };
+    *old_answers = answers;
+    *old_state = state;
+}
+
+impl Caller {
+    /// Makes the request, and again with what the server asks the user for. `session`:
+    /// the chat it is for. `limit`, `left`: see [`Self::request`]; `left` is for all
+    /// rounds.
+    async fn rounds(
+        &self,
+        session: Option<SessionId>,
+        mut request: ClientRequest,
+        limit: Duration,
+        mut left: Duration,
+    ) -> Result<ServerResult, Trouble> {
+        let scope = Arc::new(Scope::new(session));
+        self.desk.scopes().push(scope.clone());
+        let _scope = OnDrop(|| {
+            self.desk
+                .scopes()
+                .retain(|other| !Arc::ptr_eq(other, &scope));
+            scope.ended.cancel();
+        });
+        let mut rounds = 0;
+        loop {
+            let result = self.request(request.clone(), limit, &mut left).await;
+            let result = result.map_err(Trouble::Service)?;
+            let asked = match &result {
+                ServerResult::InputRequiredResult(result) => serde_json::to_value(result).ok(),
+                // Also if `rmcp` does not know what is asked for.
+                ServerResult::CustomResult(CustomResult(result)) => Some(result.clone()),
+                _ => None,
+            };
+            let asked = asked.filter(|asked| asked["resultType"] == "input_required");
+            let Some(asked) = asked else {
+                return Ok(result);
+            };
+            if rounds == MAX_ROUNDS {
+                let text = "Server asked for input too many times";
+                return Err(Trouble::Input(text.into()));
+            }
+            rounds += 1;
+            let answers = self.answers(&scope, &asked["inputRequests"]).await?;
+            if answers.is_empty() {
+                tokio::time::sleep(ROUND_PAUSE).await;
+            }
+            let state = asked["requestState"].as_str().map(str::to_owned);
+            let answers = Some(answers).filter(|answers| !answers.is_empty());
+            set_answers(&mut request, answers, state);
+        }
+    }
+
+    /// Asks the user for all of `requests` at once. An error if the server cannot get
+    /// one of the answers: then the call cannot go on.
+    async fn answers(
+        &self,
+        scope: &Scope,
+        requests: &Value,
+    ) -> Result<BTreeMap<String, Value>, Trouble> {
+        let requests = requests.as_object().into_iter().flatten();
+        let asked = requests.map(async |(key, request)| {
+            let method = request["method"].as_str().unwrap_or_default();
+            let request = (method, &request["params"]);
+            let desk = &self.desk;
+            let gone = desk.gone();
+            let asked = desk
+                .broker
+                .ask(&desk.server, Some(scope), request, true, gone);
+            let answer = asked.await.map_err(|error| {
+                // The user may have turned the server off.
+                if desk.is_over() {
+                    Trouble::Service(ServiceError::TransportClosed)
+                } else {
+                    Trouble::Input(short(&error))
+                }
+            });
+            answer.map(|answer| (key.clone(), answer))
+        });
+        let answers = try_join_all(asked).await?;
+        Ok(answers.into_iter().collect())
+    }
+
+    /// `limit`: without progress. `left`: whatever the progress. Both stand still while
+    /// the server waits for the user.
+    async fn request(
+        &self,
+        request: ClientRequest,
+        limit: Duration,
+        left: &mut Duration,
+    ) -> Result<ServerResult, ServiceError> {
+        let options = PeerRequestOptions::no_options();
+        let request = self.peer.send_request_with_option(request, options).await?;
+        let mut cancel = CancelOnDrop {
+            peer: self.peer.clone(),
+            id: Some(request.id.clone()),
+            reason: "Stopped by the user",
+            runtime: Handle::current(),
+        };
+        // Starts the limit again.
+        let progress = Arc::<Notify>::default();
+        let token = request.progress_token.clone();
+        self.desk.progress().insert(token.clone(), progress.clone());
+        let _progress = OnDrop(|| {
+            self.desk.progress().remove(&token);
+        });
+        let waiting = self.desk.waiting.subscribe();
+        let response = request.await_response();
+        let result = within(response, &progress, waiting, limit, left).await;
+        if let Some(result) = result {
+            cancel.id = None;
+            result
+        } else {
+            cancel.reason = "request timeout";
+            let timeout = if left.is_zero() {
+                McpServer::MAX_CALL_TIME
+            } else {
+                limit.min(McpServer::MAX_CALL_TIME)
+            };
+            Err(ServiceError::Timeout { timeout })
         }
     }
 }
@@ -882,6 +1252,38 @@ where
     })
 }
 
+/// `None`: it took too long; see [`Caller::request`].
+async fn within<T>(
+    response: impl Future<Output = T>,
+    progress: &Notify,
+    mut waiting: watch::Receiver<usize>,
+    limit: Duration,
+    left: &mut Duration,
+) -> Option<T> {
+    tokio::pin!(response);
+    let mut idle = limit;
+    loop {
+        let since = Instant::now();
+        let is_waiting = *waiting.borrow_and_update() > 0;
+        let end = idle.min(*left);
+        let (result, is_over) = tokio::select! {
+            biased;
+            result = &mut response => (Some(result), true),
+            () = tokio::time::sleep(end), if !is_waiting => (None, true),
+            () = progress.notified() => (None, false),
+            // The sender lives as long as the connection.
+            Ok(()) = waiting.changed() => (None, false),
+        };
+        if !is_waiting {
+            *left = left.saturating_sub(since.elapsed());
+        }
+        if is_over {
+            return result;
+        }
+        idle = limit;
+    }
+}
+
 impl Caller {
     /// Of changes of a list: otherwise it is asked for each time.
     fn is_told(&self, tells: impl Fn(&ServerCapabilities) -> Option<bool>) -> bool {
@@ -895,23 +1297,42 @@ impl Caller {
         short(&self.secrets.redact(text))
     }
 
-    /// The error is for the user.
+    /// A read or the run of a prompt. They have no chat: what the server asks for is
+    /// shown on its own. The error is for the user.
+    async fn asking(
+        &self,
+        request: ClientRequest,
+        limit: Duration,
+    ) -> Result<ServerResult, String> {
+        let result = self.rounds(None, request, limit, limit).await;
+        result.map_err(|trouble| match trouble {
+            Trouble::Input(error) => error,
+            Trouble::Service(ServiceError::Timeout { .. }) => no_answer(limit),
+            Trouble::Service(error) => self.explained(&error),
+        })
+    }
+
+    /// The error is for the user. The limit stands still while the server waits for them.
     async fn answer<T>(
         &self,
         request: impl Future<Output = Result<T, ServiceError>>,
         limit: Duration,
     ) -> Result<T, String> {
-        let Ok(answer) = timeout(limit, request).await else {
-            return Err(format!("No answer in {} s", limit.as_secs()));
-        };
-        answer.map_err(|error| match &error {
+        let waiting = self.desk.waiting.subscribe();
+        let answer = within(request, &Notify::new(), waiting, limit, &mut limit.clone()).await;
+        let answer = answer.ok_or_else(|| no_answer(limit))?;
+        answer.map_err(|error| self.explained(&error))
+    }
+
+    fn explained(&self, error: &ServiceError) -> String {
+        match error {
             error if wants_sign_in(error) => AUTH_REQUIRED.into(),
             ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
                 "The server stopped before it answered".into()
             }
             ServiceError::McpError(error) => self.shown(&error.message),
             error => self.shown(&root(error)),
-        })
+        }
     }
 
     fn failed(&self, server: &str, error: &ServiceError) -> ToolError {
@@ -930,6 +1351,10 @@ impl Caller {
     }
 }
 
+fn no_answer(limit: Duration) -> String {
+    format!("No answer in {} s", limit.as_secs())
+}
+
 fn unknown(what: &str) -> ToolError {
     ToolError::Failed(format!("{what} {MAY_HAVE_RUN}"))
 }
@@ -938,6 +1363,7 @@ fn unknown(what: &str) -> ToolError {
 struct CancelOnDrop {
     peer: Peer<RoleClient>,
     id: Option<RequestId>,
+    reason: &'static str,
     runtime: Handle,
 }
 
@@ -947,9 +1373,9 @@ impl Drop for CancelOnDrop {
             return;
         };
         let peer = self.peer.clone();
+        let reason = self.reason.to_owned();
         self.runtime.spawn(async move {
-            let params =
-                CancelledNotificationParam::new(Some(id), Some("Stopped by the user".into()));
+            let params = CancelledNotificationParam::new(Some(id), Some(reason));
             let _ = peer
                 .send_notification(CancelledNotification::new(params).into())
                 .await;
@@ -1079,6 +1505,95 @@ mod tests {
         assert_eq!(found(&[env("PATH", none)], other), Some(other.join(name)));
         assert_eq!(found(&[env("MY_PATH", own)], other), Some(other.join(name)));
         assert_eq!(found(&[env("MY_PATH", own)], none), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn time_of_the_user_does_not_count() {
+        let (limit, total) = (Duration::from_secs(10), Duration::from_secs(25));
+        let second = Duration::from_secs(1);
+        // After these seconds the server makes progress, asks the user or gets the answer.
+        for (steps, answers_after, expected) in [
+            (&[][..], 9, Some(16)),
+            (&[], 11, None),
+            (&[(5, "progress")], 14, Some(11)),
+            (&[(5, "progress")], 16, None),
+            (&[(5, "ask"), (5000, "answer")], 5009, Some(11)),
+            (&[(5, "ask"), (5000, "answer")], 5011, None),
+            (&[(5, "ask"), (6, "ask"), (5000, "answer")], 9000, Some(20)),
+            // Too long in all.
+            (&[(9, "progress"), (18, "progress")], 24, Some(1)),
+            (&[(9, "progress"), (18, "progress")], 26, None),
+        ] {
+            let (progress, waiting) = (Notify::new(), watch::Sender::new(0));
+            let start = Instant::now();
+            let server = async {
+                for (after, step) in steps {
+                    tokio::time::sleep_until(start + second * *after).await;
+                    match *step {
+                        "progress" => progress.notify_one(),
+                        "ask" => waiting.send_modify(|waiting| *waiting += 1),
+                        _ => waiting.send_modify(|waiting| *waiting -= 1),
+                    }
+                }
+                std::future::pending::<()>().await;
+            };
+            let mut left = total;
+            let response = tokio::time::sleep(second * answers_after);
+            let call = within(response, &progress, waiting.subscribe(), limit, &mut left);
+            let result = tokio::select! {
+                result = call => result,
+                () = server => None,
+            };
+            let left = result.map(|()| left.as_secs());
+            assert_eq!(left, expected, "{steps:?} {answers_after}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_output_is_noticed() {
+        use tokio::io::AsyncReadExt as _;
+        let ended = CancellationToken::new();
+        let mut output = Watched {
+            inner: &b"ab"[..],
+            ended: ended.clone(),
+        };
+        assert_eq!(output.read(&mut [0; 8]).await.unwrap(), 2);
+        assert!(!ended.is_cancelled());
+        assert_eq!(output.read(&mut [0; 8]).await.unwrap(), 0);
+        assert!(ended.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn who_ended_the_connection() {
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        let desk = Desk::new("a".into(), Broker::new(events));
+        assert!(
+            timeout(Duration::from_millis(1), desk.gone())
+                .await
+                .is_err()
+        );
+        desk.hung_up().cancel();
+        desk.close();
+        assert!(desk.gone().await);
+        *desk.hung_up() = CancellationToken::new();
+        desk.close();
+        assert!(!desk.gone().await);
+    }
+
+    #[test]
+    fn requests_belong_to_the_only_call() {
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        let desk = Desk::new("a".into(), Broker::new(events));
+        let scope = || Arc::new(Scope::new(Some(SessionId::generate())));
+        assert!(only(&desk.scopes()).is_none());
+        let first = scope();
+        desk.scopes().push(first.clone());
+        assert!(std::ptr::eq(
+            only(&desk.scopes()).unwrap(),
+            &raw const *first
+        ));
+        desk.scopes().push(scope());
+        assert!(only(&desk.scopes()).is_none());
     }
 
     #[tokio::test]

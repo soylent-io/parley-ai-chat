@@ -7,6 +7,7 @@ mod formulas;
 mod header;
 mod matches;
 mod pane;
+mod requests;
 mod resources;
 mod servers;
 mod tools;
@@ -162,6 +163,10 @@ struct Fixture {
     running: SelectAll<BoxStream<'static, RuntimeAction<Message>>>,
     /// Since the last [`Self::take_effects`].
     effects: Vec<Effect>,
+    /// Those of the requests of servers.
+    request_effects: Vec<crate::requests::Effect>,
+    /// How often the app asked for the user's attention, and in which window.
+    attention: Vec<Option<window::Id>>,
     dir: tempfile::TempDir,
 }
 
@@ -237,6 +242,8 @@ impl Fixture {
             copied_text: None,
             running: SelectAll::new(),
             effects: vec![],
+            request_effects: vec![],
+            attention: vec![],
             dir,
         };
         fixture.send(Message::WindowOpened(WindowKind::Main, fixture.window));
@@ -276,6 +283,11 @@ impl Fixture {
                     if matches!(chat, Effect::SaveLater(..)) {
                         continue;
                     }
+                }
+                app::Effect::Requests(request) => self.request_effects.push(request.clone()),
+                app::Effect::RequestAttention(window) => {
+                    self.attention.push(*window);
+                    continue;
                 }
                 app::Effect::Sidebar(_)
                 | app::Effect::Models(_)

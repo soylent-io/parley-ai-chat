@@ -103,6 +103,7 @@ async fn check_tools(protocol: &dyn ChatProtocol, model: &str, reasoning: Option
                 }],
                 is_error: false,
                 outcome: ToolOutcome::default(),
+                inputs: vec![],
             })
             .collect();
         if results.is_empty() {

@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::domain::{Message, MessagePart, ResourceRef, ResultContent, Role, ToolOutcome};
+use crate::domain::{
+    Message, MessagePart, ResourceRef, ResultContent, Role, ToolInput, ToolOutcome,
+};
 use crate::tools::{Approval, ToolDef, ToolSpec};
 
 /// A call to run.
@@ -61,6 +63,8 @@ pub struct ToolLoop {
     calls: VecDeque<(ToolCall, Option<String>)>,
     /// The first of them. Otherwise it waits for the user.
     is_running: bool,
+    /// What the running one asked the user for.
+    inputs: Vec<ToolInput>,
 }
 
 impl ToolLoop {
@@ -70,6 +74,7 @@ impl ToolLoop {
             left: limit,
             calls: VecDeque::new(),
             is_running: false,
+            inputs: vec![],
         }
     }
 
@@ -85,6 +90,22 @@ impl ToolLoop {
 
     pub fn running(&self) -> Option<&ToolCall> {
         self.first(true)
+    }
+
+    /// The running call asked for this; it is kept with the result. `false`: it is not new.
+    pub fn asked(&mut self, input: ToolInput) -> bool {
+        // What costs nothing is told once, however often the server repeats it.
+        let is_new = self.running().is_some()
+            && (matches!(input, ToolInput::Sampling { .. }) || !self.inputs.contains(&input));
+        if is_new {
+            self.inputs.push(input);
+        }
+        is_new
+    }
+
+    /// Of the running call.
+    pub fn inputs(&self) -> &[ToolInput] {
+        &self.inputs
     }
 
     fn first(&self, is_running: bool) -> Option<&ToolCall> {
@@ -147,6 +168,7 @@ impl ToolLoop {
             } else {
                 ToolOutcome::Ok
             },
+            inputs: std::mem::take(&mut self.inputs),
             resources,
         };
         Some(self.answered(result, tools))
@@ -202,8 +224,10 @@ impl ToolLoop {
     /// Ends the turn: results for the calls that have none.
     pub fn stop(&mut self) -> Vec<MessagePart> {
         let running = self.running();
-        let running = running.map(|call| failed(&call.id, STOPPED_RUNNING, ToolOutcome::Stopped));
-        if running.is_some() {
+        let mut running =
+            running.map(|call| failed(&call.id, STOPPED_RUNNING, ToolOutcome::Stopped));
+        if let Some(MessagePart::ToolResult { inputs, .. }) = &mut running {
+            *inputs = std::mem::take(&mut self.inputs);
             self.calls.pop_front();
         }
         let waiting = self.drain(STOPPED, ToolOutcome::Stopped);
@@ -271,6 +295,7 @@ fn failed(id: &str, reason: &str, outcome: ToolOutcome) -> MessagePart {
         }],
         is_error: true,
         outcome,
+        inputs: vec![],
         resources: vec![],
     }
 }
@@ -367,6 +392,37 @@ mod tests {
 
     fn ok(text: &str) -> Vec<ResultContent> {
         vec![ResultContent::Text { text: text.into() }]
+    }
+
+    #[test]
+    fn a_result_keeps_what_the_call_asked_for() {
+        let tools = tools(&["a"]);
+        let inputs = |parts: &[MessagePart]| -> Vec<Vec<ToolInput>> {
+            let inputs = parts.iter().map(|part| match part {
+                MessagePart::ToolResult { inputs, .. } => inputs.clone(),
+                part => panic!("{part:?}"),
+            });
+            inputs.collect()
+        };
+        let mut turn = turn(5);
+        // Nothing runs.
+        turn.asked(ToolInput::UnsupportedForm);
+        turn.step_ended(&step(&["a", "a", "b"]), &tools).unwrap();
+        let sampling = ToolInput::Sampling {
+            model: "m".into(),
+            usage: crate::domain::Usage::default(),
+        };
+        for input in [&ToolInput::UnsupportedForm, &sampling] {
+            turn.asked(input.clone());
+            turn.asked(input.clone());
+        }
+        let ran = turn.ran("0", ok("x"), vec![], false, &tools).unwrap();
+        let expected = [ToolInput::UnsupportedForm, sampling.clone(), sampling];
+        assert_eq!(inputs(&ran.results), [expected]);
+        assert_eq!(turn.inputs(), []);
+        turn.asked(ToolInput::CancelledByServer);
+        let stopped = inputs(&turn.stop());
+        assert_eq!(stopped, [vec![ToolInput::CancelledByServer], vec![]]);
     }
 
     const DENIED: (&str, &str, ToolOutcome) =

@@ -91,6 +91,7 @@ impl Call for FakeCaller {
     async fn call(
         &self,
         server: &str,
+        _session: SessionId,
         tool: String,
         _input: Value,
         _limit: Duration,
@@ -154,7 +155,7 @@ fn cache(identity: String, tools: &[&str]) -> ToolCache {
 fn setup() -> (Mcp, Arc<World>, mpsc::UnboundedReceiver<Event>) {
     let world = Arc::new(World::default());
     *world.tools.lock().unwrap() = vec!["a", "b"];
-    let (mcp, events) = Mcp::with_connector(Fake(world.clone()));
+    let (mcp, events) = Mcp::with_connector(|_| Fake(world.clone()));
     (mcp, world, events)
 }
 

@@ -968,6 +968,7 @@ fn tool_results_are_added_and_updated() {
         content: vec![],
         is_error: false,
         outcome: crate::domain::ToolOutcome::Ok,
+        inputs: vec![],
         resources: vec![],
     };
     let mut message = Message {

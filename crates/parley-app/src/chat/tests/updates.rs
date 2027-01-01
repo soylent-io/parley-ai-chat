@@ -10,8 +10,7 @@ use crate::ui::updates as ui;
 use crate::updates::tests::{after_quit, checked, update};
 use crate::updates::{Checked, Hold, Message as UpdateMessage, Phase};
 
-const REPLY: &str =
-    "Parley restarts when all replies are finished. One may wait for you to allow a tool call.";
+pub const REPLY: &str = "Parley restarts when all replies are finished. One may wait for you to allow a tool call or to answer a server.";
 const UNSENT: &str = "Restarting loses what you wrote and did not send or save.";
 
 impl Fixture {
@@ -30,7 +29,7 @@ impl Fixture {
         self.update_sends(UpdateMessage::Installed(Ok(Installed::Quit(after_quit()))));
     }
 
-    fn is_installing(&self) -> bool {
+    pub fn is_installing(&self) -> bool {
         matches!(self.app.updates().phase(), Phase::Installing(_))
     }
 

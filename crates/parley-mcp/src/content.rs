@@ -111,8 +111,8 @@ pub fn output(result: CallToolResult, server: &ServerId) -> ToolOutput {
     }
 }
 
-/// The error is the reason to leave it out.
-fn decoded(data: &str, media_type: &str, before: usize) -> Result<Vec<u8>, String> {
+/// `before`: the number of images so far. The error is the reason to leave it out.
+pub fn decoded(data: &str, media_type: &str, before: usize) -> Result<Vec<u8>, String> {
     if before == MAX_IMAGES {
         return Err(format!("more than {MAX_IMAGES} images"));
     }

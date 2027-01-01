@@ -31,6 +31,18 @@ fn without_command_text(event: &Event, _: Modifiers) -> Option<Cow<'_, Event>> {
     (!types_with_command(event)).then_some(Cow::Borrowed(event))
 }
 
+/// It must not also answer what gets the focus after the first press.
+fn is_held_escape(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            repeat: true,
+            ..
+        })
+    )
+}
+
 /// Also without undo: iced no longer crashes after it or reports a change when there
 /// was nothing to undo, but that is not checked for these fields yet.
 fn for_one_line(event: &Event, held: Modifiers) -> Option<Cow<'_, Event>> {
@@ -225,6 +237,9 @@ impl<Message> Widget<Message, Theme, Renderer> for MapEvents<'_, Message> {
         };
         let message = pressed.and_then(|key| (self.keys)(key));
         let is_escape = self.uses_escape && pressed == Some(Named::Escape);
+        if is_held_escape(event) {
+            return;
+        }
         if (message.is_some() || is_escape) && self.has_focus(content, layout, viewport, renderer) {
             shell.capture_event();
             shell.request_redraw();

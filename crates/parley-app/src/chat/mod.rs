@@ -52,7 +52,8 @@ use crate::reveal::{Place, reveal};
 use crate::services::Services;
 
 pub use attachments::{
-    Check, Chip, ImageSize, Pasted, Preview, SentFile, Shown, Source, Thumbnail, opened,
+    Check, Chip, ImageSize, Pasted, Preview, SentFile, Shown, Source, THUMBNAIL_SIZE, Thumbnail,
+    image_handle, opened,
 };
 use attachments::{
     Composing, Unsent, all_stored, discard, discard_files, load_image, load_text, read_shown,
@@ -70,7 +71,8 @@ pub use sheet::{
 };
 use tools::Calling;
 pub use tools::{
-    Card, CardPart, CardState, TOO_EARLY, ToolResult, ToolRun, prepare_tools, run_tool,
+    Card, CardPart, CardState, TOO_EARLY, ToolResult, ToolRun, is_too_early, prepare_tools,
+    run_tool,
 };
 
 /// How often a reply is saved while it streams.
@@ -94,6 +96,10 @@ pub enum Action {
     Edit(text_editor::Action),
     Send,
     Stop,
+    /// With Escape in the field. See [`Chat::takes_escape`].
+    StopByKey,
+    /// As above.
+    CancelEditByKey,
     /// Replace the reply at the end, failed or not.
     Retry,
     /// Go on after the tool calls at the end.
@@ -114,6 +120,9 @@ pub enum Action {
     ToggleThinking(MessageId),
     Copy(String),
     OpenLink(String),
+    /// On a card: a server must not move it below the pointer. See
+    /// [`Chat::has_new_cards`].
+    OpenLinkOfCard(String),
     JumpToLatest,
     /// Choose files to attach.
     PickFiles,
@@ -714,6 +723,8 @@ pub struct Chat {
     open: Option<OpenChat>,
     /// At most one per session.
     replies: HashMap<SessionId, ActiveReply>,
+    /// See [`Self::escaped`].
+    escaped: UnixMillis,
     /// When something last covered or moved the cards.
     moved: UnixMillis,
     /// Of the other sessions.
@@ -747,6 +758,7 @@ impl Chat {
             mcp,
             open: None,
             replies: HashMap::new(),
+            escaped: 0,
             moved: 0,
             drafts: HashMap::new(),
             editors: HashMap::new(),
@@ -975,6 +987,22 @@ impl Chat {
         Some(vec![self.focus()])
     }
 
+    /// The user has not given it up, and it is not done.
+    pub fn waits_for(&self, errand: Errand) -> bool {
+        let open = self.open.as_ref();
+        match errand {
+            Errand::Attach(id) => {
+                let drafts = self.drafts.values().map(|draft| &draft.unsent.chips);
+                let mut chips = drafts.chain(open.map(|open| &open.chips)).flatten();
+                chips.any(|chip| chip.id == id && chip.stored.is_none())
+            }
+            Errand::Read(number) => open
+                .and_then(|open| open.preview.as_ref())
+                .is_some_and(|preview| preview.number == number && preview.is_loading()),
+            Errand::Prompt(number) => open.is_some_and(|open| open.runs_prompt(number)),
+        }
+    }
+
     /// Something covers the messages and the composer.
     pub fn is_covered(&self) -> bool {
         self.open
@@ -1069,13 +1097,13 @@ impl Chat {
                 // The button took the focus.
                 vec![Effect::FocusEditor]
             }
-            Action::CancelEdit => {
+            Action::CancelEdit | Action::CancelEditByKey => {
                 self.editors.remove(&id);
                 vec![Effect::FocusComposer]
             }
             Action::SaveEdit => self.save_edit(settings, None),
             Action::ConfirmEdit(message) => self.save_edit(settings, Some(message)),
-            Action::Stop => {
+            Action::Stop | Action::StopByKey => {
                 let mut effects = self.stop(id);
                 // The button took the focus.
                 effects.push(Effect::FocusComposer);
@@ -1090,8 +1118,10 @@ impl Chat {
                 vec![Effect::ScrollTo(open.scroll.hold())]
             }
             Action::Copy(text) => vec![Effect::Copy(text)],
-            Action::OpenLink(url) if is_allowed_link(&url) => vec![Effect::OpenLink(id, url)],
-            Action::OpenLink(_) => vec![],
+            Action::OpenLink(url) | Action::OpenLinkOfCard(url) if is_allowed_link(&url) => {
+                vec![Effect::OpenLink(id, url)]
+            }
+            Action::OpenLink(_) | Action::OpenLinkOfCard(_) => vec![],
             Action::JumpToLatest => open.follow(),
             Action::TogglePanel(panel) => {
                 self.panel = (self.panel != Some(panel)).then_some(panel);
@@ -1970,6 +2000,28 @@ pub fn perform(
         | Effect::EndStream(_)
         | Effect::AskResend { .. }
         | Effect::PickFiles(_) => Task::none(),
+    }
+}
+
+/// What an MCP server works on for the user. They may give it up; then the server must
+/// not ask them for anything, nor for a reply of a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Errand {
+    /// For the chip with this number.
+    Attach(u64),
+    /// For the preview or the prompt with the number of its request.
+    Read(u64),
+    Prompt(u64),
+}
+
+impl Errand {
+    pub fn of(effect: &Effect) -> Option<Self> {
+        Some(match effect {
+            Effect::Attach(_, chip, Source::Resource { .. }) => Self::Attach(*chip),
+            Effect::ReadResource(_, number, _) => Self::Read(*number),
+            Effect::Request(_, number, Request::Prompt(..)) => Self::Prompt(*number),
+            _ => return None,
+        })
     }
 }
 

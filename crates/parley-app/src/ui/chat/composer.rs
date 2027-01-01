@@ -52,7 +52,7 @@ pub fn view<'a>(
         let pick = Action::Sheet(SheetAction::PickRow(None));
         (pick, Some(Action::Sheet(SheetAction::CloseMenu)))
     } else {
-        (Action::Send, is_replying.then_some(Action::Stop))
+        (Action::Send, is_replying.then_some(Action::StopByKey))
     };
     let keys = Keys {
         enter,

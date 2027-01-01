@@ -9,6 +9,7 @@ pub mod logging;
 pub mod models;
 mod new_chats;
 mod providers;
+mod requests;
 mod reveal;
 mod servers;
 pub mod services;

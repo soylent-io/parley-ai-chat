@@ -290,7 +290,7 @@ async fn esc_stops_only_a_reply() {
     assert!(messages.is_empty() && !used);
     f.ask("Hello").await;
     let (messages, used) = f.press(Named::Escape, Modifiers::empty());
-    assert!(matches!(messages[..], [Message::Chat(Action::Stop)]) && used);
+    assert!(matches!(messages[..], [Message::Chat(Action::StopByKey)]) && used);
 }
 
 /// The app sees the delete shortcut only if the field does not use the key.
