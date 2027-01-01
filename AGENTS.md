@@ -15,8 +15,16 @@ Native Rust desktop AI chat client (iced UI, SQLite; free-tier providers first: 
    - `cargo clippy --workspace --all-targets -- -D warnings`
    - `cargo test --workspace`
 4. Simplify the change's code (reuse, clarity, efficiency), then re-run the tests.
-5. Review the change's diff for bugs. Fix every real finding, re-run the tests, and review again until a review finds no new real findings, for at most 5 rounds; if real findings remain after round 5, ask the maintainer whether to run more rounds. A finding already examined and rejected as not real, with the reason recorded in the session report, does not count again.
+5. Review the change's diff for bugs. Don't limit the number of findings. Fix every real finding, re-run the tests, and review again until a review finds no new real findings, for at most 5 rounds; if real findings remain after round 5, ask the maintainer whether to run more rounds. A finding already examined and rejected as not real, with the reason recorded in the session report, does not count again.
 6. Archive the change (`/opsx:archive <change>`) and mark it ✅ in the execution plan.
+
+## Writing style
+
+Keep commit messages, PR descriptions and code comments short and precise.
+
+## Build hosts
+
+Linux builds and tests, and cross-builds for macOS and Windows, run on `acola-builder-linux` from the checkout: `acola acola-builder-linux -- cargo …`. Never use `acola-builder-linux-pinned`: it is only for acola's benchmarks.
 
 ## Parallel work and branches
 
