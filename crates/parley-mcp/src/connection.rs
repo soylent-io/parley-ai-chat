@@ -200,9 +200,7 @@ impl Connection {
         };
         let (process, service) = opened.map_err(|refused| match refused {
             Refused::Starting(failure) => failure,
-            Refused::Serving(error) if error.is_authorization_required() => {
-                Failure::permanent(AUTH_REQUIRED)
-            }
+            Refused::Serving(error) if needs_sign_in(&error) => Failure::permanent(AUTH_REQUIRED),
             Refused::Serving(error) => Failure::passing(short(&secrets.redact(&reason(&error)))),
         })?;
         let caller = Caller {
@@ -243,6 +241,9 @@ impl Link for Connection {
         let offers_tools = info.as_ref().is_none_or(|i| i.capabilities.tools.is_some());
         let listed = if offers_tools {
             peer.list_all_tools().await.map_err(|error| {
+                if wants_sign_in(&error) {
+                    return Failure::permanent(AUTH_REQUIRED);
+                }
                 let text = short(&self.caller.secrets.redact(&root(&error)));
                 Failure::passing(format!("Could not list the tools: {text}"))
             })?
@@ -544,7 +545,7 @@ impl Call for Caller {
 impl Caller {
     fn failed(&self, server: &str, error: &ServiceError) -> ToolError {
         match error {
-            error if error.is_authorization_required() => {
+            error if wants_sign_in(error) => {
                 ToolError::Failed(format!("{server}: {AUTH_REQUIRED}"))
             }
             ServiceError::Timeout { timeout } => {
@@ -608,6 +609,28 @@ fn is_closed(error: &ClientInitializeError) -> bool {
         ClientInitializeError::LegacyFallbackFailed { fallback, .. } => is_closed(fallback),
         _ => false,
     }
+}
+
+fn needs_sign_in(error: &ClientInitializeError) -> bool {
+    match error {
+        ClientInitializeError::TransportError { error, .. } => wants_sign_in(error),
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => needs_sign_in(fallback),
+        _ => false,
+    }
+}
+
+/// Whether the server answered 401. Without a `WWW-Authenticate` header, `rmcp` tells it
+/// only in the text.
+fn wants_sign_in(error: &(dyn Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |&error| error.source()).any(|error| {
+        match error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+            Some(StreamableHttpError::AuthRequired(_)) => true,
+            Some(StreamableHttpError::UnexpectedServerResponse(text)) => {
+                text.starts_with("HTTP 401 ")
+            }
+            _ => false,
+        }
+    })
 }
 
 /// For the user.

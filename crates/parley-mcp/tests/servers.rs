@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 use wiremock::matchers::any;
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 mod common;
 
@@ -186,22 +186,67 @@ async fn http_of_each_protocol() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn http_sends_headers_and_wants_a_sign_in() {
+    let plain = ResponseTemplate::new(401).set_body_json(json!({"error": "bad key"}));
+    let challenge = ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer");
+    for refused in [plain, challenge] {
+        let web = MockServer::start().await;
+        Mock::given(any()).respond_with(refused).mount(&web).await;
+        let server = with_key(&web);
+        let (mcp, _events) = mcp(&server, &[("Authorization", "Bearer abc")]);
+        let result = timeout(LIMIT, mcp.test(&server.id)).await.unwrap();
+        assert_eq!(result, Err("Authentication required".into()));
+        let requests = web.received_requests().await.unwrap();
+        assert!(!requests.is_empty());
+        for request in requests {
+            assert_eq!(request.headers["authorization"], "Bearer abc");
+        }
+        // Another try would not help.
+        let start = Instant::now();
+        mcp.prepare(&ToolOverrides::default()).await;
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let failed = ServerStatus::Failed("Authentication required".into());
+        assert_eq!(mcp.status(&server.id), failed);
+    }
+}
+
+/// The key is refused only after the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_call_was_not_run() {
     let web = MockServer::start().await;
-    let refused = ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer");
-    Mock::given(any()).respond_with(refused).mount(&web).await;
+    let answer = |request: &Request| {
+        let request: Value = request.body_json().unwrap_or_default();
+        let result = match request["method"].as_str() {
+            Some("initialize") => json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake", "version": "1"},
+            }),
+            Some("tools/list") => json!({
+                "tools": [{"name": "echo", "inputSchema": {"type": "object"}}],
+            }),
+            Some("tools/call") => return ResponseTemplate::new(401).set_body_string("expired"),
+            Some("server/discover") => return ResponseTemplate::new(400),
+            Some(_) => return ResponseTemplate::new(202),
+            None => return ResponseTemplate::new(405),
+        };
+        let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+        ResponseTemplate::new(200).set_body_json(answer)
+    };
+    Mock::given(any()).respond_with(answer).mount(&web).await;
+    let server = with_key(&web);
+    let (mcp, _events) = mcp(&server, &[("Authorization", "Bearer abc")]);
+    mcp.prepare(&ToolOverrides::default()).await;
+    let refused = failed("Echo: Authentication required");
+    assert_eq!(call(&mcp, "echo", json!({})).await, refused);
+    mcp.shutdown().await;
+}
+
+fn with_key(web: &MockServer) -> McpServer {
     let transport = Transport::Http {
         url: web.uri(),
         headers: vec!["Authorization".into()],
     };
-    let server = McpServer::new("Echo", transport);
-    let (mcp, _events) = mcp(&server, &[("Authorization", "Bearer abc")]);
-    let result = timeout(LIMIT, mcp.test(&server.id)).await.unwrap();
-    assert_eq!(result, Err("Authentication required".into()));
-    let requests = web.received_requests().await.unwrap();
-    assert!(!requests.is_empty());
-    for request in requests {
-        assert_eq!(request.headers["authorization"], "Bearer abc");
-    }
+    McpServer::new("Echo", transport)
 }
 
 /// Header values must not reach another server.
