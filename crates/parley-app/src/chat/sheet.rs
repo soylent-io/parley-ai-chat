@@ -14,6 +14,7 @@ use parley_core::domain::{
 use parley_core::mcp::ServerId;
 use parley_core::settings::Settings;
 use parley_core::store::{NewMessage, Store};
+use parley_core::text::shortened;
 use parley_mcp::{
     ChatServer, Completed, Completion, Listed, Mcp, Prompt, PromptContent, PromptMessage, Resource,
     Resources, ServerStatus, Template,
@@ -33,6 +34,8 @@ const MAX_ROWS: usize = 200;
 const MAX_MESSAGES: usize = 100;
 /// Of all its texts together, in bytes.
 const MAX_TEXT: usize = 250_000;
+/// Of a URI or a name below a file, in characters.
+const MAX_SHOWN: usize = 200;
 /// So many linked resources of a prompt are read at once.
 const READERS: usize = 4;
 
@@ -1079,5 +1082,5 @@ pub fn with_server(id: &ServerId, what: &str, settings: &Settings) -> String {
         Some(server) => server.name.clone(),
         None => format!("{} (removed)", id.as_str()),
     };
-    format!("{server} · {what}")
+    format!("{server} · {}", shortened(what, MAX_SHOWN))
 }

@@ -8,7 +8,7 @@ use iri_string::template::simple_context::SimpleContext;
 use parley_core::attachment::{Data, Item, wrapped_resource};
 use parley_core::domain::{McpSource, Role};
 use parley_core::mcp::ServerId;
-use parley_core::text::is_hidden;
+use parley_core::text::{is_hidden, shortened};
 use percent_encoding::percent_decode_str;
 use rmcp::model::{self, ContentBlock, ResourceContents};
 
@@ -16,6 +16,11 @@ use crate::content::{self, Undecoded};
 
 /// The largest kind of attachment is not larger.
 const MAX_BLOB: usize = 32_000_000;
+/// Of the URI, the names and the type of something together, in bytes. They are stored
+/// and shown whole, so what has longer ones is left out.
+const MAX_LABELS: usize = 4 * 1024;
+/// In characters.
+const MAX_DESCRIPTION: usize = 1000;
 /// In characters.
 const MAX_FILE_NAME: usize = 100;
 
@@ -37,12 +42,55 @@ impl<T> Default for Listed<T> {
 }
 
 impl<T> Listed<T> {
-    pub(crate) fn map<U>(self, map: impl FnMut(T) -> U) -> Listed<U> {
-        Listed {
-            items: self.items.into_iter().map(map).collect(),
-            is_cut: self.is_cut,
+    pub(crate) fn of<U: Into<T>>(listed: Listed<U>) -> Self
+    where
+        T: Labels,
+    {
+        let items = listed.items.into_iter().map(Into::into);
+        Self {
+            items: items.filter(|item: &T| are_short(item.labels())).collect(),
+            is_cut: listed.is_cut,
         }
     }
+}
+
+/// What is shown of it, except its description.
+pub(crate) trait Labels {
+    fn labels(&self) -> impl Iterator<Item = &str>;
+}
+
+impl Labels for Resource {
+    fn labels(&self) -> impl Iterator<Item = &str> {
+        let optional = [&self.title, &self.mime_type].into_iter().flatten();
+        [&self.uri, &self.name]
+            .into_iter()
+            .chain(optional)
+            .map(|s| &**s)
+    }
+}
+
+impl Labels for Template {
+    fn labels(&self) -> impl Iterator<Item = &str> {
+        let names = [&self.uri, &self.name].into_iter();
+        names.chain(&self.title).map(|s| &**s)
+    }
+}
+
+impl Labels for Prompt {
+    fn labels(&self) -> impl Iterator<Item = &str> {
+        let arguments = self.arguments.iter();
+        let arguments = arguments.flat_map(|of| [&of.name].into_iter().chain(&of.title));
+        let names = [&self.name].into_iter().chain(&self.title);
+        names.chain(arguments).map(|s| &**s)
+    }
+}
+
+pub(crate) fn are_short<'a>(labels: impl IntoIterator<Item = &'a str>) -> bool {
+    labels.into_iter().map(str::len).sum::<usize>() <= MAX_LABELS
+}
+
+fn description(text: Option<String>) -> Option<String> {
+    text.map(|text| shortened(&text, MAX_DESCRIPTION).into_owned())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,7 +138,7 @@ impl From<model::ResourceTemplate> for Template {
             uri: template.uri_template,
             name: template.name,
             title: template.title,
-            description: template.description,
+            description: description(template.description),
         }
     }
 }
@@ -170,13 +218,13 @@ impl From<model::Prompt> for Prompt {
         let arguments = arguments.map(|argument| Argument {
             name: argument.name,
             title: argument.title,
-            description: argument.description,
+            description: description(argument.description),
             is_required: argument.required.unwrap_or(false),
         });
         Self {
             name: prompt.name,
             title: prompt.title,
-            description: prompt.description,
+            description: description(prompt.description),
             arguments: arguments.collect(),
         }
     }
@@ -253,6 +301,9 @@ pub(crate) fn item(
         _ => return Err(format!("{name}: The contents are of an unknown kind.")),
     };
     let file_name = file_name(&uri, name);
+    if !are_short([&uri, mime_type.as_deref().unwrap_or_default()]) {
+        return Err(format!("{file_name}: The URI is too long."));
+    }
     match data {
         Ok(data) => Ok(Item {
             file_name,
@@ -336,7 +387,14 @@ pub(crate) fn prompt_message(
         },
         ContentBlock::Image(_) => text("[image omitted]".into()),
         ContentBlock::Audio(_) => text(content::AUDIO.into()),
-        ContentBlock::ResourceLink(link) if is_user => PromptContent::Link(link.into()),
+        ContentBlock::ResourceLink(link) if is_user => {
+            let link = Resource::from(link);
+            if are_short(link.labels()) {
+                PromptContent::Link(link)
+            } else {
+                text(content::UNKNOWN_RESOURCE.into())
+            }
+        }
         ContentBlock::ResourceLink(link) => text(content::link(&link)),
         ContentBlock::Resource(resource) if is_user => {
             match item(server, resource.resource, "resource") {
@@ -406,6 +464,30 @@ mod tests {
             assert!(error.starts_with("The template is not valid"), "{error}");
             assert!(template(uri).expanded(values).is_err());
         }
+    }
+
+    #[test]
+    fn what_has_long_names_is_left_out() {
+        let long = "x".repeat(MAX_LABELS);
+        let listed = Listed {
+            items: vec![
+                model::Resource::new("x:a", "a"),
+                model::Resource::new(format!("x:{long}"), "b"),
+                model::Resource::new("x:c", "c").with_title(long.clone()),
+            ],
+            is_cut: true,
+        };
+        let listed = Listed::<Resource>::of(listed);
+        assert!(listed.is_cut && listed.items.len() == 1);
+        let uri = format!("x:/{long}");
+        let error = item(&"s".into(), ResourceContents::text("a", &uri), "a").unwrap_err();
+        assert!(error.ends_with("x: The URI is too long."), "{error}");
+        let link = json!({"type": "resource_link", "uri": uri, "name": "a"});
+        let content = message("user", &link).content;
+        assert_eq!(content, PromptContent::Text("[resource omitted]".into()));
+        let prompt = model::Prompt::new("p", Some(long), None);
+        let described = Prompt::from(prompt).description.unwrap();
+        assert_eq!(described.chars().count(), MAX_DESCRIPTION + 1);
     }
 
     #[test]

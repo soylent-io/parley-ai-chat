@@ -9,13 +9,13 @@ use parley_core::mcp::ServerId;
 use parley_core::tools::{ToolContent, ToolOutput};
 use rmcp::model::{CallToolResult, ContentBlock, Resource, ResourceContents};
 
-use crate::resources::file_name;
+use crate::resources::{are_short, file_name};
 
 /// Of all text of a result, in bytes.
 const MAX_TEXT: usize = 100 * 1024;
 const MAX_IMAGE: usize = 5 * 1024 * 1024;
 const MAX_IMAGES: usize = 5;
-/// More are not listed, only in the text.
+/// More, and those with very long URIs or names, are not listed, only in the text.
 const MAX_RESOURCES: usize = 100;
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
@@ -42,7 +42,9 @@ pub fn output(result: CallToolResult, server: &ServerId) -> ToolOutput {
     };
     for block in result.content {
         let mut refer = |uri: &str, name: Option<String>, mime_type: Option<String>, embedded| {
-            if resources.len() == MAX_RESOURCES {
+            let optional = [&name, &mime_type].into_iter().flatten();
+            let labels = optional.map(String::as_str).chain([uri]);
+            if resources.len() == MAX_RESOURCES || !are_short(labels) {
                 return;
             }
             resources.push(ResourceRef {
@@ -237,6 +239,8 @@ mod tests {
             ("a:2", Some(2)),
         ];
         assert_eq!(places.collect::<Vec<_>>(), expected);
+        let result = CallToolResult::success(vec![embedded(&long, "b")]);
+        assert_eq!(super::output(result, &"s".into()).resources, []);
         let many = vec![blob("a:1"); MAX_RESOURCES + 1];
         let output = super::output(CallToolResult::success(many), &"s".into());
         assert_eq!(output.resources.len(), MAX_RESOURCES);

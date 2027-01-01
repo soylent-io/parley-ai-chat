@@ -764,8 +764,8 @@ impl Call for Caller {
                 templates => templates?,
             };
             Ok(Resources {
-                resources: resources.map(Into::into),
-                templates: templates.map(Into::into),
+                resources: Listed::of(resources),
+                templates: Listed::of(templates),
             })
         };
         let listed = Box::pin(self.answer(listed, limit));
@@ -785,7 +785,7 @@ impl Call for Caller {
                     Ok((page.prompts, page.next_cursor))
                 }
             });
-            Ok(prompts.await?.map(Into::into))
+            Ok(Listed::of(prompts.await?))
         };
         let prompts = Box::pin(self.answer(prompts, limit));
         let is_told = self.is_told(|of| of.prompts.as_ref()?.list_changed);
