@@ -696,6 +696,13 @@ async fn clicks_right_after_the_card_is_uncovered_are_ignored() {
         assert_eq!(f.states(), ["Asking"]);
         f.clock.advance(TOO_EARLY);
     }
+    let session = f.open().id;
+    f.send(Message::ChatEvent(Event::Picked(session, vec![])));
+    f.act(allow.clone());
+    assert_eq!(f.states(), ["Asking"]);
+    f.clock.advance(TOO_EARLY);
+    // The click that activates the window counts.
+    f.send(Message::OsThemeDetected(iced::Theme::Dark));
     f.act(allow);
     f.requested().await;
     assert_eq!(f.tools.calls().len(), 1);

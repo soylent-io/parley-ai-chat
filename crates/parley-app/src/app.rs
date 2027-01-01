@@ -139,16 +139,22 @@ impl Message {
     /// Whether it may uncover or move the tool cards in the chat, so that a click
     /// right after it was not meant for them.
     fn may_move_cards(&self) -> bool {
+        if let Self::ChatEvent(event) = self {
+            return event.may_move_cards();
+        }
         !matches!(
             self,
             Self::Chat(chat::Action::DecideCall(..))
-                // Those that do call `Chat::cards_moved`.
-                | Self::ChatEvent(_)
                 | Self::Core(_)
+                // The first one of a save is handled with the others.
                 | Self::Downloads(downloads::Message::Progress(..))
                 | Self::GeometrySettled
                 | Self::MainUnused
+                // Follows each `WindowFocused`.
+                | Self::OsThemeDetected(_)
                 | Self::SessionChanged(_)
+                // The press that ends renaming may be for a card.
+                | Self::Sidebar(sidebar::Action::RenameClick | sidebar::Action::RenameSubmit)
                 | Self::SidebarEvent(_)
                 | Self::Tick
                 | Self::WindowFocused
@@ -1127,6 +1133,9 @@ impl App {
     }
 
     fn update_downloads(&mut self, message: downloads::Message) -> Vec<Effect> {
+        if self.downloads.adds_notice(&message) {
+            self.chat.cards_moved();
+        }
         let before = self.settings.downloads.clone();
         let effects = self.downloads.update(message, &mut self.settings);
         if before != self.settings.downloads {

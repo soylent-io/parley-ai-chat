@@ -156,6 +156,22 @@ pub enum Event {
     ContentResized(f32),
 }
 
+impl Event {
+    /// Whether it may uncover or move the cards although the user did nothing just
+    /// now. Others set the time themselves ([`Chat::cards_moved`]) or come while no
+    /// card asks. The sizes follow every change, whose message counts.
+    pub fn may_move_cards(&self) -> bool {
+        matches!(
+            self,
+            Self::Picked(..)
+                | Self::Pasted(..)
+                | Self::Attached(..)
+                | Self::Failed(..)
+                | Self::ImageLoaded(_, _, ImageSize::Thumbnail, None)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Load(u64, SessionId),
@@ -1132,6 +1148,7 @@ impl Chat {
             Event::Scrolled(position) => {
                 let open = self.open.as_mut();
                 if open.is_some_and(|open| open.scroll.moved(position)) {
+                    self.cards_moved();
                     // Then the end also stays in view when the window is resized.
                     vec![Effect::ScrollToEnd]
                 } else {
