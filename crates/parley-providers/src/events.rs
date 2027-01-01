@@ -10,6 +10,7 @@ use parley_core::llm::{
 };
 use serde_json::Value;
 
+use crate::anthropic::layout::Layout;
 use crate::anthropic::thinking;
 use crate::errors::{Failure, blocked, classify_response};
 use crate::preset::info;
@@ -29,6 +30,8 @@ const BROKEN_CALL: [&str; 5] = [
 pub(crate) enum Step {
     Nothing,
     Event(ChatEvent),
+    /// The model began to write, though there was nothing to show.
+    Started,
     /// The last events of a complete reply.
     End(Vec<ChatEvent>),
     Failed(Failure),
@@ -88,8 +91,9 @@ pub(crate) struct EventMapper {
     signatures: Vec<String>,
     /// `None` if the request offers no tools.
     calls: Option<Calls>,
-    /// Bytes of thinking so far.
-    thought: usize,
+    /// The last text was thinking.
+    thinks: bool,
+    layout: Layout,
     /// Anthropic signs each block at its end; the next one is a new paragraph.
     block_ended: bool,
 }
@@ -100,18 +104,26 @@ impl EventMapper {
             preset,
             signatures: Vec::new(),
             calls: has_tools.then(|| Calls::new(preset)),
-            thought: 0,
+            thinks: false,
+            layout: Layout::default(),
             block_ended: false,
         }
+    }
+
+    /// For Anthropic.
+    pub(crate) fn with_layout(mut self, layout: Layout) -> Self {
+        self.layout = layout;
+        self
     }
 
     pub(crate) fn map(&mut self, event: ChatStreamEvent) -> Step {
         match event {
             ChatStreamEvent::Chunk(chunk) if !chunk.content.is_empty() => {
+                (self.thinks, self.block_ended) = (false, false);
                 Step::Event(ChatEvent::TextDelta(chunk.content))
             }
             ChatStreamEvent::ReasoningChunk(chunk) if !chunk.content.is_empty() => {
-                self.thought += chunk.content.len();
+                self.thinks = true;
                 let text = if std::mem::take(&mut self.block_ended) {
                     format!("\n\n{}", chunk.content)
                 } else {
@@ -120,7 +132,7 @@ impl EventMapper {
                 Step::Event(ChatEvent::ThinkingDelta(text))
             }
             ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
-                self.block_ended = self.is_anthropic() && self.thought > 0;
+                self.block_ended = self.is_anthropic() && self.thinks;
                 self.signatures.push(chunk.content);
                 Step::Nothing
             }
@@ -167,8 +179,9 @@ impl EventMapper {
         // Anthropic's are in the blocks.
         let signature = signature.filter(|_| !self.is_anthropic());
         let blocks = if self.is_anthropic() {
-            let content = end.captured_content.clone().unwrap_or_default();
-            thinking::blocks(content, self.thought)
+            let content = end.captured_content.as_ref();
+            let thinking = content.map_or_default(thinking::blocks);
+            self.layout.blocks(thinking)
         } else {
             Vec::new()
         };
@@ -183,8 +196,8 @@ impl EventMapper {
         };
         let mut events = Vec::with_capacity(calls.len() + 3);
         events.extend(signature.map(ChatEvent::ThinkingSignature));
-        events.extend((!blocks.is_empty()).then_some(ChatEvent::ThinkingBlocks(blocks)));
         events.extend(calls);
+        events.extend((!blocks.is_empty()).then_some(ChatEvent::Blocks(blocks)));
         events.extend(usage.map(ChatEvent::Usage));
         events.push(ChatEvent::Done { stop_reason });
         Step::End(events)

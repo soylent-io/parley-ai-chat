@@ -13,7 +13,7 @@ use parley_core::llm::{
     NetworkError, Params, ProviderError, Role,
 };
 
-use crate::anthropic::{self, thinking};
+use crate::anthropic::{self, layout::Layout, thinking};
 use crate::errors::{Failure, classify, is_empty_chunk};
 use crate::events::{EventMapper, NoteFrame, Step};
 use crate::http::Api;
@@ -214,8 +214,10 @@ impl Call {
             // Kept for another attempt only: a long conversation is large.
             let mut request = Some(request);
             let mut retries = 0;
-            let mut may_lack_thinking = connection.preset.protocol == Protocol::Anthropic;
+            let is_anthropic = connection.preset.protocol == Protocol::Anthropic;
             loop {
+                let may_lack_thinking = is_anthropic
+                    && request.as_ref().is_some_and(|r| thinking::has_thinking(&r.messages));
                 let sent = if retries < max_retries || may_lack_thinking {
                     request.clone()
                 } else {
@@ -232,6 +234,8 @@ impl Call {
                             request = None;
                             yield Ok(event);
                         }
+                        // Thinking is paid and may have taken minutes.
+                        Step::Started => request = None,
                         Step::End(events) => {
                             drop(attempt);
                             for event in events {
@@ -250,10 +254,9 @@ impl Call {
                     && let Some(request) = &mut request
                     && thinking::remove_rejected(&failure.error, &mut request.messages)
                 {
-                    may_lack_thinking = false;
                     tracing::info!(
                         endpoint = %connection.endpoint.id,
-                        "sending a chat request again without its thinking blocks"
+                        "sending a chat request again without its rejected thinking"
                     );
                     continue;
                 }
@@ -293,6 +296,11 @@ impl Connection {
                 let sink = note.clone();
                 options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
             }
+            let layout = Layout::default();
+            if self.preset.protocol == Protocol::Anthropic {
+                let sink = layout.clone();
+                options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
+            }
             let has_tools = request.tools.is_some();
             let genai = &self.shared.clients(&self.endpoint.base_url).genai;
             let response = genai.exec_chat_stream(target, request, Some(&options)).await;
@@ -300,7 +308,7 @@ impl Connection {
                 Err(error) => classify(&error, preset, SystemTime::now()),
                 Ok(response) => {
                     let mut events = response.stream;
-                    let mut mapper = EventMapper::new(preset, has_tools);
+                    let mut mapper = EventMapper::new(preset, has_tools).with_layout(layout.clone());
                     loop {
                         match events.next().await {
                             Some(Ok(event)) => match mapper.map(event) {
@@ -317,6 +325,9 @@ impl Connection {
                     }
                 }
             };
+            if layout.has_started() {
+                yield Step::Started;
+            }
             yield Step::Failed(note.explain(failure, preset, SystemTime::now()));
         }
         .boxed()

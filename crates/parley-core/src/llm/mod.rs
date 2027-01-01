@@ -34,9 +34,9 @@ pub type ApiKey = Redacted<String>;
 /// 1. [`ChatEvent::ThinkingDelta`] and [`ChatEvent::TextDelta`], never empty, in
 ///    the order the provider sent them, and between them one
 ///    [`ChatEvent::ToolCallStart`] per tool call as soon as its name is known,
-/// 2. at most one [`ChatEvent::ThinkingSignature`] or
-///    [`ChatEvent::ThinkingBlocks`],
-/// 3. one [`ChatEvent::ToolCall`] per tool call, each after its start,
+/// 2. at most one [`ChatEvent::ThinkingSignature`],
+/// 3. one [`ChatEvent::ToolCall`] per tool call, each after its start, then at most
+///    one [`ChatEvent::Blocks`],
 /// 4. at most one [`ChatEvent::Usage`],
 /// 5. [`ChatEvent::Done`],
 ///
@@ -117,7 +117,7 @@ pub enum Part {
     /// protocol decides whether to send it.
     Thinking {
         text: String,
-        /// From [`ChatEvent::ThinkingSignature`] or [`ChatEvent::ThinkingBlocks`].
+        /// From [`ChatEvent::ThinkingSignature`] or [`ChatEvent::Blocks`].
         signature: Option<String>,
         /// The provider returned this block encrypted; `signature` has all of it.
         redacted: bool,
@@ -249,14 +249,24 @@ pub enum ChatEvent {
         /// Opaque; to be stored with the call.
         signatures: Vec<String>,
     },
-    /// All thinking of the reply, for providers that want it back block by block.
-    /// Replaces the thinking received as deltas.
-    ThinkingBlocks(Vec<ThinkingBlock>),
+    /// The order of everything in the reply, for providers that want it back block by
+    /// block. Its thinking replaces the thinking received as deltas.
+    Blocks(Vec<Block>),
     Usage(Usage),
     /// The reply is complete.
     Done {
         stop_reason: StopReason,
     },
+}
+
+/// See [`ChatEvent::Blocks`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    Thinking(ThinkingBlock),
+    /// The next bytes of the text received as deltas.
+    Text(usize),
+    /// The next call.
+    ToolUse,
 }
 
 /// Opaque except for `text`; store it with the message in [`Part::Thinking`].

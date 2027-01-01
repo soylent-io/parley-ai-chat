@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 use crate::anthropic::options::anthropic_options;
 use crate::anthropic::{self, thinking};
 use crate::preset::{PresetInfo, gemini_version, has_think_tags};
-use crate::tools::{call_parts, genai_tools, replace_made_up_ids, result_messages};
+use crate::tools::{call_parts, genai_tools, replace_ids, result_messages};
 
 /// Reasoning models can be silent for minutes.
 const READ_TIMEOUT: Duration = Duration::from_secs(300);
@@ -209,20 +209,23 @@ pub(crate) fn to_genai_request(
         (None, system)
     };
 
+    let is_anthropic = preset.protocol == Protocol::Anthropic;
     if preset.id != PresetId::Gemini {
-        replace_made_up_ids(&mut request.messages);
+        replace_ids(&mut request.messages, is_anthropic);
     }
     let tools = genai_tools(request.tools)?;
     let mut messages = Vec::with_capacity(request.messages.len());
     for message in request.messages {
         if message.role == Role::Tool {
-            messages.extend(result_messages(message.parts)?);
+            messages.extend(result_messages(message.parts, is_anthropic)?);
             continue;
         }
         let mut parts = Vec::new();
         for part in message.parts {
             match part {
                 Part::Text(text) if text.is_empty() => {}
+                // Rejected, though Claude may write such a block.
+                Part::Text(text) if is_anthropic && text.trim().is_empty() => {}
                 Part::Text(text) => add_text(&mut parts, text),
                 Part::Attachment(attachment) => match file_text(&attachment) {
                     Some(text) => add_text(&mut parts, text),
@@ -243,7 +246,7 @@ pub(crate) fn to_genai_request(
                     signature: Some(signature),
                     redacted,
                     model: Some(model),
-                } if preset.protocol == Protocol::Anthropic && model == request.model => {
+                } if is_anthropic && model == request.model => {
                     parts.extend(thinking::parts(ThinkingBlock {
                         text,
                         signature,
@@ -272,6 +275,12 @@ pub(crate) fn to_genai_request(
                     parts.insert(0, ContentPart::Text(format!("{system}\n\n")));
                 }
                 GenaiMessage::user(MessageContent::from_parts(parts))
+            }
+            Role::Assistant if is_anthropic => {
+                let split = thinking::split(parts).into_iter();
+                let split = split.map(MessageContent::from_parts);
+                messages.extend(split.map(GenaiMessage::assistant));
+                continue;
             }
             Role::Assistant => GenaiMessage::assistant(MessageContent::from_parts(parts)),
             // Above.

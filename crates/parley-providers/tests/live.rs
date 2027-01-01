@@ -4,10 +4,12 @@
 
 use futures::StreamExt;
 use parley_core::Redacted;
+use parley_core::chat::apply;
+use parley_core::domain::{self, Message, MessageId, MessagePart, MessageStatus, SessionId};
 use parley_core::endpoint::{Endpoint, PresetId};
 use parley_core::llm::{
-    ChatEvent, ChatMessage, ChatProtocol, ChatRequest, ModelInfo, Params, Part, ReasoningEffort,
-    Role, ThinkingBlock,
+    Block, ChatEvent, ChatMessage, ChatProtocol, ChatRequest, ModelInfo, Params, Part,
+    ReasoningEffort, Role, ThinkingBlock,
 };
 use parley_core::require_env;
 use parley_core::tools::ToolSpec;
@@ -45,7 +47,7 @@ fn question(model: &str, reasoning: Option<ReasoningEffort>) -> ChatRequest {
 }
 
 /// Lets the model call a tool and answer with its result.
-async fn check_tools(protocol: &dyn ChatProtocol, model: &str) {
+async fn check_tools(protocol: &dyn ChatProtocol, model: &str, reasoning: Option<ReasoningEffort>) {
     if !protocol.capabilities(model).tools {
         eprintln!("skipped: {model} has no tools");
         return;
@@ -64,52 +66,85 @@ async fn check_tools(protocol: &dyn ChatProtocol, model: &str) {
     let mut request = ChatRequest {
         messages: vec![ChatMessage::text(Role::User, ask)],
         tools: vec![echo],
-        ..question(model, None)
+        ..question(model, reasoning)
     };
     request.system = None;
     for step in 0..3 {
-        let (mut text, mut calls, mut results) = (String::new(), vec![], vec![]);
+        // Put together as in the app, so that its parts have their order.
+        let mut reply = Message {
+            id: MessageId::generate(),
+            session_id: SessionId::generate(),
+            role: Role::Assistant,
+            parts: vec![],
+            attachments: vec![],
+            created_at: 0,
+            status: MessageStatus::Streaming,
+            usage: domain::Usage::default(),
+            model: Some(model.to_owned()),
+        };
         let mut stream = protocol.stream(request.clone());
         while let Some(event) = stream.next().await {
-            match event.expect("reply failed") {
-                ChatEvent::TextDelta(delta) => text.push_str(&delta),
-                ChatEvent::ToolCall {
-                    id,
-                    name,
-                    input,
-                    signatures,
-                    ..
-                } => {
-                    eprintln!("{model}: call with {} signatures", signatures.len());
-                    results.push(Part::ToolResult {
-                        tool_use_id: id.clone(),
-                        name: name.clone(),
-                        content: vec![Part::Text("marzipan".into())],
-                        is_error: false,
-                    });
-                    calls.push(Part::ToolUse {
-                        id,
-                        name,
-                        input,
-                        signatures,
-                    });
-                }
-                _ => {}
-            }
+            apply(&mut reply, event.expect("reply failed"));
         }
-        if calls.is_empty() {
+        let results: Vec<_> = reply
+            .tool_calls()
+            .map(|call| Part::ToolResult {
+                tool_use_id: call.id.to_owned(),
+                name: call.name.to_owned(),
+                content: vec![Part::Text("marzipan".into())],
+                is_error: false,
+            })
+            .collect();
+        if results.is_empty() {
+            let text = reply.text();
             assert!(step > 0, "no call: {text}");
             assert!(text.to_lowercase().contains("marzipan"), "{text}");
             return;
         }
-        if !text.is_empty() {
-            calls.insert(0, Part::Text(text));
-        }
-        for (role, parts) in [(Role::Assistant, calls), (Role::Tool, results)] {
+        let parts = sent_parts(reply);
+        for (role, parts) in [(Role::Assistant, parts), (Role::Tool, results)] {
             request.messages.push(ChatMessage { role, parts });
         }
     }
     panic!("no answer");
+}
+
+/// Logs what is signed.
+fn sent_parts(reply: Message) -> Vec<Part> {
+    let model = reply.model;
+    let parts = reply.parts.into_iter().filter_map(|part| match part {
+        MessagePart::Text { text } => Some(Part::Text(text)),
+        MessagePart::Thinking {
+            text,
+            signature,
+            redacted,
+        } => {
+            eprintln!("{model:?}: signed thinking: {}", signature.is_some());
+            Some(Part::Thinking {
+                text,
+                signature,
+                redacted,
+                model: model.clone(),
+            })
+        }
+        MessagePart::ToolUse {
+            id,
+            name,
+            input,
+            signatures,
+            ..
+        } => {
+            eprintln!("{model:?}: call with {} signatures", signatures.len());
+            Some(Part::ToolUse {
+                id,
+                name,
+                input,
+                signatures,
+            })
+        }
+        MessagePart::ToolResult { .. } => None,
+    });
+    parts.collect()
 }
 
 /// Collects a reply and checks the order of its last events.
@@ -129,7 +164,13 @@ async fn ask(protocol: &dyn ChatProtocol, request: ChatRequest) -> Reply {
             ChatEvent::TextDelta(text) => reply.text.push_str(&text),
             ChatEvent::ThinkingDelta(text) => reply.thinking.push_str(&text),
             ChatEvent::ThinkingSignature(signature) => reply.signature = Some(signature),
-            ChatEvent::ThinkingBlocks(blocks) => reply.blocks = blocks,
+            ChatEvent::Blocks(blocks) => {
+                let thinking = blocks.into_iter().filter_map(|block| match block {
+                    Block::Thinking(block) => Some(block),
+                    _ => None,
+                });
+                reply.blocks = thinking.collect();
+            }
             ChatEvent::Usage(u) => usage = u.output_tokens.is_some(),
             ChatEvent::Done { .. } => done = true,
             _ => {}
@@ -176,7 +217,7 @@ async fn gemini() {
         model: Some(model.to_owned()),
     };
     ask_again(&*protocol, request, vec![thinking], reply.text).await;
-    check_tools(&*protocol, model).await;
+    check_tools(&*protocol, model, None).await;
 }
 
 /// A second turn after a reply with this thinking and text.
@@ -194,7 +235,7 @@ async fn ask_again(
     ask(protocol, request).await;
 }
 
-/// Uses the cheapest models. Tool calls are tested with group 4 of change 6.
+/// Uses the cheapest models.
 #[tokio::test]
 #[ignore = "needs ANTHROPIC_API_KEY"]
 async fn anthropic() {
@@ -214,6 +255,7 @@ async fn anthropic() {
         };
         check(&*protocol, &listed.id).await;
         check_thinking_goes_back(&*protocol, &listed.id).await;
+        check_tools(&*protocol, &listed.id, Some(ReasoningEffort::High)).await;
     }
 }
 
@@ -257,7 +299,7 @@ async fn groq() {
         eprintln!("{}: {:?}", model.id, model.capabilities);
     }
     check(&*protocol, "openai/gpt-oss-20b").await;
-    check_tools(&*protocol, "openai/gpt-oss-20b").await;
+    check_tools(&*protocol, "openai/gpt-oss-20b", None).await;
 }
 
 #[tokio::test]
@@ -272,7 +314,7 @@ async fn openrouter() {
     check(&*protocol, "openrouter/free").await;
     let has_tools = |m: &&ModelInfo| m.free && m.capabilities.as_ref().is_some_and(|c| c.tools);
     match models.iter().find(has_tools) {
-        Some(model) => check_tools(&*protocol, &model.id).await,
+        Some(model) => check_tools(&*protocol, &model.id, None).await,
         None => eprintln!("skipped: no free model with tools"),
     }
 }
@@ -293,5 +335,5 @@ async fn ollama() {
         return;
     };
     check(&*protocol, model).await;
-    check_tools(&*protocol, model).await;
+    check_tools(&*protocol, model, None).await;
 }

@@ -1,9 +1,12 @@
 //! Anthropic: request bodies, streams, errors and models. The fixtures follow
 //! the API docs of 2027-01; none was recorded.
 
-use parley_core::llm::ThinkingBlock;
+use parley_core::llm::{Block, ThinkingBlock};
 
 use super::*;
+
+mod tools;
+
 use ReasoningEffort::{High, Low, Max, Medium, Off, XHigh};
 
 const MODEL: &str = "claude-opus-5-6";
@@ -165,10 +168,12 @@ async fn thinking_blocks_of_a_reply() {
         ),
     ] {
         let events = anthropic().await.reply(sse(response)).await;
+        let blocks = blocks.into_iter().map(Block::Thinking);
+        let blocks = blocks.chain([Block::Text(5)]).collect();
         let mut expected: Vec<_> = deltas.into_iter().map(thinking).collect();
         expected.extend([
             text("Hello"),
-            Ok(ChatEvent::ThinkingBlocks(blocks)),
+            Ok(ChatEvent::Blocks(blocks)),
             usage(25, 40, Some(20)),
             done(StopReason::EndTurn),
         ]);
@@ -328,6 +333,28 @@ async fn overload_after_text_ends_the_reply() {
     assert_eq!(events, [text("Hel")]);
     assert_eq!(error.kind, ErrorKind::Overloaded);
     assert_eq!(anthropic.requests().await.len(), 1);
+}
+
+/// A new attempt would pay for the thinking again.
+#[tokio::test]
+async fn overload_after_hidden_thinking_ends_the_reply() {
+    let anthropic = anthropic().await;
+    let response = sse(fixture!("anthropic/hidden_then_overloaded.sse"));
+    let failure = failed(anthropic.reply(response).await);
+    assert_eq!(failure, (vec![], ErrorKind::Overloaded));
+    assert_eq!(anthropic.requests().await.len(), 1);
+}
+
+/// Claude writes such blocks, but the API does not take them back.
+#[tokio::test]
+async fn blank_text_is_left_out() {
+    let mut request = second_turn(MODEL, vec![block("One.", "s1")]);
+    let parts = &mut request.messages[1].parts;
+    parts.insert(0, Part::Text("\n\n".into()));
+    let body = body(request).await;
+    let content = body["messages"][1]["content"].as_array().unwrap();
+    let types: Vec<_> = content.iter().map(|block| &block["type"]).collect();
+    assert_eq!(types, ["thinking", "text"]);
 }
 
 #[tokio::test]
