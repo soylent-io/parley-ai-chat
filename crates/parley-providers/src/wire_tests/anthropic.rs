@@ -210,6 +210,9 @@ async fn rejected_thinking_is_left_out() {
     let anthropic = anthropic().await;
     anthropic
         .respond(vec![
+            json_body(529, fixture!("anthropic/529.json")),
+            json_body(529, fixture!("anthropic/529.json")),
+            // Also after the last retry.
             json_body(400, fixture!("anthropic/400_binding.json")),
             sse(fixture!("anthropic/text.sse")),
         ])
@@ -222,9 +225,10 @@ async fn rejected_thinking_is_left_out() {
         let body: Value = requests[index].body_json().unwrap();
         body["messages"][1]["content"].clone()
     };
-    assert_eq!(content(0).as_array().unwrap().len(), 3);
-    assert_eq!(content(1), "Hello");
-    assert!(anthropic.waits.lock().unwrap().is_empty());
+    assert_eq!(content(2).as_array().unwrap().len(), 3);
+    assert_eq!(content(3), "Hello");
+    // At once, unlike the retries.
+    assert_eq!(anthropic.waits.lock().unwrap().len(), 2);
 }
 
 /// The same error again must not loop.
@@ -312,100 +316,75 @@ async fn overload_after_text_ends_the_reply() {
 #[tokio::test]
 async fn errors_by_type() {
     let balance = ErrorKind::Quota(Quota::Balance);
-    for (status, body, retry_after, kind, requests) in [
+    let too_long = ErrorKind::ContextTooLong;
+    for (status, body, kind, requests) in [
         (
             400,
             fixture!("anthropic/400_context.json"),
-            None,
-            ErrorKind::ContextTooLong,
+            too_long.clone(),
+            1,
+        ),
+        (
+            400,
+            fixture!("anthropic/400_max_tokens.json"),
+            too_long.clone(),
             1,
         ),
         (
             400,
             fixture!("anthropic/400_credit.json"),
-            None,
             balance.clone(),
             1,
         ),
-        (
-            401,
-            fixture!("anthropic/401.json"),
-            None,
-            ErrorKind::Auth,
-            1,
-        ),
-        (
-            402,
-            fixture!("anthropic/402.json"),
-            None,
-            balance.clone(),
-            1,
-        ),
+        (401, fixture!("anthropic/401.json"), ErrorKind::Auth, 1),
+        (402, fixture!("anthropic/402.json"), balance.clone(), 1),
         (
             403,
             fixture!("anthropic/403.json"),
-            None,
             ErrorKind::Permission,
             1,
         ),
         (
             404,
             fixture!("anthropic/404.json"),
-            None,
             ErrorKind::ModelNotFound,
             1,
         ),
-        (
-            413,
-            fixture!("anthropic/413.json"),
-            None,
-            ErrorKind::ContextTooLong,
-            1,
-        ),
+        (413, fixture!("anthropic/413.json"), too_long, 1),
+        // Without `retry-after`.
         (
             429,
             fixture!("anthropic/429.json"),
-            Some("7"),
-            ErrorKind::RateLimited,
-            3,
-        ),
-        (
-            429,
-            fixture!("anthropic/429.json"),
-            None,
             ErrorKind::RateLimited,
             1,
         ),
-        (429, fixture!("anthropic/429_cap.json"), None, balance, 1),
-        (
-            500,
-            fixture!("anthropic/500.json"),
-            None,
-            ErrorKind::Server,
-            3,
-        ),
+        (429, fixture!("anthropic/429_cap.json"), balance, 1),
+        (500, fixture!("anthropic/500.json"), ErrorKind::Server, 3),
         (
             529,
             fixture!("anthropic/529.json"),
-            None,
             ErrorKind::Overloaded,
             3,
         ),
     ] {
         let anthropic = anthropic().await;
-        let mut response = json_body(status, body);
-        if let Some(wait) = retry_after {
-            response = response.insert_header("retry-after", wait);
-        }
-        let events = anthropic.reply(response).await;
-        let error = events[0].clone().unwrap_err();
-        assert_eq!(error.kind, kind, "{status}");
-        assert_eq!(
-            error.retry_after,
-            retry_after.map(|_| Duration::from_secs(7))
-        );
+        let (events, failure) = failed(anthropic.reply(json_body(status, body)).await);
+        assert_eq!((events, failure), (vec![], kind), "{status}");
         assert_eq!(anthropic.requests().await.len(), requests, "{status}");
     }
+}
+
+#[tokio::test]
+async fn rate_limit_with_a_wait_is_retried() {
+    let anthropic = anthropic().await;
+    let limited = json_body(429, fixture!("anthropic/429.json"));
+    let events = anthropic
+        .reply(limited.insert_header("retry-after", "7"))
+        .await;
+    let error = events[0].clone().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::RateLimited);
+    assert_eq!(error.retry_after, Some(Duration::from_secs(7)));
+    assert_eq!(anthropic.requests().await.len(), 3);
 }
 
 // Models

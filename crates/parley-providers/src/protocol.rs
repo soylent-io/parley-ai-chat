@@ -211,11 +211,12 @@ impl Call {
             max_retries,
         } = self;
         async_stream::stream! {
-            // Kept for retries only: a long conversation is large.
+            // Kept for another attempt only: a long conversation is large.
             let mut request = Some(request);
             let mut retries = 0;
+            let mut may_lack_thinking = connection.preset.protocol == Protocol::Anthropic;
             loop {
-                let sent = if retries < max_retries {
+                let sent = if retries < max_retries || may_lack_thinking {
                     request.clone()
                 } else {
                     request.take()
@@ -245,17 +246,18 @@ impl Call {
                     }
                 }
                 drop(attempt);
-                if connection.preset.protocol == Protocol::Anthropic
+                if may_lack_thinking
                     && let Some(request) = &mut request
                     && thinking::remove_rejected(&failure.error, &mut request.messages)
                 {
+                    may_lack_thinking = false;
                     tracing::info!(
                         endpoint = %connection.endpoint.id,
                         "sending a chat request again without its thinking blocks"
                     );
                     continue;
                 }
-                if request.is_none() || !failure.is_retryable() {
+                if request.is_none() || retries >= max_retries || !failure.is_retryable() {
                     yield Err(connection.finish(failure));
                     return;
                 }

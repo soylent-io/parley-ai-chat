@@ -378,6 +378,8 @@ impl Body {
                 "input token count",
                 "exceeds the available context size",
                 "prompt is too long",
+                // Together with `max_tokens`.
+                "exceed context limit",
             ])
     }
 
