@@ -101,7 +101,7 @@ fn lists<'a>(
         (None, _) => muted("Choose a server. One that is stopped is started.").boxed(),
         // Some do nothing else meanwhile.
         (Some(server), None) if requests.is_asked_by(server) => {
-            muted("Loading… The server waits for your answer to its request.").boxed()
+            muted("Loading… The server waits for the answer to its request.").boxed()
         }
         (Some(_), None) => muted("Loading…").boxed(),
         (Some(_), Some(Err(error))) => body(visible(error)).style(text::danger).boxed(),
