@@ -25,7 +25,7 @@ The user SHALL be able to choose one library prompt, or none, as the default. A 
 - **THEN** the session's system prompt is the text of "Reviewer"
 
 ### Requirement: Per-session system prompt
-Each session SHALL have its own system prompt that the user can view and edit from the chat header, fill from the library, save to the library, or clear. Changes SHALL apply from the next message. Editing or deleting a library prompt MUST NOT change any existing session.
+Each session SHALL have its own system prompt that the user can view and edit from the chat menu, fill from the library, save to the library, or clear. Changes SHALL apply from the next message. Editing or deleting a library prompt MUST NOT change any existing session.
 
 #### Scenario: Edit in a session
 - **WHEN** the user changes the session's system prompt and sends a message
@@ -37,7 +37,11 @@ Each session SHALL have its own system prompt that the user can view and edit fr
 
 #### Scenario: Prompt indicator
 - **WHEN** a session has a non-empty system prompt
-- **THEN** the system prompt button in the chat header shows that a prompt is set
+- **THEN** the message bar shows a system prompt button that opens the prompt
+
+#### Scenario: No prompt
+- **WHEN** a session has no system prompt
+- **THEN** the message bar has no system prompt button and the chat menu still offers the prompt
 
 ### Requirement: Prompt sent in the provider's format
 A non-empty session prompt SHALL be sent with every request in the endpoint's native form: as `systemInstruction` to Gemini, as the top-level `system` field to Anthropic (change 6), and as a leading `system` message to all other endpoints. An empty or whitespace-only prompt MUST NOT be sent.
