@@ -1,93 +1,71 @@
 //! Request parameters. Pure.
 
-use genai::Headers;
-use genai::chat::{ChatOptions, ReasoningEffort as GenaiEffort};
 use parley_core::llm::{Capabilities, Params, ReasoningEffort, ThinkingType};
 use serde_json::{Map, Value, json};
 
 use super::models::thinks_by_default;
+use crate::options::genai_cuts_id;
 
 /// The smallest thinking budget the API accepts.
 const MIN_BUDGET: u32 = 1024;
 /// Left for the answer after the thinking budget.
 const ANSWER_TOKENS: u32 = 4096;
 
-/// What a request needs beyond the options of all presets.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct AnthropicOptions {
-    pub temperature: Option<f32>,
-    /// `None`: genai's default for the model; the API requires a value.
-    pub max_tokens: Option<u32>,
-    /// Replaces fields of genai's body.
-    pub extra: Map<String, Value>,
-}
-
-/// `params` are the effective ones.
+/// Adapts the effective `params` to the model and returns the fields that replace
+/// those of genai's body. Without `max_tokens` genai sends its default for the
+/// model, as the API requires a value.
 pub(crate) fn anthropic_options(
-    params: &Params,
+    params: &mut Params,
     capabilities: &Capabilities,
     model: &str,
-) -> AnthropicOptions {
+) -> Map<String, Value> {
     let accepts = |thinking| capabilities.thinking_types.contains(&thinking);
     let limit = capabilities.max_output_tokens;
-    let mut max_tokens = params.max_tokens.or(limit);
+    params.max_tokens = params.max_tokens.or(limit);
     let mut extra = Map::new();
 
     let adaptive = accepts(ThinkingType::Adaptive);
-    let thinking = match params.reasoning {
+    let summarized = json!({"type": "adaptive", "display": "summarized"});
+    let (thinking, thinks) = match params.reasoning {
         // Otherwise the model would think without showing it.
-        None if adaptive && thinks_by_default(model) => {
-            Some(json!({"type": "adaptive", "display": "summarized"}))
-        }
+        None if adaptive && thinks_by_default(model) => (summarized, true),
         Some(ReasoningEffort::Off) if accepts(ThinkingType::Disabled) => {
-            Some(json!({"type": "disabled"}))
+            (json!({"type": "disabled"}), false)
         }
-        Some(ReasoningEffort::Off) => {
-            accepts(ThinkingType::BetweenTools).then(|| json!({"type": "between_tools"}))
+        Some(ReasoningEffort::Off) if accepts(ThinkingType::BetweenTools) => {
+            (json!({"type": "between_tools"}), false)
         }
-        Some(effort) if adaptive => {
+        Some(effort) if adaptive && effort != ReasoningEffort::Off => {
             extra.insert("output_config".into(), json!({"effort": effort}));
-            Some(json!({"type": "adaptive", "display": "summarized"}))
+            (summarized, true)
         }
         Some(effort) if accepts(ThinkingType::Enabled) => {
             let budget = match effort {
-                ReasoningEffort::Off | ReasoningEffort::Low => MIN_BUDGET,
                 ReasoningEffort::Medium => 8_000,
                 ReasoningEffort::High | ReasoningEffort::XHigh | ReasoningEffort::Max => 24_000,
+                _ => MIN_BUDGET,
             };
             let needed = (budget + ANSWER_TOKENS).min(limit.unwrap_or(u32::MAX));
             // genai's default is enough for any budget.
-            max_tokens = max_tokens.map(|tokens| tokens.max(needed));
+            params.max_tokens = params.max_tokens.map(|tokens| tokens.max(needed));
             let budget = budget
                 .min(needed.saturating_sub(MIN_BUDGET))
                 .max(MIN_BUDGET);
-            Some(json!({"type": "enabled", "budget_tokens": budget}))
+            (json!({"type": "enabled", "budget_tokens": budget}), true)
         }
-        None | Some(_) => None,
+        _ => (Value::Null, false),
     };
-    let thinks = thinking
-        .as_ref()
-        .is_some_and(|t| t["type"] == "adaptive" || t["type"] == "enabled");
-    extra.extend(thinking.map(|thinking| ("thinking".to_owned(), thinking)));
-
-    // See `options::keep_model_id`.
-    if model.contains("::") || GenaiEffort::from_model_name(model).0.is_some() {
+    if !thinking.is_null() {
+        extra.insert("thinking".into(), thinking);
+    }
+    if thinks {
+        // Models that accept one do so only without thinking.
+        params.temperature = None;
+    }
+    if genai_cuts_id(model, false) {
         extra.insert("model".into(), model.into());
     }
-    AnthropicOptions {
-        // Models that accept one do so only without thinking.
-        temperature: params.temperature.filter(|_| !thinks),
-        max_tokens,
-        extra,
-    }
-}
-
-/// Sends `version` instead of the one that genai sends.
-pub(crate) fn with_version(options: ChatOptions, version: Option<&str>) -> ChatOptions {
-    match version {
-        Some(version) => options.with_extra_headers(Headers::from(("anthropic-version", version))),
-        None => options,
-    }
+    extra
 }
 
 #[cfg(test)]
@@ -96,13 +74,14 @@ mod tests {
     use super::*;
     use ReasoningEffort::{High, Low, Max, Medium, Off, XHigh};
 
-    fn built(model: &str, reasoning: Option<ReasoningEffort>) -> AnthropicOptions {
-        let params = Params {
+    fn built(model: &str, reasoning: Option<ReasoningEffort>) -> (Params, Map<String, Value>) {
+        let mut params = Params {
             temperature: Some(0.5),
             reasoning,
             ..Params::default()
         };
-        anthropic_options(&params, &known_capabilities(model), model)
+        let extra = anthropic_options(&mut params, &known_capabilities(model), model);
+        (params, extra)
     }
 
     #[test]
@@ -151,8 +130,8 @@ mod tests {
             // Cannot think.
             ("claude-3-haiku-20240307", None, json!({})),
         ] {
-            let options = built(model, effort);
-            assert_eq!(Value::Object(options.extra), extra, "{model} {effort:?}");
+            let (_, sent) = built(model, effort);
+            assert_eq!(Value::Object(sent), extra, "{model} {effort:?}");
         }
     }
 
@@ -160,8 +139,8 @@ mod tests {
     fn temperature_only_without_thinking() {
         for (effort, expected) in [(None, Some(0.5)), (Some(Off), Some(0.5)), (Some(Low), None)] {
             for model in ["claude-haiku-4-5", "claude-opus-4-6"] {
-                let options = built(model, effort);
-                assert_eq!(options.temperature, expected, "{model} {effort:?}");
+                let (params, _) = built(model, effort);
+                assert_eq!(params.temperature, expected, "{model} {effort:?}");
             }
         }
     }
@@ -184,7 +163,7 @@ mod tests {
             (Some(High), None, Some(8_192), Some(8_192), Some(7_168)),
         ] {
             let model = "claude-haiku-4-5";
-            let params = Params {
+            let mut params = Params {
                 max_tokens: chosen,
                 reasoning: effort,
                 ..Params::default()
@@ -193,9 +172,9 @@ mod tests {
                 max_output_tokens: limit,
                 ..known_capabilities(model)
             };
-            let options = anthropic_options(&params, &capabilities, model);
-            assert_eq!(options.max_tokens, max_tokens, "{effort:?} {limit:?}");
-            let sent = options.extra.get("thinking");
+            let extra = anthropic_options(&mut params, &capabilities, model);
+            assert_eq!(params.max_tokens, max_tokens, "{effort:?} {limit:?}");
+            let sent = extra.get("thinking");
             let sent = sent.and_then(|thinking| thinking["budget_tokens"].as_u64());
             assert_eq!(sent, budget, "{effort:?} {limit:?}");
         }
@@ -208,18 +187,8 @@ mod tests {
             ("a::claude-opus-5-6", Some("a::claude-opus-5-6")),
             ("claude-opus-5-6", None),
         ] {
-            let extra = built(model, None).extra;
+            let (_, extra) = built(model, None);
             assert_eq!(extra.get("model").and_then(Value::as_str), expected);
         }
-    }
-
-    #[test]
-    fn version_header() {
-        let plain = with_version(ChatOptions::default(), None);
-        assert!(plain.extra_headers.is_none());
-        let newer = with_version(ChatOptions::default(), Some("2026-10-21"));
-        let headers = newer.extra_headers.unwrap();
-        let sent: Vec<_> = headers.iter().collect();
-        assert_eq!(sent.len(), 1);
     }
 }

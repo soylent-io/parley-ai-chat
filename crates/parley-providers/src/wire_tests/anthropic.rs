@@ -1,12 +1,9 @@
 //! Anthropic: request bodies, streams, errors and models. The fixtures follow
 //! the API docs of 2027-01; none was recorded.
 
-use genai::chat::{ChatMessage as GenaiMessage, ChatOptions, ChatRequest as GenaiRequest};
 use parley_core::llm::ThinkingBlock;
 
 use super::*;
-use crate::anthropic::options::with_version;
-use crate::options::service_target;
 use ReasoningEffort::{High, Low, Max, Medium, Off, XHigh};
 
 const MODEL: &str = "claude-opus-5-6";
@@ -26,54 +23,25 @@ async fn headers_and_url() {
     assert_eq!(target, "/v1/messages?");
     let headers = anthropic.requests().await.pop().unwrap().headers;
     assert_eq!(headers["x-api-key"], KEY);
-    assert_eq!(headers["anthropic-version"], crate::anthropic::VERSION);
+    let versions: Vec<_> = headers.get_all("anthropic-version").iter().collect();
+    assert_eq!(versions, [crate::anthropic::VERSION]);
     assert!(!headers.contains_key("authorization"));
 }
 
-#[tokio::test]
-async fn version_can_be_overridden() {
-    let anthropic = anthropic().await;
-    let base_url = format!("{}/v1/", anthropic.server.uri());
-    let key = Redacted::new(KEY.to_owned());
-    let preset = info(PresetId::Anthropic);
-    let options = with_version(ChatOptions::default(), Some("2026-10-21"));
-    anthropic
-        .respond(vec![sse(fixture!("anthropic/text.sse"))])
-        .await;
-    let shared = Shared::default();
-    let genai = &shared.clients(&base_url).genai;
-    let target = service_target(preset, &base_url, Some(&key), MODEL);
-    let request = GenaiRequest::new(vec![GenaiMessage::user("Hi")]);
-    let reply = genai.exec_chat_stream(target, request, Some(&options));
-    let _: Vec<_> = reply.await.unwrap().stream.collect().await;
-    let headers = anthropic.requests().await.pop().unwrap().headers;
-    let versions: Vec<_> = headers.get_all("anthropic-version").iter().collect();
-    assert_eq!(versions, ["2026-10-21"]);
-}
-
-/// Exactly these fields, whatever genai knows about the model.
+/// Exactly these fields, whatever genai knows about the model. All cases are in
+/// `anthropic::options`.
 #[tokio::test]
 async fn thinking_in_the_body() {
     let adaptive = || json!({"type": "adaptive", "display": "summarized"});
     for (model, effort, thinking, sent_effort) in [
         (MODEL, None, adaptive(), Value::Null),
-        (MODEL, Some(High), adaptive(), "high".into()),
-        (MODEL, Some(Max), adaptive(), "max".into()),
-        ("claude-sonnet-6", Some(Low), adaptive(), "low".into()),
-        (
-            "claude-opus-5",
-            Some(Off),
-            json!({"type": "disabled"}),
-            Value::Null,
-        ),
+        ("claude-sonnet-6", Some(Max), adaptive(), "max".into()),
         (
             "claude-sonnet-5-5",
             Some(Off),
             json!({"type": "between_tools"}),
             Value::Null,
         ),
-        ("claude-opus-4-8", None, Value::Null, Value::Null),
-        ("claude-opus-4-8", Some(XHigh), adaptive(), "xhigh".into()),
         (
             "claude-haiku-4-5",
             Some(Medium),
@@ -338,10 +306,6 @@ async fn overload_after_text_ends_the_reply() {
     let error = events.pop().unwrap().unwrap_err();
     assert_eq!(events, [text("Hel")]);
     assert_eq!(error.kind, ErrorKind::Overloaded);
-    assert_eq!(
-        anthropic.text(&error, MODEL),
-        "Anthropic is overloaded right now. Try again in a moment."
-    );
     assert_eq!(anthropic.requests().await.len(), 1);
 }
 

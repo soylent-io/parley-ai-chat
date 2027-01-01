@@ -107,8 +107,8 @@ impl Connection {
     }
 
     /// Logs a failure, without the provider's words, and hides the key in it.
-    fn finish(&self, failure: Failure) -> ProviderError {
-        let request_id = failure.request_id.clone();
+    fn finish(&self, mut failure: Failure) -> ProviderError {
+        let request_id = failure.request_id.take();
         let error = failure.presentable(self.key.as_ref());
         tracing::warn!(
             endpoint = %self.endpoint.id,
@@ -245,9 +245,9 @@ impl Call {
                     }
                 }
                 drop(attempt);
-                if failure.rejects_thinking()
+                if connection.preset.protocol == Protocol::Anthropic
                     && let Some(request) = &mut request
-                    && thinking::remove(&mut request.messages)
+                    && thinking::remove_rejected(&failure.error, &mut request.messages)
                 {
                     tracing::info!(
                         endpoint = %connection.endpoint.id,
@@ -286,7 +286,8 @@ impl Connection {
         let preset = self.preset.id;
         async_stream::stream! {
             let note = NoteFrame::default();
-            if self.preset.protocol != Protocol::OpenAiCompatible {
+            // genai reports the errors of the others itself.
+            if matches!(self.preset.protocol, Protocol::Ollama | Protocol::Gemini) {
                 let sink = note.clone();
                 options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
             }

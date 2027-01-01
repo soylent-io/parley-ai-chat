@@ -28,8 +28,8 @@ pub struct PresetInfo {
     pub key_url: Option<&'static str>,
     /// Label and URL of the website and the pages about limits and terms.
     pub links: &'static [(&'static str, &'static str)],
-    /// How to use it at no cost, if possible, without numbers: limits change often.
-    pub free_hint: &'static str,
+    /// What it costs and how to use it at no cost, without numbers: limits change often.
+    pub cost_hint: &'static str,
 }
 
 /// All presets, in the order they are offered.
@@ -43,7 +43,7 @@ pub static PRESETS: [PresetInfo; 6] = [
         key: KeyRequirement::None,
         key_url: None,
         links: &[("Website", "https://ollama.com")],
-        free_hint: "Runs models on this computer; free and private.",
+        cost_hint: "Runs models on this computer; free and private.",
     },
     PresetInfo {
         id: PresetId::Gemini,
@@ -58,7 +58,7 @@ pub static PRESETS: [PresetInfo; 6] = [
             ("Limits", "https://aistudio.google.com/docs/rate-limits"),
             ("Terms", "https://aistudio.google.com/docs/terms"),
         ],
-        free_hint: "Free tier with a Google AI Studio key; limits are per model and much lower \
+        cost_hint: "Free tier with a Google AI Studio key; limits are per model and much lower \
                     for Flash and Pro than for Flash-Lite. On the free tier Google may use \
                     prompts and replies to improve its products.",
     },
@@ -75,7 +75,7 @@ pub static PRESETS: [PresetInfo; 6] = [
             ("Limits", "https://openrouter.ai/docs/api/reference/limits"),
             ("Terms", "https://openrouter.ai/privacy"),
         ],
-        free_hint: "Models ending in “:free” cost nothing, with a daily request limit. Providers \
+        cost_hint: "Models ending in “:free” cost nothing, with a daily request limit. Providers \
                     of free models may log or use prompts.",
     },
     PresetInfo {
@@ -91,7 +91,7 @@ pub static PRESETS: [PresetInfo; 6] = [
             ("Limits", "https://console.groq.com/docs/rate-limits"),
             ("Terms", "https://groq.com/terms-of-use"),
         ],
-        free_hint: "Free tier with per-minute and per-day limits.",
+        cost_hint: "Free tier with per-minute and per-day limits.",
     },
     PresetInfo {
         id: PresetId::Anthropic,
@@ -113,7 +113,7 @@ pub static PRESETS: [PresetInfo; 6] = [
             ),
             ("Terms", "https://www.anthropic.com/legal/commercial-terms"),
         ],
-        free_hint: "Claude models. No free tier: each reply is paid from the credit of your \
+        cost_hint: "Claude models. No free tier: each reply is paid from the credit of your \
                     Anthropic account.",
     },
     PresetInfo {
@@ -125,7 +125,7 @@ pub static PRESETS: [PresetInfo; 6] = [
         key: KeyRequirement::Optional,
         key_url: None,
         links: &[],
-        free_hint: "Any OpenAI-compatible server, e.g. LM Studio or llama.cpp on this computer.",
+        cost_hint: "Any OpenAI-compatible server, e.g. LM Studio or llama.cpp on this computer.",
     },
 ];
 
@@ -315,7 +315,7 @@ mod tests {
                 "{}",
                 preset.name
             );
-            assert!(!preset.free_hint.contains(|c: char| c.is_ascii_digit()));
+            assert!(!preset.cost_hint.contains(|c: char| c.is_ascii_digit()));
 
             let endpoint = preset.endpoint();
             assert_eq!(endpoint.preset, preset.id);
@@ -330,7 +330,7 @@ mod tests {
             ));
         }
         for id in [PresetId::Gemini, PresetId::OpenRouter] {
-            assert!(info(id).free_hint.contains("may"), "data use of {id:?}");
+            assert!(info(id).cost_hint.contains("may"), "data use of {id:?}");
         }
     }
 

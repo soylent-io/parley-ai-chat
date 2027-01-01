@@ -65,15 +65,6 @@ impl Failure {
         transient && soon && !self.no_retry
     }
 
-    /// Anthropic ties thinking blocks to everything before them and to the
-    /// account. The docs say to recognize this by the message.
-    pub(crate) fn rejects_thinking(&self) -> bool {
-        let message = self.error.provider_message.as_deref().unwrap_or_default();
-        self.error.status == Some(400)
-            && (message.contains("bound to a different conversation")
-                || message.contains("Invalid `signature` in `thinking` block"))
-    }
-
     /// The error with a short message that does not quote the key.
     pub(crate) fn presentable(mut self, key: Option<&ApiKey>) -> ProviderError {
         if let Some(message) = &mut self.error.provider_message {

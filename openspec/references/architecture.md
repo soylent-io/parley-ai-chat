@@ -93,7 +93,7 @@ First release: Gemini, OpenRouter, Groq, Ollama, Custom (free tiers). After the 
 
 | Preset | Wire protocol (genai adapter) | Default base URL | Key |
 |---|---|---|---|
-| Anthropic | Anthropic Messages (genai Anthropic adapter; `anthropic-version: 2023-06-01` as genai sends it, overridable via extra headers) | `https://api.anthropic.com` | required |
+| Anthropic | Anthropic Messages (genai Anthropic adapter; `anthropic-version: 2023-06-01`, sent by Parley via extra headers) | `https://api.anthropic.com` | required |
 | Gemini | Gemini API (genai Gemini adapter) | `https://generativelanguage.googleapis.com/v1beta/` | required (Google AI Studio key) |
 | OpenRouter | OpenAI-compatible (genai OpenRouter adapter) | `https://openrouter.ai/api/v1/` | required, or "Sign in with OpenRouter" (OAuth PKCE, `parley-providers::openrouter_auth`) |
 | Groq | OpenAI-compatible (genai Groq adapter) | `https://api.groq.com/openai/v1/` | required |

@@ -143,14 +143,24 @@ pub(crate) async fn pages(
     Ok(all)
 }
 
+/// The entries of a page that has them in `data`.
+pub(crate) fn data(page: &Value) -> Result<Vec<Value>, Failure> {
+    array(page, "data").map(<[_]>::to_vec)
+}
+
+/// `path` has a query already.
+pub(crate) fn with_param(path: &str, name: &str, value: &str) -> String {
+    let value: String = form_urlencoded::byte_serialize(value.as_bytes()).collect();
+    format!("{path}&{name}={value}")
+}
+
 async fn gemini(api: &Api<'_>) -> Result<Vec<ModelInfo>, Failure> {
     let first = "models?pageSize=1000";
     // An empty page has no `models`.
     let entries = |page: &Value| Ok(array(page, "models").unwrap_or_default().to_vec());
     let next = |page: &Value| {
         let token = string(page, "/nextPageToken").filter(|t| !t.is_empty())?;
-        let token: String = form_urlencoded::byte_serialize(token.as_bytes()).collect();
-        Some(format!("{first}&pageToken={token}"))
+        Some(with_param(first, "pageToken", token))
     };
     let entries = pages(api, first, entries, next).await?;
     Ok(entries.iter().filter_map(gemini_model).collect())
@@ -179,13 +189,12 @@ fn gemini_model(entry: &Value) -> Option<ModelInfo> {
 }
 
 async fn openrouter(api: &Api<'_>) -> Result<Vec<ModelInfo>, Failure> {
-    let entries = |page: &Value| array(page, "data").map(<[_]>::to_vec);
     // Only its query: behind a gateway the rest may differ.
     let next = |page: &Value| {
         let (_, query) = string(page, "/links/next")?.split_once('?')?;
         Some(format!("models?{query}"))
     };
-    let entries = pages(api, "models?limit=1000", entries, next).await?;
+    let entries = pages(api, "models?limit=1000", data, next).await?;
     Ok(entries.iter().filter_map(openrouter_model).collect())
 }
 

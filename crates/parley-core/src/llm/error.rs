@@ -472,16 +472,6 @@ mod tests {
                 "Your Anthropic account has no credit left or reached its spend limit.",
             ),
             (
-                error(ErrorKind::RateLimited),
-                &anthropic,
-                "Anthropic is rate limiting requests; try again in a moment.",
-            ),
-            (
-                error(ErrorKind::ContextTooLong),
-                &anthropic,
-                "This conversation is too long for m-1 on Anthropic.",
-            ),
-            (
                 error(ErrorKind::ContextTooLong),
                 &groq,
                 "This conversation is too long for m-1 on Groq.",

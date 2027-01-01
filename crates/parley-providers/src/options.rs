@@ -15,11 +15,11 @@ use parley_core::domain::AttachmentKind;
 use parley_core::endpoint::{PresetId, Protocol};
 use parley_core::llm::{
     ApiKey, Capabilities, ChatRequest, ErrorKind, Part, ProviderError, ReasoningEffort,
-    ResolvedAttachment, Role, effective_params,
+    ResolvedAttachment, Role, ThinkingBlock, effective_params,
 };
 use serde_json::{Map, Value, json};
 
-use crate::anthropic::options::{anthropic_options, with_version};
+use crate::anthropic::options::anthropic_options;
 use crate::anthropic::{self, thinking};
 use crate::preset::{PresetInfo, gemini_version, has_think_tags};
 
@@ -71,13 +71,11 @@ pub(crate) fn chat_options(
     let mut params = effective_params(&request.params, capabilities);
     let mut extra = Map::new();
     if preset.protocol == Protocol::Anthropic {
-        let anthropic = anthropic_options(&params, capabilities, &request.model);
-        params.temperature = anthropic.temperature;
-        params.max_tokens = anthropic.max_tokens;
-        extra = anthropic.extra;
+        extra = anthropic_options(&mut params, capabilities, &request.model);
         // genai gives thinking blocks with their signatures only then.
         options = options.with_capture_reasoning_content(true);
-        options = with_version(options, anthropic::VERSION_OVERRIDE);
+        let version = Headers::from(("anthropic-version", anthropic::VERSION));
+        options = options.with_extra_headers(version);
     }
     if let Some(temperature) = params.temperature {
         // Rounded so that 0.7 is not sent as 0.699999988079071.
@@ -132,14 +130,23 @@ pub(crate) fn chat_options(
 }
 
 /// genai cuts `x::` off the start of a model id and, if no effort is set, an
-/// effort word off its end (`qwen/qwen3-max`). The extra body overrides both.
+/// effort word off its end (`qwen/qwen3-max`). `model` in the extra body
+/// overrides both.
+pub(crate) fn genai_cuts_id(model: &str, has_effort: bool) -> bool {
+    model.contains("::") || has_effort_suffix(model, has_effort)
+}
+
+fn has_effort_suffix(model: &str, has_effort: bool) -> bool {
+    !has_effort && GenaiEffort::from_model_name(model).0.is_some()
+}
+
+/// Also takes out the effort that genai reads from the end of the id.
 fn keep_model_id(model: &str, has_effort: bool) -> Map<String, Value> {
     let mut extra = Map::new();
-    let has_suffix = !has_effort && GenaiEffort::from_model_name(model).0.is_some();
-    if has_suffix {
+    if has_effort_suffix(model, has_effort) {
         extra.insert("reasoning_effort".into(), Value::Null);
     }
-    if has_suffix || model.contains("::") {
+    if genai_cuts_id(model, has_effort) {
         extra.insert("model".into(), model.into());
     }
     extra
@@ -226,7 +233,11 @@ pub(crate) fn to_genai_request(
                     redacted,
                     model: Some(model),
                 } if preset.protocol == Protocol::Anthropic && model == request.model => {
-                    parts.extend(thinking::parts(text, signature, redacted));
+                    parts.extend(thinking::parts(ThinkingBlock {
+                        text,
+                        signature,
+                        redacted,
+                    }));
                 }
                 Part::Thinking { .. } => {}
                 _ => return Err(ErrorKind::Unsupported.into()),

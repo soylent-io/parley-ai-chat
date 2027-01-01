@@ -47,12 +47,9 @@ impl Api<'_> {
             Some(key) if self.preset.protocol == Protocol::Gemini => {
                 request.header("x-goog-api-key", key.expose())
             }
-            Some(key) if self.preset.protocol == Protocol::Anthropic => {
-                request.header("x-api-key", key.expose()).header(
-                    "anthropic-version",
-                    anthropic::VERSION_OVERRIDE.unwrap_or(anthropic::VERSION),
-                )
-            }
+            Some(key) if self.preset.protocol == Protocol::Anthropic => request
+                .header("x-api-key", key.expose())
+                .header("anthropic-version", anthropic::VERSION),
             Some(key) => request.bearer_auth(key.expose()),
         }
     }

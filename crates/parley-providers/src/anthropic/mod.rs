@@ -8,12 +8,9 @@ pub(crate) mod models;
 pub(crate) mod options;
 pub(crate) mod thinking;
 
-/// genai sends the same one.
+/// Sent as `anthropic-version`. From `2026-10-21` on no model accepts a
+/// temperature.
 pub(crate) const VERSION: &str = "2023-06-01";
-
-/// A newer `anthropic-version` than genai's. From `2026-10-21` on no model
-/// accepts a temperature.
-pub(crate) const VERSION_OVERRIDE: Option<&str> = None;
 
 /// The base URL with the path of the API version, which the user may have
 /// entered too. Both end with `/`.

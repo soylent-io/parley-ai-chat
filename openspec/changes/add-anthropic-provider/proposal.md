@@ -7,7 +7,7 @@ Anthropic is the one preset that does not speak OpenAI Chat Completions. genai's
 ## What Changes
 
 - The Anthropic preset in `parley-providers`, implemented with genai's `AdapterKind::Anthropic` behind `ChatProtocol` from `add-provider-framework` (see `openspec/references/architecture.md`).
-- API version: genai's `anthropic-version: 2023-06-01`, kept; an override through `ChatOptions.extra_headers` exists as one constant if a newer version is needed. Temperature is offered only on models that accept it.
+- API version: genai's `anthropic-version: 2023-06-01`, sent by Parley through `ChatOptions.extra_headers`, so that a newer one is a change of one constant. Temperature is offered only on models that accept it.
 - Thinking and effort built by Parley from the models list and sent through `extra_body` (adaptive thinking + `output_config.effort` on newer models, `budget_tokens` on older ones), with summarized thinking requested whenever thinking runs. genai's own rules go by model name and are wrong for current models.
 - Signed thinking round trip: at the end of a reply its blocks arrive as `ChatEvent::ThinkingBlocks`, are stored as thinking parts, and are resent as genai `ThoughtSignature` + `ReasoningContent` pairs to the same model; redacted blocks as genai `Custom` parts. If Anthropic rejects them because the conversation before them changed, the request is sent once more without them.
 - Overloaded (HTTP 529 and in-stream `overloaded_error`), rate limits and Anthropic error types mapped to the shared taxonomy.

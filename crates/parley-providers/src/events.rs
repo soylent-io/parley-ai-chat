@@ -4,12 +4,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use genai::chat::{ChatStreamEvent, StopReason as GenaiStop, StreamEnd, Usage as GenaiUsage};
-use parley_core::endpoint::PresetId;
+use parley_core::endpoint::{PresetId, Protocol};
 use parley_core::llm::{BlockedPart, ChatEvent, ErrorKind, NetworkError, StopReason, Usage};
 use serde_json::Value;
 
 use crate::anthropic::thinking;
 use crate::errors::{Failure, blocked, classify_response};
+use crate::preset::info;
 
 /// What one genai event means.
 #[derive(Debug, PartialEq)]
@@ -122,7 +123,7 @@ impl EventMapper {
             None => StopReason::EndTurn,
         };
         let mut events = Vec::with_capacity(3);
-        if self.preset == PresetId::Anthropic {
+        if info(self.preset).protocol == Protocol::Anthropic {
             let content = end.captured_content.unwrap_or_default();
             let blocks = thinking::blocks(content, self.thought);
             events.extend((!blocks.is_empty()).then_some(ChatEvent::ThinkingBlocks(blocks)));

@@ -2,7 +2,7 @@
 
 ## 1. Request configuration
 
-- [x] 1.1 Add the Anthropic preset (`AdapterKind::Anthropic`, endpoint `<base_url>/v1/`) to the preset table and `protocol_for`, with `anthropic::VERSION_OVERRIDE = None` wired to `extra_headers`; verify unit tests for the target and a wiremock test asserting `x-api-key` and `anthropic-version: 2023-06-01` (and the override when set)
+- [x] 1.1 Add the Anthropic preset (`AdapterKind::Anthropic`, endpoint `<base_url>/v1/`) to the preset table and `protocol_for`, with `anthropic::VERSION` sent through `extra_headers`; verify unit tests for the target and a wiremock test asserting `x-api-key` and `anthropic-version: 2023-06-01`
 - [x] 1.2 Implement pure `anthropic_options(&Params, &Capabilities, model)`: temperature only without thinking, `max_tokens` (session, models list, genai default), reasoning mapping per the table in design.md (`thinking` and `output_config` as `extra_body` from `Capabilities.thinking_types`, budgets with `max_tokens` raise); verify table-driven tests for each row and level
 - [x] 1.3 Assert genai's request bodies: wiremock body tests for adaptive + effort, model default with summarized thinking, manual budget, Off via `disabled`, Off via `between_tools`, temperature sent and dropped, top-level `system`; verify fixtures under `crates/parley-providers/tests/fixtures/anthropic/`
 

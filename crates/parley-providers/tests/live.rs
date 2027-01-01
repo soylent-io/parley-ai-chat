@@ -98,25 +98,28 @@ async fn gemini() {
     let request = question(model, Some(ReasoningEffort::High));
     let reply = ask(&*protocol, request.clone()).await;
     eprintln!("signature: {}", reply.signature.is_some());
-    let mut messages = request.messages;
-    messages.push(ChatMessage {
-        role: Role::Assistant,
-        parts: vec![
-            Part::Thinking {
-                text: reply.thinking,
-                signature: reply.signature,
-                redacted: false,
-                model: Some(model.to_owned()),
-            },
-            Part::Text(reply.text),
-        ],
-    });
-    messages.push(ChatMessage::text(Role::User, "Repeat your answer."));
-    let again = ChatRequest {
-        messages,
-        ..question(model, None)
+    let thinking = Part::Thinking {
+        text: reply.thinking,
+        signature: reply.signature,
+        redacted: false,
+        model: Some(model.to_owned()),
     };
-    ask(&*protocol, again).await;
+    ask_again(&*protocol, request, vec![thinking], reply.text).await;
+}
+
+/// A second turn after a reply with this thinking and text.
+async fn ask_again(
+    protocol: &dyn ChatProtocol,
+    mut request: ChatRequest,
+    mut parts: Vec<Part>,
+    text: String,
+) {
+    parts.push(Part::Text(text));
+    let role = Role::Assistant;
+    request.messages.push(ChatMessage { role, parts });
+    let repeat = ChatMessage::text(Role::User, "Repeat your answer.");
+    request.messages.push(repeat);
+    ask(protocol, request).await;
 }
 
 /// Uses the cheapest models. Tool calls are tested with group 4 of change 6.
@@ -169,14 +172,7 @@ async fn check_thinking_goes_back(protocol: &dyn ChatProtocol, model: &str) {
         redacted: block.redacted,
         model: Some(model.to_owned()),
     });
-    let mut again = request;
-    again.messages.push(ChatMessage {
-        role: Role::Assistant,
-        parts: thinking.chain([Part::Text(reply.text)]).collect(),
-    });
-    let repeat = ChatMessage::text(Role::User, "Repeat the name of the city.");
-    again.messages.push(repeat);
-    ask(protocol, again).await;
+    ask_again(protocol, request, thinking.collect(), reply.text).await;
 }
 
 #[tokio::test]

@@ -3,25 +3,23 @@
 use std::collections::BTreeSet;
 
 use parley_core::llm::{Capabilities, ModelInfo, ReasoningEffort, ThinkingType};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
-use url::form_urlencoded;
 
 use crate::errors::Failure;
 use crate::http::Api;
-use crate::models::{array, number, pages, string};
+use crate::models::{data, number, pages, string, with_param};
 
 use ReasoningEffort::{High, Low, Max, Medium, Off, XHigh};
 use ThinkingType::{Adaptive, BetweenTools, Disabled, Enabled};
 
 pub(crate) async fn list(api: &Api<'_>) -> Result<Vec<ModelInfo>, Failure> {
     let first = "models?limit=1000";
-    let entries = |page: &Value| array(page, "data").map(<[_]>::to_vec);
     let next = |page: &Value| {
         let last = string(page, "/last_id").filter(|_| page["has_more"] == true)?;
-        let last: String = form_urlencoded::byte_serialize(last.as_bytes()).collect();
-        Some(format!("{first}&after_id={last}"))
+        Some(with_param(first, "after_id", last))
     };
-    let entries = pages(api, first, entries, next).await?;
+    let entries = pages(api, first, data, next).await?;
     Ok(entries.iter().filter_map(model).collect())
 }
 
@@ -51,43 +49,30 @@ fn model(entry: &Value) -> Option<ModelInfo> {
 
 /// What the list says; what it leaves out is taken from `known`.
 fn listed_capabilities(listed: &Value, mut known: Capabilities) -> Capabilities {
-    let supports = |path: &str| {
-        let supported = listed.pointer(path)?.get("supported")?;
-        supported.as_bool()
-    };
-    let thinking_types = match supports("/thinking") {
-        Some(false) => BTreeSet::new(),
-        Some(true) if listed.pointer("/thinking/types").is_some() => [
-            ("/thinking/types/adaptive", Adaptive),
-            ("/thinking/types/enabled", Enabled),
-            ("/thinking/types/disabled", Disabled),
-            ("/thinking/types/between_tools", BetweenTools),
-        ]
-        .into_iter()
-        .filter(|(path, _)| supports(path) == Some(true))
-        .map(|(_, thinking)| thinking)
-        .collect(),
+    let supports = |name: &str| listed.get(name)?.get("supported")?.as_bool();
+    let thinking_types = match (supports("thinking"), listed.pointer("/thinking/types")) {
+        (Some(false), _) => BTreeSet::new(),
+        (Some(true), Some(types)) => supported(types),
         _ => known.thinking_types.clone(),
     };
-    let efforts = match supports("/effort") {
+    let efforts = match supports("effort") {
         Some(false) => BTreeSet::new(),
-        Some(true) => [
-            ("/effort/low", Low),
-            ("/effort/medium", Medium),
-            ("/effort/high", High),
-            ("/effort/xhigh", XHigh),
-            ("/effort/max", Max),
-        ]
-        .into_iter()
-        .filter(|(path, _)| supports(path) == Some(true))
-        .map(|(_, effort)| effort)
-        .collect(),
+        Some(true) => supported(&listed["effort"]),
         None => known.reasoning.clone(),
     };
-    known.images = supports("/image_input").unwrap_or(known.images);
-    known.pdf = supports("/pdf_input").unwrap_or(known.pdf);
+    known.images = supports("image_input").unwrap_or(known.images);
+    known.pdf = supports("pdf_input").unwrap_or(known.pdf);
     set_thinking(&mut known, thinking_types, efforts);
     known
+}
+
+/// The names with `supported: true` that Parley knows.
+fn supported<T: DeserializeOwned + Ord>(names: &Value) -> BTreeSet<T> {
+    let names = names.as_object().into_iter().flatten();
+    names
+        .filter(|(_, entry)| entry["supported"] == true)
+        .filter_map(|(name, _)| serde_json::from_value(name.as_str().into()).ok())
+        .collect()
 }
 
 /// `efforts` are those of `output_config.effort`.
@@ -117,8 +102,9 @@ fn set_thinking(
 /// For models that the list does not describe and before it was loaded. From the
 /// thinking and effort docs (2027-01).
 pub(crate) fn known_capabilities(model: &str) -> Capabilities {
+    let family = family(model);
     let all = [Low, Medium, High, XHigh, Max];
-    let (thinking_types, efforts): (&[_], &[_]) = match family(model) {
+    let (thinking_types, efforts): (&[_], &[_]) = match family {
         // Of another vendor, behind a gateway, or too old.
         None | Some((_, (..=3, ..=6))) => (&[], &[]),
         Some((_, (..=3, _) | (4, ..=5))) => (&[Enabled, Disabled], &[]),
@@ -133,7 +119,7 @@ pub(crate) fn known_capabilities(model: &str) -> Capabilities {
         // If it does not accept them, the provider says so.
         images: true,
         pdf: true,
-        temperature: family(model).is_none_or(|(_, version)| version < (4, 7)),
+        temperature: family.is_none_or(|(_, version)| version < (4, 7)),
         max_temperature: Some(1.0),
         ..Capabilities::default()
     };
