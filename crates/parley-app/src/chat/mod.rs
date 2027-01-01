@@ -10,6 +10,7 @@ mod highlight;
 mod math;
 mod message_view;
 mod scroll;
+mod sheet;
 mod tools;
 
 use std::collections::hash_map::Entry;
@@ -26,12 +27,12 @@ use iced::widget::operation::scrollable::{AbsoluteOffset, scroll_by, scroll_to, 
 use iced::widget::text_editor;
 use iced::{Task, window};
 use jiff::ZonedDateTime;
-use parley_core::attachment::{self, PendingAttachment};
+use parley_core::attachment;
 use parley_core::chat::{self, Batch, Decision, Target, ToolLoop};
 use parley_core::clock::{Clock, UnixMillis};
 use parley_core::domain::{
-    Attachment, AttachmentId, Message as ChatMessage, MessageId, MessageStatus, Role, Session,
-    SessionId, SessionSettings,
+    Attachment, AttachmentId, AttachmentKind, Message as ChatMessage, MessageId, MessageStatus,
+    ResourceRef, Role, Session, SessionId, SessionSettings,
 };
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::{ChatEvent, EndpointContext, ModelInfo, Params};
@@ -42,6 +43,7 @@ use parley_core::store::{
     BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
 };
 use parley_core::tools::{ToolRegistry, ToolSpec};
+use parley_mcp::Mcp;
 
 use crate::app::Message;
 use crate::background::WorkId;
@@ -49,14 +51,23 @@ use crate::models::{Models, Pick};
 use crate::reveal::{Place, reveal};
 use crate::services::Services;
 
-pub use attachments::{Check, Chip, ImageSize, Pasted, Preview, SentFile, Source, Thumbnail};
-use attachments::{Composing, Unsent, all_stored, discard, discard_unused, load_image, stored};
+pub use attachments::{
+    Check, Chip, ImageSize, Pasted, Preview, SentFile, Shown, Source, Thumbnail,
+};
+use attachments::{
+    Composing, Unsent, all_stored, discard, discard_files, load_image, load_text, read_shown,
+    stored,
+};
 pub use editor::Editor;
 pub use highlight::{CodeTheme, HighlightCache};
 use math::FormulaKey;
 pub use math::{Answer, Formula, Formulas, MakeRenderer, MathWorker, Picture};
 pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
+pub use sheet::{
+    Context, Fetched, Field, Form, Menu, MenuView, PROMPT_ID, PROMPTS_ID, PromptForm, Request,
+    Review, Reviewed, Row, SHEET_ID, Sheet, SheetAction, source_text,
+};
 use tools::Calling;
 pub use tools::{
     Card, CardPart, CardState, TOO_EARLY, ToolResult, ToolRun, prepare_tools, run_tool,
@@ -112,9 +123,16 @@ pub enum Action {
     /// Files are dragged over the window, or no longer.
     DragOver(bool),
     Drop(PathBuf),
-    /// Show the image larger.
+    /// Show the image larger, or the text.
     OpenPreview(AttachmentId),
+    /// Show this text with this name.
+    ShowText(String, String),
+    /// Read a resource and show it.
+    OpenResource(Box<ResourceRef>),
     ClosePreview,
+    /// A resource of a tool's result.
+    Attach(Source),
+    Sheet(SheetAction),
 
     // In the header
     Pick(Pick),
@@ -160,10 +178,15 @@ pub enum Event {
     /// The user chose these files.
     Picked(SessionId, Vec<PathBuf>),
     Pasted(SessionId, Pasted),
-    /// For the chip with this number; the error is for the user.
-    Attached(SessionId, u64, Result<PendingAttachment, String>),
+    /// For the chip with this number; the errors are for the user.
+    Attached(SessionId, u64, Vec<Result<Attachment, String>>),
     /// `None` if it cannot be read.
     ImageLoaded(SessionId, AttachmentId, ImageSize, Option<Handle>),
+    TextLoaded(SessionId, AttachmentId, Shown),
+    /// For the preview with this number.
+    ResourceRead(SessionId, u64, Shown),
+    /// For the request with this number.
+    Fetched(SessionId, u64, Fetched),
     /// The model does not get everything; the text is for the user.
     LeftOut(SessionId, String),
     /// [`HIGHLIGHT_TIME`] is over for the highlight with this number.
@@ -195,6 +218,12 @@ impl Event {
                 | Self::Attached(..)
                 | Self::Failed(..)
                 | Self::ImageLoaded(_, _, ImageSize::Thumbnail, None)
+                // The menu is over the cards.
+                | Self::Fetched(
+                    _,
+                    _,
+                    Fetched::Prompts(..) | Fetched::Prompt(_) | Fetched::Appended(..)
+                )
         )
     }
 }
@@ -228,6 +257,11 @@ pub enum Effect {
     /// Delete attachments that will not be sent.
     Discard(Vec<AttachmentId>),
     LoadImage(SessionId, Attachment, ImageSize),
+    LoadText(SessionId, Attachment),
+    /// For the preview with this number.
+    ReadResource(SessionId, u64, Box<ResourceRef>),
+    /// With its number.
+    Request(SessionId, u64, Request),
     /// Typeset these first ([`Event::FormulasRendered`]).
     RenderFormulas(Vec<FormulaKey>),
     /// Forget those still waiting.
@@ -241,6 +275,10 @@ pub enum Effect {
     EndHighlightLater(u64),
     FocusComposer,
     FocusEditor,
+    /// Its first field; without one only the composer loses the focus.
+    FocusSheet,
+    /// Scroll to the highlighted prompt.
+    RevealPrompt,
     /// Ask whether to delete this many messages after the edited one.
     AskResend {
         edited: MessageId,
@@ -250,7 +288,10 @@ pub enum Effect {
 
 impl Effect {
     pub fn takes_focus(&self) -> bool {
-        matches!(self, Self::FocusComposer | Self::FocusEditor)
+        matches!(
+            self,
+            Self::FocusComposer | Self::FocusEditor | Self::FocusSheet
+        )
     }
 }
 
@@ -258,6 +299,8 @@ impl Effect {
 enum Sent {
     New(Unsent),
     Edit(MessageEdit),
+    /// What a prompt gave.
+    Prompt(Review),
 }
 
 /// What a new turn begins with.
@@ -402,6 +445,9 @@ pub struct OpenChat {
     /// The attachments of the messages.
     pub files: HashMap<AttachmentId, SentFile>,
     pub preview: Option<Preview>,
+    /// Below the preview.
+    pub sheet: Option<Sheet>,
+    menu: Option<Menu>,
     /// What the model did not get with the last request.
     pub notice: Option<String>,
     pub error: Option<String>,
@@ -482,8 +528,14 @@ impl OpenChat {
         (has_text(&self.composer) || !self.chips.is_empty()) && all_stored(&self.chips)
     }
 
+    /// The user wrote nothing yet.
+    fn is_untitled(&self) -> bool {
+        self.stored().all(|message| message.role != Role::User)
+    }
+
     /// Empties the composer.
     fn take_unsent(&mut self) -> Unsent {
+        self.menu = None;
         Unsent {
             text: std::mem::take(&mut self.composer).text(),
             chips: std::mem::take(&mut self.chips),
@@ -516,30 +568,60 @@ impl OpenChat {
                     file.thumbnail = image.map_or(Thumbnail::None, Thumbnail::Ready);
                 }
             }
-            (ImageSize::Preview, Some(image)) => {
-                if let Some(preview) = self.preview.as_mut().filter(|p| p.id == id) {
-                    preview.image = image;
+            (ImageSize::Preview, image) => {
+                let preview = self.preview.as_mut().filter(|preview| preview.is_of(id));
+                let Some(preview) = preview else {
+                    return;
+                };
+                if let Some(image) = image {
+                    preview.shown = Shown::Image(image);
+                } else if matches!(preview.shown, Shown::Loading) {
+                    preview.shown = Shown::Nothing("The image cannot be read.".into());
                 }
             }
-            (ImageSize::Preview, None) => {}
         }
     }
 
+    fn show_in_preview(&mut self, is_it: impl Fn(&Preview) -> bool, shown: Shown) {
+        if let Some(preview) = self.preview.as_mut().filter(|preview| is_it(preview)) {
+            preview.shown = shown;
+        }
+    }
+
+    /// One that is sent, in the composer or in the sheet.
+    fn file(&self, id: AttachmentId) -> Option<&Attachment> {
+        let sent = self.files.get(&id).map(|file| &file.attachment);
+        let reviewed = match &self.sheet {
+            Some(Sheet::Review(review)) => Some(review.files()),
+            _ => None,
+        };
+        let mut unsent = stored(&self.chips).chain(reviewed.into_iter().flatten());
+        sent.or_else(|| unsent.find(|file| file.id == id))
+    }
+
     fn open_preview(&mut self, id: AttachmentId) -> Option<Effect> {
-        let SentFile {
-            attachment,
-            thumbnail: Thumbnail::Ready(image),
-        } = self.files.get(&id)?
-        else {
-            return None;
+        let file = self.file(id)?.clone();
+        let (shown, load) = match file.kind {
+            AttachmentKind::Image => {
+                let shown = match self.files.get(&id).map(|file| &file.thumbnail) {
+                    Some(Thumbnail::Ready(image)) => Shown::Image(image.clone()),
+                    // Not readable.
+                    Some(Thumbnail::None) => return None,
+                    Some(Thumbnail::Loading) | None => Shown::Loading,
+                };
+                let load = Effect::LoadImage(self.id, file.clone(), ImageSize::Preview);
+                (shown, load)
+            }
+            AttachmentKind::Text => (Shown::Loading, Effect::LoadText(self.id, file.clone())),
+            AttachmentKind::Pdf | AttachmentKind::Other => return None,
         };
         self.preview = Some(Preview {
-            id,
-            name: attachment.file_name.clone(),
-            image: image.clone(),
+            name: file.file_name.clone(),
+            file: Some(file),
+            number: 0,
+            shown,
         });
-        let attachment = attachment.clone();
-        Some(Effect::LoadImage(self.id, attachment, ImageSize::Preview))
+        Some(load)
     }
 
     /// The settings after a choice in the header, if it changes them. They apply
@@ -617,6 +699,7 @@ struct Draft {
 pub struct Chat {
     clock: Arc<dyn Clock>,
     tools: Arc<dyn ToolRegistry>,
+    mcp: Mcp,
     open: Option<OpenChat>,
     /// At most one per session.
     replies: HashMap<SessionId, ActiveReply>,
@@ -631,6 +714,8 @@ pub struct Chat {
     loads: u64,
     /// The latest one's number.
     last_chip: u64,
+    /// The latest one's number, of those for the sheet, the menu and the preview.
+    requests: u64,
     pub panel: Option<Panel>,
     /// Whose tools the Tools panel shows.
     pub expanded: HashSet<ServerId>,
@@ -644,10 +729,11 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new(clock: Arc<dyn Clock>, tools: Arc<dyn ToolRegistry>) -> Self {
+    pub fn new(clock: Arc<dyn Clock>, tools: Arc<dyn ToolRegistry>, mcp: Mcp) -> Self {
         Self {
             clock,
             tools,
+            mcp,
             open: None,
             replies: HashMap::new(),
             moved: 0,
@@ -656,6 +742,7 @@ impl Chat {
             is_drop_target: false,
             loads: 0,
             last_chip: 0,
+            requests: 0,
             panel: None,
             expanded: HashSet::new(),
             focused: 0,
@@ -699,6 +786,7 @@ impl Chat {
             let mut scroll = Scroll::default();
             if let Some(mut previous) = self.open.take() {
                 scroll = std::mem::take(&mut previous.scroll).reset();
+                effects.extend(previous.drop_sheet());
                 self.keep_draft(previous);
             }
             let Some(id) = session else {
@@ -717,6 +805,8 @@ impl Chat {
                 send_pasted: false,
                 files: HashMap::new(),
                 preview: None,
+                sheet: None,
+                menu: None,
                 notice: None,
                 error,
                 scroll,
@@ -745,6 +835,7 @@ impl Chat {
             return effects;
         };
         open.preview = None;
+        effects.extend(open.drop_sheet());
         open.match_to_show = message.map(|message| (message, self.highlights));
         if open.settings.is_some() {
             if let Some(shown) = open.show_match() {
@@ -835,6 +926,7 @@ impl Chat {
     /// Back to where the user writes.
     fn focus(&self) -> Effect {
         match &self.open {
+            Some(open) if open.sheet.is_some() => Effect::FocusSheet,
             Some(open) if self.editors.contains_key(&open.id) => Effect::FocusEditor,
             _ => Effect::FocusComposer,
         }
@@ -842,8 +934,15 @@ impl Chat {
 
     /// Closes what covers the messages, if anything does.
     pub fn dismiss(&mut self) -> Option<Vec<Effect>> {
-        let preview = &mut self.open.as_mut()?.preview;
-        preview.take()?;
+        let open = self.open.as_mut()?;
+        if open.preview.take().is_some() {
+            return Some(vec![self.focus()]);
+        }
+        if open.sheet.is_some() {
+            return Some(self.close_sheet());
+        }
+        // The composer may not have the focus.
+        open.menu.take()?;
         Some(vec![self.focus()])
     }
 
@@ -851,25 +950,42 @@ impl Chat {
     pub fn is_covered(&self) -> bool {
         self.open
             .as_ref()
-            .is_some_and(|open| open.preview.is_some())
+            .is_some_and(|open| open.preview.is_some() || open.sheet.is_some())
+    }
+
+    /// The effect gives the focus to something that is covered.
+    pub fn covers_target(&self, effect: &Effect) -> bool {
+        match effect {
+            Effect::FocusComposer | Effect::FocusEditor => self.is_covered(),
+            Effect::FocusSheet => {
+                let open = self.open.as_ref();
+                open.is_some_and(|open| open.preview.is_some())
+            }
+            _ => false,
+        }
     }
 
     /// The session was deleted.
     pub fn forget(&mut self, session: SessionId) -> Vec<Effect> {
         let draft = self.drafts.remove(&session).map(|draft| draft.unsent.chips);
         self.editors.remove(&session);
-        let open = self.open.take_if(|open| open.id == session);
+        let mut open = self.open.take_if(|open| open.id == session);
+        let sheet = open.as_mut().and_then(OpenChat::drop_sheet);
         let chips = draft.or(open.map(|open| open.chips)).unwrap_or_default();
         let mut effects = Vec::from_iter(discard(&chips));
+        effects.extend(sheet);
         if let Some(active) = self.replies.remove(&session) {
             effects.extend(active.work.map(Effect::EndStream));
             // Perhaps not stored yet.
             if let State::Starting {
-                sent: Some(Sent::New(unsent)),
-                ..
+                sent: Some(sent), ..
             } = active.state
             {
-                effects.extend(discard(&unsent.chips));
+                effects.extend(match sent {
+                    Sent::New(unsent) => discard(&unsent.chips),
+                    Sent::Prompt(review) => review.discard(),
+                    Sent::Edit(_) => None,
+                });
             }
         }
         effects
@@ -898,10 +1014,7 @@ impl Chat {
         };
         let id = open.id;
         match action {
-            Action::Edit(action) => {
-                open.composer.perform(action);
-                vec![]
-            }
+            Action::Edit(action) => self.edit(action),
             Action::Send => self.send(settings),
             Action::Retry => self.retry(settings),
             Action::Continue => self.continue_turn(settings),
@@ -981,6 +1094,25 @@ impl Chat {
                 open.pastes += 1;
                 vec![Effect::Paste(id)]
             }
+            Action::RemoveChip(_)
+            | Action::DragOver(_)
+            | Action::Drop(_)
+            | Action::OpenPreview(_)
+            | Action::ShowText(..)
+            | Action::OpenResource(_)
+            | Action::ClosePreview
+            | Action::Attach(_) => self.act_on_files(action),
+            Action::Sheet(action) => self.act_on_sheet(action, settings),
+        }
+    }
+
+    /// Attachments and what is shown of them.
+    fn act_on_files(&mut self, action: Action) -> Vec<Effect> {
+        let Some(open) = &mut self.open else {
+            return vec![];
+        };
+        let id = open.id;
+        match action {
             Action::RemoveChip(chip) => {
                 let removed = self.composing(id).and_then(|mut c| c.remove(chip));
                 // The button took the focus.
@@ -995,7 +1127,35 @@ impl Chat {
                 self.attach(id, vec![Source::File(path)])
             }
             Action::OpenPreview(image) => open.open_preview(image).into_iter().collect(),
-            Action::ClosePreview => self.dismiss().unwrap_or_default(),
+            Action::ShowText(name, text) => {
+                open.preview = Some(Preview {
+                    file: None,
+                    number: 0,
+                    name,
+                    shown: Shown::text(&text),
+                });
+                vec![]
+            }
+            Action::OpenResource(resource) => {
+                self.requests += 1;
+                open.preview = Some(Preview {
+                    file: None,
+                    number: self.requests,
+                    name: resource.name.clone(),
+                    shown: Shown::Loading,
+                });
+                vec![Effect::ReadResource(id, self.requests, resource)]
+            }
+            Action::ClosePreview => {
+                open.preview = None;
+                vec![self.focus()]
+            }
+            Action::Attach(source) => {
+                let mut effects = self.attach(id, vec![source]);
+                effects.push(Effect::FocusComposer);
+                effects
+            }
+            _ => vec![],
         }
     }
 
@@ -1059,6 +1219,7 @@ impl Chat {
                 if !text.is_empty() {
                     let paste = text_editor::Edit::Paste(Arc::new(text));
                     open.composer.perform(text_editor::Action::Edit(paste));
+                    open.text_changed();
                 }
                 if send { self.send(settings) } else { vec![] }
             }
@@ -1075,15 +1236,14 @@ impl Chat {
             open.send_pasted = true;
             return vec![];
         }
-        if !open.is_complete() {
+        if !open.is_complete() || open.sheet.is_some() {
             return vec![];
         }
         if open.readiness(settings) != Readiness::Ready || self.replies.contains_key(&open.id) {
             return vec![];
         }
         let user = open.take_unsent();
-        let is_first = open.messages.iter().all(|m| m.message.role != Role::User);
-        let title = if is_first {
+        let title = if open.is_untitled() {
             let file = stored(&user.chips).next().map(|file| &file.file_name);
             chat::derive_title(&user.text).or_else(|| file.cloned())
         } else {
@@ -1132,6 +1292,7 @@ impl Chat {
             open.messages.truncate(first);
         }
         let mut sent_files = Vec::new();
+        let mut inserted = vec![];
         let (user, edit) = match &turn.sent {
             Some(Sent::New(user)) => {
                 sent_files.extend(stored(&user.chips).cloned());
@@ -1146,6 +1307,11 @@ impl Chat {
                 }
                 (None, Some(edit.clone()))
             }
+            Some(Sent::Prompt(review)) => {
+                sent_files.extend(review.files().cloned());
+                inserted = review.new_messages();
+                (inserted.pop(), None)
+            }
             None => (None, None),
         };
         let new = NewTurn {
@@ -1153,6 +1319,7 @@ impl Chat {
             title: turn.title,
             delete_from: turn.delete_from,
             edit,
+            inserted,
             user,
             model: model.clone(),
         };
@@ -1217,14 +1384,7 @@ impl Chat {
                 }
                 None => vec![],
             },
-            Event::HighlightOver(number) => {
-                if let Some(open) = &mut self.open
-                    && open.highlighted.take_if(|(_, n)| *n == number).is_some()
-                {
-                    open.scroll.match_shown();
-                }
-                vec![]
-            }
+            Event::HighlightOver(number) => self.highlight_over(number),
             Event::Picked(session, paths) => {
                 let sources = paths.into_iter().map(Source::File).collect();
                 let mut effects = self.attach(session, sources);
@@ -1232,13 +1392,20 @@ impl Chat {
                 effects
             }
             Event::Pasted(session, pasted) => self.pasted(session, pasted, settings),
-            Event::Attached(session, chip, result) => {
-                let unused = match self.composing(session) {
-                    Some(mut composing) => composing.attached(chip, result),
-                    None => result.ok().as_ref().map(discard_unused),
-                };
-                unused.into_iter().collect()
+            Event::Attached(session, chip, results) => self.attached(session, chip, results),
+            Event::TextLoaded(session, id, shown) => {
+                if let Some(open) = self.open_as(session) {
+                    open.show_in_preview(|preview| preview.is_of(id), shown);
+                }
+                vec![]
             }
+            Event::ResourceRead(session, number, shown) => {
+                if let Some(open) = self.open_as(session) {
+                    open.show_in_preview(|preview| preview.number == number, shown);
+                }
+                vec![]
+            }
+            Event::Fetched(session, number, fetched) => self.fetched(session, number, fetched),
             Event::ImageLoaded(session, id, size, image) => {
                 if let Some(open) = self.open_as(session) {
                     open.image_loaded(id, size, image);
@@ -1290,6 +1457,28 @@ impl Chat {
                 }
             }
         }
+    }
+
+    fn highlight_over(&mut self, number: u64) -> Vec<Effect> {
+        if let Some(open) = &mut self.open
+            && open.highlighted.take_if(|(_, n)| *n == number).is_some()
+        {
+            open.scroll.match_shown();
+        }
+        vec![]
+    }
+
+    fn attached(
+        &mut self,
+        session: SessionId,
+        chip: u64,
+        results: Vec<Result<Attachment, String>>,
+    ) -> Vec<Effect> {
+        let unused = match self.composing(session) {
+            Some(mut composing) => composing.attached(chip, results),
+            None => discard_files(results.iter().filter_map(|file| file.as_ref().ok())),
+        };
+        unused.into_iter().collect()
     }
 
     /// The session's stream, if it still writes this reply.
@@ -1369,12 +1558,15 @@ impl Chat {
         let must_prepare = !is_prepared && self.tools.must_prepare(&active.settings.tools);
         let reply = begun.reply.id;
         let unprepared = must_prepare.then(|| Box::new(active.settings.tools.clone()));
-        let sent = match sent.take() {
-            Some(Sent::New(sent)) => sent,
-            Some(Sent::Edit(_)) | None => Unsent::default(),
+        let files: Vec<_> = match sent.take() {
+            Some(Sent::New(sent)) => stored(&sent.chips).cloned().collect(),
+            Some(Sent::Prompt(review)) => review.files().cloned().collect(),
+            Some(Sent::Edit(_)) | None => vec![],
         };
         let mut history = std::mem::take(history);
-        history.extend(begun.user.clone());
+        let new = begun.inserted.into_iter().chain(begun.user);
+        let new: Vec<_> = new.collect();
+        history.extend(new.iter().cloned());
         active.state = State::Streaming(Streaming {
             message: begun.reply.clone(),
             history: Arc::new(history),
@@ -1389,10 +1581,10 @@ impl Chat {
                 // What is being loaded may be behind.
                 effects.extend(self.load());
             } else {
-                for message in begun.user.into_iter().chain([begun.reply]) {
+                for message in new.into_iter().chain([begun.reply]) {
                     open.add(message);
                 }
-                effects.extend(open.add_files(stored(&sent.chips).cloned()));
+                effects.extend(open.add_files(files));
                 effects.extend(open.grown());
             }
         }
@@ -1476,6 +1668,7 @@ impl Chat {
                 self.editors.insert(session, Editor::new(edit));
                 Unsent::default()
             }
+            Some(Sent::Prompt(review)) => return self.not_inserted(session, review, error),
             None => Unsent::default(),
         };
         let Some(open) = self.open_as(session) else {
@@ -1492,6 +1685,31 @@ impl Chat {
         }
         // Shows a reply again that should have been replaced.
         self.load()
+    }
+
+    /// Back to the sheet, if the chat is still shown.
+    fn not_inserted(
+        &mut self,
+        session: SessionId,
+        mut review: Review,
+        error: String,
+    ) -> Vec<Effect> {
+        match self.open_as(session) {
+            Some(open) if open.sheet.is_none() => {
+                review.errors = vec![error];
+                open.sheet = Some(Sheet::Review(review));
+                self.load()
+            }
+            Some(open) => {
+                open.error = Some(error);
+                review.discard().into_iter().chain(self.load()).collect()
+            }
+            None => {
+                let draft = self.drafts.entry(session).or_default();
+                draft.error = Some(error);
+                Vec::from_iter(review.discard())
+            }
+        }
     }
 
     fn receive(&mut self, session: SessionId, reply: MessageId, batch: Batch) -> Vec<Effect> {
@@ -1707,11 +1925,6 @@ pub fn perform(
                 })
                 .map(move |pasted| Message::ChatEvent(Event::Pasted(session, pasted)))
         }
-        Effect::Attach(session, chip, source) => {
-            Task::perform(source.store(store.clone()), move |result| {
-                Message::ChatEvent(Event::Attached(session, chip, result))
-            })
-        }
         Effect::Discard(ids) => Task::future(store.discard_attachments(ids)).then(|result| {
             if let Err(error) = result {
                 // They are removed at a later start.
@@ -1719,13 +1932,11 @@ pub fn perform(
             }
             Task::none()
         }),
-        Effect::LoadImage(session, attachment, size) => {
-            let id = attachment.id;
-            let image = load_image(store.attachment_path(&attachment), size);
-            Task::perform(image, move |image| {
-                Message::ChatEvent(Event::ImageLoaded(session, id, size, image))
-            })
-        }
+        effect @ (Effect::Attach(..)
+        | Effect::LoadImage(..)
+        | Effect::LoadText(..)
+        | Effect::ReadResource(..)
+        | Effect::Request(..)) => fetch(effect, store, services),
         Effect::ScrollToEnd => snap_to_end(MESSAGES_ID, Animation::Instant),
         Effect::ScrollTo(y) => scroll_to(MESSAGES_ID, down(y), Animation::Instant),
         Effect::ScrollBy(y) => scroll_by(MESSAGES_ID, down(y), Animation::Instant),
@@ -1735,6 +1946,8 @@ pub fn perform(
         }
         Effect::FocusComposer => crate::ui::focus(COMPOSER_ID),
         Effect::FocusEditor => crate::ui::focus(EDITOR_ID),
+        Effect::FocusSheet => crate::ui::focus(SHEET_ID),
+        Effect::RevealPrompt => reveal(PROMPTS_ID, PROMPT_ID, Place::InView),
         // Handled by the app, which owns the running tasks, the dialog and the window.
         Effect::Stream(_)
         | Effect::RenderFormulas(_)
@@ -1744,6 +1957,50 @@ pub fn perform(
         | Effect::EndStream(_)
         | Effect::AskResend { .. }
         | Effect::PickFiles(_) => Task::none(),
+    }
+}
+
+/// Reads files, and asks the MCP servers.
+fn fetch(effect: Effect, store: &Store, services: &Services) -> Task<Message> {
+    match effect {
+        Effect::Attach(session, chip, source) => {
+            let stored = source.store(store.clone(), services.mcp.clone());
+            Task::perform(stored, move |result| {
+                Message::ChatEvent(Event::Attached(session, chip, result))
+            })
+        }
+        Effect::LoadImage(session, attachment, size) => {
+            let id = attachment.id;
+            let image = load_image(store.attachment_path(&attachment), size);
+            Task::perform(image, move |image| {
+                Message::ChatEvent(Event::ImageLoaded(session, id, size, image))
+            })
+        }
+        Effect::LoadText(session, file) => {
+            let text = load_text(store.attachment_path(&file));
+            Task::perform(text, move |shown| {
+                Message::ChatEvent(Event::TextLoaded(session, file.id, shown))
+            })
+        }
+        Effect::ReadResource(session, number, resource) => {
+            let ResourceRef {
+                server_id,
+                uri,
+                name,
+                ..
+            } = *resource;
+            let read = read_shown(services.mcp.clone(), server_id, uri, name);
+            Task::perform(read, move |shown| {
+                Message::ChatEvent(Event::ResourceRead(session, number, shown))
+            })
+        }
+        Effect::Request(session, number, request) => {
+            let fetched = request.perform(session, store.clone(), services.mcp.clone());
+            Task::perform(fetched, move |fetched| {
+                Message::ChatEvent(Event::Fetched(session, number, fetched))
+            })
+        }
+        _ => Task::none(),
     }
 }
 

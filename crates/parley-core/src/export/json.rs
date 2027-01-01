@@ -67,6 +67,7 @@ fn message(
             content,
             is_error,
             outcome,
+            ..
         } => Some(json!({
             "call_id": tool_use_id,
             "outcome": outcome,

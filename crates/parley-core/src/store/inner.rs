@@ -281,12 +281,7 @@ impl StoreInner {
         if let Some(settings) = &turn.settings {
             write_settings(&tx, id, settings)?;
         }
-        if let Some(title) = &turn.title {
-            tx.execute(
-                "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title IS NULL",
-                params![id, title],
-            )?;
-        }
+        set_first_title(&tx, id, turn.title.as_deref())?;
         // This also clears the old text from the WAL.
         let clear_wal = turn.edit.is_some() || turn.delete_from.is_some();
         let mut unused = Vec::new();
@@ -296,6 +291,7 @@ impl StoreInner {
         if let Some(first) = turn.delete_from {
             unused.extend(delete_messages(&tx, id, first)?);
         }
+        let inserted = insert_messages(&tx, id, turn.inserted, now)?;
         let user = turn
             .user
             .map(|user| insert_message(&tx, id, user, now))
@@ -312,7 +308,11 @@ impl StoreInner {
         if clear_wal {
             self.remove_files(&unused);
         }
-        Ok(BegunTurn { user, reply })
+        Ok(BegunTurn {
+            inserted,
+            user,
+            reply,
+        })
     }
 
     pub fn list_sessions(
@@ -343,6 +343,20 @@ impl StoreInner {
         let message = insert_message(&tx, session_id, new, now)?;
         tx.commit()?;
         Ok(message)
+    }
+
+    pub fn append_messages(
+        &mut self,
+        session: SessionId,
+        title: Option<&str>,
+        messages: Vec<NewMessage>,
+    ) -> Result<Vec<Message>> {
+        let now = self.clock.now();
+        let tx = self.transaction()?;
+        set_first_title(&tx, session, title)?;
+        let messages = insert_messages(&tx, session, messages, now)?;
+        tx.commit()?;
+        Ok(messages)
     }
 
     pub fn update_message(&mut self, id: MessageId, update: &MessageUpdate) -> Result<()> {
@@ -439,12 +453,13 @@ impl StoreInner {
             media_type: info.media_type,
             byte_size: contents.byte_size,
             kind: info.kind,
+            source: info.source,
         };
         self.files.publish(contents)?;
         self.conn.execute(
             "INSERT INTO attachments
-                 (id, sha256, file_name, media_type, byte_size, kind, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (id, sha256, file_name, media_type, byte_size, kind, created_at, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 attachment.id,
                 attachment.sha256,
@@ -453,6 +468,7 @@ impl StoreInner {
                 attachment.byte_size,
                 attachment.kind,
                 self.clock.now(),
+                attachment.source.as_ref().map(to_json).transpose()?,
             ],
         )?;
         Ok(attachment)
@@ -491,6 +507,7 @@ impl StoreInner {
                     media_type: row.get("media_type")?,
                     byte_size: row.get("byte_size")?,
                     kind: row.get("kind")?,
+                    source: json_or_default(row.get("source")?),
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -597,6 +614,29 @@ fn list_sql(filter: SessionFilter) -> &'static str {
             )
         }
     }
+}
+
+/// Only for a session without one.
+fn set_first_title(tx: &Transaction, session: SessionId, title: Option<&str>) -> Result<()> {
+    if let Some(title) = title {
+        tx.execute(
+            "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title IS NULL",
+            params![session, title],
+        )?;
+    }
+    Ok(())
+}
+
+fn insert_messages(
+    tx: &Transaction,
+    session: SessionId,
+    messages: Vec<NewMessage>,
+    now: UnixMillis,
+) -> Result<Vec<Message>> {
+    let messages = messages.into_iter();
+    messages
+        .map(|message| insert_message(tx, session, message, now))
+        .collect()
 }
 
 fn insert_message(

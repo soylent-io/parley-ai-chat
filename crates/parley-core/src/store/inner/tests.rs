@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::clock::FakeClock;
-use crate::domain::{AttachmentKind, MessagePart};
+use crate::domain::{AttachmentKind, McpSource, MessagePart};
 use crate::llm::{Capabilities, ModelInfo, Params, ReasoningEffort};
 use crate::mcp::{McpServer, McpTool, Transport};
 use crate::store::AttachmentSource;
@@ -66,6 +66,7 @@ impl Fixture {
             file_name: file_name.into(),
             media_type: "text/plain".into(),
             kind: AttachmentKind::Text,
+            source: None,
         };
         self.store.add_attachment(info, contents).unwrap()
     }
@@ -98,7 +99,7 @@ impl Fixture {
 }
 
 fn text(text: &str) -> Vec<MessagePart> {
-    vec![MessagePart::Text { text: text.into() }]
+    vec![MessagePart::text(text)]
 }
 
 fn user(content: &str, attachments: &[&Attachment]) -> NewMessage {
@@ -967,6 +968,7 @@ fn tool_results_are_added_and_updated() {
         content: vec![],
         is_error: false,
         outcome: crate::domain::ToolOutcome::Ok,
+        resources: vec![],
     };
     let mut message = Message {
         id: MessageId::generate(),
@@ -997,4 +999,77 @@ fn tool_results_are_added_and_updated() {
     let error = f.store.save_tool_results(&message).unwrap_err();
     assert!(matches!(error, StoreError::NotFound), "{error:?}");
     assert_eq!(f.rows("messages"), 0);
+}
+
+#[test]
+fn messages_of_a_prompt_are_added_together() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let source = McpSource::McpPrompt {
+        server_id: "s".into(),
+        name: "review".into(),
+    };
+    let from_prompt = |role, text: &str| NewMessage {
+        parts: vec![MessagePart::Text {
+            text: text.into(),
+            source: Some(source.clone()),
+        }],
+        ..NewMessage::text(role, "")
+    };
+    let first = [
+        from_prompt(Role::User, "a"),
+        from_prompt(Role::Assistant, "b"),
+    ];
+    let added = f.store.append_messages(id, Some("Title"), first.to_vec());
+    let mut expected = added.unwrap();
+    let title = f.store.session(id).unwrap().title;
+    assert_eq!(title.as_deref(), Some("Title"));
+    let turn = NewTurn {
+        inserted: first.to_vec(),
+        user: Some(from_prompt(Role::User, "c")),
+        model: "m".into(),
+        ..NewTurn::default()
+    };
+    let begun = f.store.begin_turn(id, turn).unwrap();
+    expected.extend(begun.inserted);
+    expected.extend(begun.user);
+    expected.push(begun.reply);
+    assert_eq!(f.store.list_messages(id).unwrap(), expected);
+    assert_eq!(expected[3].parts, first[1].parts);
+
+    // All or none.
+    let unknown = NewMessage {
+        attachments: vec![AttachmentId::generate()],
+        ..user("d", &[])
+    };
+    let messages = vec![user("c", &[]), unknown];
+    assert!(f.store.append_messages(id, None, messages).is_err());
+    assert_eq!(f.store.list_messages(id).unwrap().len(), expected.len());
+}
+
+#[test]
+fn sources_of_attachments_are_kept() {
+    let mut f = Fixture::new();
+    let id = f.session();
+    let source = McpSource::McpResource {
+        server_id: "s".into(),
+        uri: "file:///a".into(),
+        mime_type: Some("text/x".into()),
+    };
+    let info = AttachmentInfo {
+        file_name: "a".into(),
+        media_type: "text/plain".into(),
+        kind: AttachmentKind::Text,
+        source: Some(source),
+    };
+    let contents = f
+        .store
+        .files
+        .stage(AttachmentSource::Bytes(b"a".into()))
+        .unwrap();
+    let resource = f.store.add_attachment(info, contents).unwrap();
+    let file = f.attach("b");
+    f.append(id, user("", &[&resource, &file]));
+    let stored = f.store.list_attachments(id).unwrap();
+    assert!(stored.contains(&resource) && stored.contains(&file));
 }

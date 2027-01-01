@@ -9,10 +9,15 @@ mod names;
 mod output;
 mod path;
 mod process;
+mod resources;
 mod secrets;
 mod valid;
 
 pub use import::{ImportEntry, looks_secret, parse_import};
-pub use manager::{Event, Mcp, Pending, SearchPath, ServerStatus};
+pub use manager::{ChatServer, Event, Mcp, Pending, SearchPath, ServerStatus};
+pub use resources::{
+    Argument, Completed, Completion, Listed, Prompt, PromptContent, PromptMessage, Resource,
+    Resources, Template, Variable, file_name,
+};
 pub use secrets::{SecretSource, Secrets};
 pub use valid::check;

@@ -503,9 +503,7 @@ async fn with_history() -> (Fixture, SessionId) {
         let mut message = user("Look");
         for (name, bytes) in [("a.png", png(640, 320)), ("b.txt", b"text".to_vec())] {
             let pending = attachment::ingest_bytes(store, bytes, name.into(), None);
-            message
-                .attachments
-                .push(pending.await.unwrap().attachment.id);
+            message.attachments.push(pending.await.unwrap().id);
         }
         session = Some(add_session(store, vec![message]).await);
     })
@@ -564,7 +562,7 @@ async fn preview_opens_and_closes() {
     for by_key in [true, false] {
         f.act(open.clone());
         assert!(f.finds("a.png"));
-        let width = |f: &Fixture| match &f.open().preview.as_ref().unwrap().image {
+        let width = |f: &Fixture| match preview_image(f) {
             Handle::Rgba { width, .. } => *width,
             _ => 0,
         };
@@ -635,4 +633,11 @@ async fn field_keeps_the_focus_when_files_come_and_go() {
     let failed = Event::Failed(f.open().id, "failed".into());
     f.send(Message::ChatEvent(failed));
     assert!(f.finds("failed") && types(&f));
+}
+
+fn preview_image(f: &Fixture) -> &Handle {
+    match &f.open().preview.as_ref().unwrap().shown {
+        Shown::Image(image) => image,
+        other => panic!("{other:?}"),
+    }
 }

@@ -5,13 +5,15 @@ use std::time::Duration;
 
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Font, Length, Theme, Widget, border};
+use parley_core::attachment::{Data, Item};
 use parley_core::chat::Decision;
-use parley_core::domain::{AttachmentId, MessageId, ResultContent, ToolOutcome};
+use parley_core::domain::{AttachmentId, MessageId, ResourceRef, ResultContent, ToolOutcome};
+use parley_core::settings::Settings;
 use parley_core::text::{visible, visible_line};
 
 use super::attachments;
 use crate::app::Message;
-use crate::chat::{Action, Card, CardPart, CardState, MessageView, OpenChat};
+use crate::chat::{Action, Card, CardPart, CardState, MessageView, OpenChat, Source, source_text};
 use crate::ui::format;
 use crate::ui::icons::{self, icon_button_with};
 use crate::ui::selectable;
@@ -20,12 +22,18 @@ use crate::ui::style::{STYLE, body, muted, secondary, small, small_button};
 /// In bytes. More is shown on demand.
 const PREVIEW: usize = 4 * 1024;
 
-pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> Element<'a, Message> {
+pub fn view<'a>(
+    open: &'a OpenChat,
+    view: &'a MessageView,
+    card: Card<'a>,
+    settings: &Settings,
+) -> Element<'a, Message> {
     let id = view.message.id;
     let Card {
         id: call,
         name,
         state,
+        resources,
     } = card;
     // Nobody allows what they did not see.
     let is_asking = state == CardState::Asking;
@@ -62,13 +70,22 @@ pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> El
             section(view, call, part, text.into(), end)
         });
         let result = match state {
-            CardState::Ended(_, content) => Some(result(open, view, call, content)),
+            CardState::Ended(_, content) => Some(result(open, view, call, content, settings)),
             _ => None,
         };
         column![arguments, result].spacing(STYLE.spacing)
     });
+    let content = match state {
+        CardState::Ended(_, content) => content,
+        _ => &[],
+    };
+    let resources = resources.iter();
+    let resources = resources.map(|of| resource(open, of, content, settings));
+    // Also while the details are hidden: they are easy to miss otherwise.
+    let resources = (resources.len() > 0)
+        .then(|| Column::with_children(resources).spacing(STYLE.spacing / 2.0));
     let buttons = is_asking.then(|| approval(id, call, &name));
-    container(column![header, details, buttons].spacing(STYLE.spacing))
+    container(column![header, resources, details, buttons].spacing(STYLE.spacing))
         .padding([6.0, 10.0])
         .width(Length::Fill)
         .style(|theme: &Theme| {
@@ -127,6 +144,7 @@ fn result<'a>(
     view: &'a MessageView,
     call: &'a str,
     content: &'a [ResultContent],
+    settings: &Settings,
 ) -> Element<'a, Message> {
     let texts: Vec<_> = content
         .iter()
@@ -148,9 +166,83 @@ fn result<'a>(
     };
     let has_text = !text.is_empty() || files.is_empty();
     let text = has_text.then(|| section(view, call, CardPart::AllResult, text, PREVIEW));
-    column![text, attachments::sent(open, &files)]
+    column![text, attachments::sent(open, &files, settings)]
         .spacing(STYLE.spacing)
         .boxed()
+}
+
+/// What the result has or refers to, for the user.
+fn resource<'a>(
+    open: &'a OpenChat,
+    resource: &'a ResourceRef,
+    content: &'a [ResultContent],
+    settings: &Settings,
+) -> Element<'a, Message> {
+    let embedded = resource.embedded.and_then(|place| content.get(place));
+    let names = column![
+        body(visible_line(&resource.name)),
+        muted(visible_line(&source_text(&resource.source(), settings)).into_owned()),
+    ];
+    row![
+        container(names).width(Length::Fill),
+        small_button("Attach")
+            .style(secondary)
+            .on_press_with(move || {
+                Message::Chat(Action::Attach(source(open, resource, embedded)))
+            }),
+        small_button("Open")
+            .style(secondary)
+            .on_press_with(move || Message::Chat(opened(resource, embedded))),
+    ]
+    .spacing(STYLE.spacing)
+    .align_y(Alignment::Center)
+    .boxed()
+}
+
+/// From the result if it has the contents, else from the server.
+fn source(open: &OpenChat, of: &ResourceRef, embedded: Option<&ResultContent>) -> Source {
+    match embedded {
+        Some(ResultContent::Text { text }) => Source::Item(Box::new(Item {
+            file_name: parley_mcp::file_name(&of.uri, &of.name),
+            media_type: of.mime_type.clone(),
+            data: Data::Text(embedded_text(of, text).to_owned()),
+            source: Some(of.source()),
+        })),
+        Some(ResultContent::Attachment { id }) if let Some(file) = open.files.get(id) => {
+            let mut file = file.attachment.clone();
+            file.file_name = parley_mcp::file_name(&of.uri, &of.name);
+            Source::Stored(Box::new(file), of.source())
+        }
+        _ => Source::Resource {
+            server: of.server_id.clone(),
+            uri: of.uri.clone(),
+            name: of.name.clone(),
+        },
+    }
+}
+
+fn opened(of: &ResourceRef, embedded: Option<&ResultContent>) -> Action {
+    if is_web_link(&of.uri) {
+        return Action::OpenLink(of.uri.clone());
+    }
+    match embedded {
+        Some(ResultContent::Text { text }) => {
+            Action::ShowText(of.name.clone(), embedded_text(of, text).to_owned())
+        }
+        Some(ResultContent::Attachment { id }) => Action::OpenPreview(*id),
+        None => Action::OpenResource(Box::new(of.clone())),
+    }
+}
+
+fn embedded_text<'a>(of: &ResourceRef, text: &'a str) -> &'a str {
+    text.strip_prefix(&ResourceRef::heading(&of.uri))
+        .unwrap_or(text)
+}
+
+fn is_web_link(uri: &str) -> bool {
+    uri.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    })
 }
 
 /// A text with its title, a copy button and, if it is long, one for the rest,
@@ -197,6 +289,35 @@ fn section<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only web pages leave Parley.
+    #[test]
+    fn what_open_does() {
+        let of = |uri: &str| ResourceRef {
+            server_id: "s".into(),
+            uri: uri.into(),
+            name: "n".into(),
+            mime_type: None,
+            embedded: None,
+        };
+        let id = AttachmentId::generate();
+        let text = ResultContent::Text {
+            text: "Resource file:///a:\nin".into(),
+        };
+        let image = ResultContent::Attachment { id };
+        for (uri, embedded, expected) in [
+            ("https://a.b/", Some(&text), "OpenLink(\"https://a.b/\")"),
+            ("HTTP://a.b/", None, "OpenLink(\"HTTP://a.b/\")"),
+            ("file:///a", Some(&text), "ShowText(\"n\", \"in\")"),
+            ("file:///a", None, "OpenResource("),
+            ("mailto:a@b.c", None, "OpenResource("),
+            ("javascript:x", None, "OpenResource("),
+            ("file:///a", Some(&image), "OpenPreview("),
+        ] {
+            let action = format!("{:?}", opened(&of(uri), embedded));
+            assert!(action.starts_with(expected), "{uri}: {action}");
+        }
+    }
 
     #[test]
     fn labels() {

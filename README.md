@@ -13,7 +13,7 @@ A small, native AI chat app for macOS, Windows and Linux, built with Rust and [i
 - Tray icon; closing the window keeps the app running in the Dock (macOS) or the tray
 - Per-chat model and parameters (see [docs/models.md](docs/models.md))
 - Tool calls that ask before they run (see [docs/tools.md](docs/tools.md))
-- Tools from MCP servers, local or over HTTP (see [docs/mcp.md](docs/mcp.md))
+- Tools, resources and prompts from MCP servers, local or over HTTP (see [docs/mcp.md](docs/mcp.md))
 - Edit and regenerate, search
 - API keys stored in the OS keychain; chats stay on this computer (see [docs/data.md](docs/data.md))
 

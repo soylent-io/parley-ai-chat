@@ -88,7 +88,7 @@ impl Builder<'_> {
 
     fn part(&self, part: &MessagePart, message: &Message) -> Option<Part> {
         Some(match part {
-            MessagePart::Text { text } => Part::Text(text.clone()),
+            MessagePart::Text { text, .. } => Part::Text(text.clone()),
             MessagePart::Thinking {
                 text,
                 signature,
@@ -228,6 +228,7 @@ mod tests {
             content,
             is_error: false,
             outcome: ToolOutcome::Ok,
+            resources: vec![],
         }
     }
 

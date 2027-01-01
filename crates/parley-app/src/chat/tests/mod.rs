@@ -7,6 +7,7 @@ mod formulas;
 mod header;
 mod matches;
 mod pane;
+mod resources;
 mod servers;
 mod tools;
 
@@ -141,7 +142,7 @@ fn with_endpoints(ids: &[&str]) -> Settings {
 }
 
 struct Fixture {
-    app: App,
+    app: Box<App>,
     /// Stands still unless a test advances it.
     clock: Arc<FakeClock>,
     /// Without tools at first.
@@ -213,12 +214,12 @@ impl Fixture {
         }
         let clock = Arc::new(FakeClock::new(SystemClock.now()));
         let mut fixture = Self {
-            app: App::new(Deps {
+            app: Box::new(App::new(Deps {
                 settings,
                 services,
                 clock: clock.clone(),
                 ..Deps::new(&AppDirs::in_profile(dir.path()))
-            }),
+            })),
             clock,
             tools,
             window: window::Id::unique(),

@@ -292,9 +292,9 @@ fn text_is_not_code() {
                     c.into()
                 }
             };
-            message.parts = vec![MessagePart::Text {
-                text: nasty.chars().map(escape).collect(),
-            }];
+            message.parts = vec![MessagePart::text(
+                nasty.chars().map(escape).collect::<String>(),
+            )];
             message.model = Some(nasty.into());
         }
         let mut file = image(nasty);

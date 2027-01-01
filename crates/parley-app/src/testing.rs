@@ -36,6 +36,15 @@ pub async fn first_message<T: Send + 'static>(task: Task<T>) -> (T, Duration) {
 /// An MCP server of the 2025-11-25 protocol with these tools. Each answers with its
 /// name and arguments.
 pub async fn mcp_server(tools: &'static [&'static str]) -> MockServer {
+    mcp_server_with(tools, |_, _| None).await
+}
+
+/// [`mcp_server`] that also has resources and prompts: `answer` gets the method and its
+/// parameters first.
+pub async fn mcp_server_with(
+    tools: &'static [&'static str],
+    answer_first: fn(&str, &Value) -> Option<Value>,
+) -> MockServer {
     let server = MockServer::start().await;
     let answer = move |request: &Request| {
         let Ok(request) = request.body_json::<Value>() else {
@@ -45,7 +54,9 @@ pub async fn mcp_server(tools: &'static [&'static str]) -> MockServer {
             return ResponseTemplate::new(202);
         };
         let params = &request["params"];
-        let result = match request["method"].as_str().unwrap_or_default() {
+        let method = request["method"].as_str().unwrap_or_default();
+        let result = match method {
+            _ if let Some(result) = answer_first(method, params) => result,
             "initialize" => json!({
                 "protocolVersion": "2025-11-25",
                 "capabilities": {"tools": {}},

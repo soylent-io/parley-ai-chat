@@ -6,6 +6,8 @@ mod formula;
 mod header;
 mod markdown;
 mod messages;
+mod prompt_menu;
+mod sheet;
 mod thumbnail;
 mod tool_card;
 mod tools;
@@ -25,7 +27,7 @@ const MAX_WIDTH: f32 = 720.0;
 /// Of the messages, relative to the text size.
 const LINE_HEIGHT: f32 = 1.5;
 
-/// `notices` go over the end of the messages, or over the top of an opened image,
+/// `notices` go over the end of the messages, or over the top of what covers them,
 /// which has its buttons below.
 pub fn view<'a>(
     view: &MainView<'a>,
@@ -46,19 +48,29 @@ pub fn view<'a>(
         composer::view(chat, open, settings, models)
     ];
     let preview = open.preview.as_ref();
-    let (over_messages, over_preview) = match preview {
-        Some(_) => (None, notices),
-        None => (notices, None),
+    let sheet = open.sheet.as_ref();
+    let (over_messages, over_preview) = if chat.is_covered() {
+        (None, notices)
+    } else {
+        (notices, None)
     };
     let chat_view = column![
         header::view(view, open),
         message_list(chat, open, settings, &view.theme, over_messages),
         centered(bottom),
     ];
-    let preview = preview.map(|preview| attachments::preview(open, preview));
+    let sheet = sheet.map(|sheet| sheet::view(chat, open, sheet, settings));
+    let preview = preview.map(attachments::preview);
     let drop_target = chat.is_drop_target.then(attachments::drop_target);
     // Always a stack, so the widgets below keep their state.
-    stack![chat_view, preview, over_preview.map(at_top), drop_target].boxed()
+    stack![
+        chat_view,
+        sheet,
+        preview,
+        over_preview.map(at_top),
+        drop_target
+    ]
+    .boxed()
 }
 
 /// Above or below the messages, as wide as they are.
@@ -105,9 +117,11 @@ fn message_list<'a>(
             .padding([6.0, 14.0])
             .on_press(Message::Chat(Action::JumpToLatest))
     });
-    let over_list = (jump.is_some() || notices.is_some()).then(|| {
+    let menu = chat.menu(open).map(prompt_menu::view);
+    let menu = menu.map(|menu| container(menu).width(Length::Fill.max(MAX_WIDTH)));
+    let over_list = (jump.is_some() || notices.is_some() || menu.is_some()).then(|| {
         at_bottom(
-            column![jump, notices]
+            column![jump, notices, menu]
                 .align_x(Alignment::Center)
                 .spacing(STYLE.spacing),
         )

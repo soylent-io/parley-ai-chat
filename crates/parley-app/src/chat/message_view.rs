@@ -129,7 +129,7 @@ mod tests {
             id: MessageId::generate(),
             session_id: SessionId::generate(),
             role: Role::Assistant,
-            parts: vec![MessagePart::Text { text: text.into() }],
+            parts: vec![MessagePart::text(text)],
             attachments: vec![],
             created_at: 0,
             status,

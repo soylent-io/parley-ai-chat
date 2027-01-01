@@ -36,6 +36,7 @@ async fn main() {
     let server = common::Echo {
         is_old: has("--old") || has("--exit-on-unknown"),
         can_discover: has("--discover"),
+        is_endless: has("--endless"),
         ..Default::default()
     };
     if let Ok(running) = server.serve((stdin, tokio::io::stdout())).await {

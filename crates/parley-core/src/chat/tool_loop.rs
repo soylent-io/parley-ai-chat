@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::domain::{Message, MessagePart, ResultContent, Role, ToolOutcome};
+use crate::domain::{Message, MessagePart, ResourceRef, ResultContent, Role, ToolOutcome};
 use crate::tools::{Approval, ToolDef, ToolSpec};
 
 /// A call to run.
@@ -133,6 +133,7 @@ impl ToolLoop {
         &mut self,
         id: &str,
         content: Vec<ResultContent>,
+        resources: Vec<ResourceRef>,
         is_error: bool,
         tools: &[ToolDef],
     ) -> Option<Progress> {
@@ -146,6 +147,7 @@ impl ToolLoop {
             } else {
                 ToolOutcome::Ok
             },
+            resources,
         };
         Some(self.answered(result, tools))
     }
@@ -269,6 +271,7 @@ fn failed(id: &str, reason: &str, outcome: ToolOutcome) -> MessagePart {
         }],
         is_error: true,
         outcome,
+        resources: vec![],
     }
 }
 
@@ -335,6 +338,7 @@ mod tests {
                 content,
                 is_error,
                 outcome,
+                ..
             } => {
                 assert_eq!(*is_error, *outcome != ToolOutcome::Ok);
                 let [ResultContent::Text { text }] = &content[..] else {
@@ -388,13 +392,13 @@ mod tests {
             assert!(turn.running().is_none());
             // For another call, and results nobody asked for.
             assert_eq!(turn.decide("1", decision, &tools), None);
-            assert_eq!(turn.ran("0", ok("x"), false, &tools), None);
+            assert_eq!(turn.ran("0", ok("x"), vec![], false, &tools), None);
             let allowed = turn.decide("0", decision, &tools).unwrap();
             assert_eq!(allowed.next, run("0", "a"));
             // A second click.
             assert_eq!(turn.decide("0", decision, &tools), None);
             assert_eq!(turn.running().unwrap().id, "0");
-            let next = turn.ran("0", ok("x"), false, &tools).unwrap();
+            let next = turn.ran("0", ok("x"), vec![], false, &tools).unwrap();
             assert_eq!(
                 short(&next.results),
                 results(&[("0", "x", ToolOutcome::Ok)])
@@ -413,7 +417,7 @@ mod tests {
         assert_eq!(short(&denied.results), results(&[DENIED]));
         // The loop goes on.
         assert_eq!(denied.next, run("1", "b"));
-        let last = turn.ran("1", ok("x"), true, &tools).unwrap();
+        let last = turn.ran("1", ok("x"), vec![], true, &tools).unwrap();
         assert_eq!(
             short(&last.results),
             results(&[("1", "x", ToolOutcome::Error)])
@@ -445,7 +449,7 @@ mod tests {
         let mut turn = turn(5);
         let first = turn.step_ended(&step(&["a", "a"]), &tools(&["a"])).unwrap();
         assert_eq!(first.next, run("0", "a"));
-        let second = turn.ran("0", ok("x"), false, &tools(&[])).unwrap();
+        let second = turn.ran("0", ok("x"), vec![], false, &tools(&[])).unwrap();
         assert_eq!(second.next, Next::Ask);
     }
 
@@ -480,10 +484,10 @@ mod tests {
         let tools = tools(&["a"]);
         let mut turn = turn(2);
         turn.step_ended(&step(&["a"]), &tools).unwrap();
-        let first = turn.ran("0", ok("x"), false, &tools).unwrap();
+        let first = turn.ran("0", ok("x"), vec![], false, &tools).unwrap();
         assert_eq!(first.next, Next::Step);
         turn.step_ended(&step(&["a", "a", "b"]), &tools).unwrap();
-        let last = turn.ran("0", ok("x"), false, &tools).unwrap();
+        let last = turn.ran("0", ok("x"), vec![], false, &tools).unwrap();
         assert_eq!(last.next, Next::End);
         assert_eq!(
             short(&last.results),
@@ -528,7 +532,7 @@ mod tests {
             assert_eq!(short(&turn.stop()), expected(first));
             // Nothing that comes later runs.
             assert_eq!(turn.decide("0", Decision::AllowOnce, &tools), None);
-            assert_eq!(turn.ran("0", ok("x"), false, &tools), None);
+            assert_eq!(turn.ran("0", ok("x"), vec![], false, &tools), None);
             assert_eq!(short(&stopped_results(&step(&["a", "b"]))), expected(text));
         }
     }

@@ -17,7 +17,7 @@ fn capable() -> Capabilities {
 }
 
 impl Fixture {
-    async fn with_servers(servers: Vec<McpServer>) -> Self {
+    pub async fn with_servers(servers: Vec<McpServer>) -> Self {
         let mut settings = with_endpoints(&["a"]);
         settings.mcp_servers = servers;
         let secrets = Arc::new(MemorySecretStore::default());
