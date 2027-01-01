@@ -125,6 +125,19 @@ pub fn readable(name: &str) -> String {
     shown
 }
 
+/// `text` with such characters written as `\u{…}`, for what the user has to check.
+pub fn escaped(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() || is_invisible(c) {
+            shown.extend(c.escape_unicode());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
 /// Direction marks and other characters without a width.
 fn is_invisible(c: char) -> bool {
     matches!(c,
@@ -136,6 +149,11 @@ fn is_invisible(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_characters_are_written_out() {
+        assert_eq!(escaped("rm\u{202e} x\ny é"), "rm\\u{202e} x\\u{a}y é");
+    }
 
     #[test]
     fn slugs_are_short_and_unique() {

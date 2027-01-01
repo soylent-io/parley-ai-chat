@@ -176,7 +176,9 @@ mod tests {
 
     #[test]
     fn claude_desktop_config() {
-        let entries = parse_import(CLAUDE_DESKTOP, &["github"]).unwrap();
+        let mut entries = parse_import(CLAUDE_DESKTOP, &["github"]).unwrap();
+        // In the order of the file only with a feature of `serde_json`.
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
         let [files, github, old, remote] = &entries[..] else {
             panic!("{entries:?}");
         };

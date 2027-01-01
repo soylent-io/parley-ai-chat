@@ -138,7 +138,8 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_last_lines_are_kept() {
-        let text: String = (0..300).map(|number| format!("{number}\n")).collect();
+        let text = (0..300).map(|number| number.to_string());
+        let text = text.collect::<Vec<_>>().join("\n") + "\n";
         let output = Output::default();
         let secrets = Secrets::default();
         output.read(&"s".into(), text.as_bytes(), &secrets).await;

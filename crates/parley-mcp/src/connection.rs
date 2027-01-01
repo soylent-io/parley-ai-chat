@@ -329,6 +329,7 @@ fn newest_first() -> ClientLifecycleMode {
     }
 }
 
+#[expect(clippy::result_large_err, reason = "looked at once per start")]
 async fn serve<T, E, A>(
     client: Client,
     transport: T,
@@ -521,17 +522,17 @@ impl Caller {
     fn failed(&self, server: &str, error: &ServiceError) -> ToolError {
         match error {
             error if error.is_authorization_required() => {
-                ToolError::Failed(format!("{}: {AUTH_REQUIRED}", server))
+                ToolError::Failed(format!("{server}: {AUTH_REQUIRED}"))
             }
             ServiceError::Timeout { timeout } => {
                 unknown(&format!("Tool timed out after {} s.", timeout.as_secs()))
             }
             ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
-                unknown(&format!("{} stopped before it answered.", server))
+                unknown(&format!("{server} stopped before it answered."))
             }
             error => {
                 let text = short(&self.secrets.redact(&root(error)));
-                unknown(&format!("{}: {text}.", server))
+                unknown(&format!("{server}: {text}."))
             }
         }
     }

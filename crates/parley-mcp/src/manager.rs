@@ -37,7 +37,7 @@ const RESTARTS: [Duration; 5] = [
     Duration::from_secs(16),
 ];
 /// Older failures do not count.
-const FAILURE_WINDOW: Duration = Duration::from_secs(5 * 60);
+const FAILURE_WINDOW: Duration = Duration::from_mins(5);
 /// After a failure, calls fail at once for this long.
 const CALL_RETRY: Duration = Duration::from_secs(30);
 /// For servers that report changes very often.
@@ -53,7 +53,7 @@ pub enum Event {
     /// A server wrote something. Not sent again until [`Mcp::output`] is read.
     Output(ServerId),
     /// To be kept in the store.
-    Tools(ServerId, ToolCache),
+    Tools(ServerId, Arc<ToolCache>),
     /// The user's choice for a tool of the server with this identity, to be saved.
     Approval {
         server: ServerId,
@@ -96,7 +96,7 @@ struct State {
     /// In the order of the settings.
     entries: Vec<Entry>,
     /// What each server offered last, possibly as another program.
-    caches: HashMap<ServerId, ToolCache>,
+    caches: HashMap<ServerId, Arc<ToolCache>>,
     /// Servers that were removed but may still be stopping.
     stopping: Vec<JoinHandle<()>>,
     snapshots: HashMap<ToolOverrides, Arc<[ToolDef]>>,
@@ -259,13 +259,14 @@ impl Mcp {
     pub fn add_caches(&self, caches: impl IntoIterator<Item = (ServerId, ToolCache)>) {
         let mut state = self.0.state();
         for (id, cache) in caches {
-            state.caches.entry(id).or_insert(cache);
+            state.caches.entry(id).or_insert_with(|| Arc::new(cache));
         }
         state.refresh();
     }
 
-    /// Starts the servers that the user wants to run with the app.
-    pub async fn launch(&self) {
+    /// Starts the servers that the user wants to run with the app. Must be called
+    /// within the runtime.
+    pub fn launch(&self) {
         use parley_core::mcp::StartPolicy;
         let mut state = self.0.state();
         let ids: Vec<ServerId> = state
@@ -325,7 +326,7 @@ impl Mcp {
     }
 
     /// The tools of the server as it is configured now, if they are known.
-    pub fn cache(&self, id: &ServerId) -> Option<ToolCache> {
+    pub fn cache(&self, id: &ServerId) -> Option<Arc<ToolCache>> {
         let mut state = self.0.state();
         let identity = state.entry(id)?.identity.clone();
         let cache = state.caches.get(id);
@@ -343,7 +344,7 @@ impl Mcp {
 
     /// Connects, lists the tools and stops the server again if it did not run. The
     /// error is for the user.
-    pub async fn test(&self, id: &ServerId) -> Result<ToolCache, String> {
+    pub async fn test(&self, id: &ServerId) -> Result<Arc<ToolCache>, String> {
         self.0.confirmed(id, true).await?;
         let result = {
             let mut state = self.0.state();
@@ -679,11 +680,10 @@ impl Inner {
                     continue;
                 }
                 let must_start = match &*entry.status.borrow() {
-                    Status::Stopped => true,
                     Status::Failed { at, error } if at.elapsed() < CALL_RETRY => {
                         return Err(format!("{name} does not run: {error}"));
                     }
-                    Status::Failed { .. } => true,
+                    Status::Stopped | Status::Failed { .. } => true,
                     Status::Running(caller) if !caller.is_gone() => {
                         return Ok((caller.clone(), entry.server.clone()));
                     }
@@ -727,7 +727,7 @@ impl Inner {
         self: &Arc<Self>,
         state: &mut State,
         id: &ServerId,
-        test: Option<oneshot::Sender<Result<ToolCache, String>>>,
+        test: Option<oneshot::Sender<Result<Arc<ToolCache>, String>>>,
     ) {
         if state.is_closed {
             return;
@@ -809,7 +809,7 @@ impl Run {
                 None => return,
                 Some(Err(failure)) => failure,
                 Some(Ok((link, tools))) => {
-                    self.found(tools);
+                    self.found(Arc::new(tools));
                     self.set(Status::Running(link.caller()));
                     match self.watch(link).await {
                         None => return,
@@ -837,10 +837,11 @@ impl Run {
         }
     }
 
-    async fn test(self, result: oneshot::Sender<Result<ToolCache, String>>) {
+    async fn test(self, result: oneshot::Sender<Result<Arc<ToolCache>, String>>) {
         match self.open().await {
             None => {}
             Some(Ok((link, tools))) => {
+                let tools = Arc::new(tools);
                 self.found(tools.clone());
                 link.stop().await;
                 self.set(Status::Stopped);
@@ -895,7 +896,7 @@ impl Run {
                     tokio::time::sleep(LIST_PAUSE).await;
                     timeout(START_TIMEOUT, link.tools()).await
                 } => match listed {
-                    Ok(Ok(tools)) => self.found(tools),
+                    Ok(Ok(tools)) => self.found(Arc::new(tools)),
                     Ok(Err(failure)) => {
                         let (server, error) = (&self.server.id, failure.text);
                         tracing::warn!(target: "mcp", %server, %error, "cannot update the tools");
@@ -910,7 +911,7 @@ impl Run {
         Some(Failure::passing("The server stopped unexpectedly"))
     }
 
-    fn found(&self, tools: ToolCache) {
+    fn found(&self, tools: Arc<ToolCache>) {
         let mut state = self.inner.state();
         let is_current = |entry: &mut Entry| entry.identity == self.identity;
         if !state.entry(&self.server.id).is_some_and(is_current) {

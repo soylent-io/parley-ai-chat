@@ -1,5 +1,7 @@
 //! What a tool gave, as content for a chat.
 
+use std::fmt::Write as _;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use parley_core::tools::{ToolContent, ToolOutput};
@@ -102,7 +104,7 @@ fn truncated(content: Vec<ToolContent>) -> Vec<ToolContent> {
     if left_out > 0
         && let Some(ToolContent::Text(text)) = last_text.and_then(|last| kept.get_mut(last))
     {
-        text.push_str(&format!("\n[Truncated: {left_out} more characters]"));
+        let _ = write!(text, "\n[Truncated: {left_out} more characters]");
     }
     kept
 }

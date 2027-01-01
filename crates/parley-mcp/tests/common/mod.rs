@@ -35,6 +35,7 @@ fn object(value: Value) -> Arc<JsonObject> {
     Arc::new(serde_json::from_value(value).expect("an object"))
 }
 
+#[expect(clippy::unused_async_trait_impl, reason = "reads better")]
 impl ServerHandler for Echo {
     fn get_info(&self) -> ServerConfig {
         let capabilities = ServerCapabilities::builder()
@@ -116,8 +117,8 @@ impl ServerHandler for Echo {
         let answer = match request.name.as_ref() {
             "echo" => text("text"),
             "fail" => {
-                let content = vec![ContentBlock::text("it failed")];
-                return Ok(CallToolResult::error(content).into());
+                let text = vec![ContentBlock::text("it failed")];
+                return Ok(CallToolResult::error(text).into());
             }
             "refuse" => return Err(ErrorData::invalid_params("bad arguments", None)),
             "sleep" => {

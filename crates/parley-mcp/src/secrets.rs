@@ -27,6 +27,11 @@ impl Secrets {
         self.0.expose().get(name).map(String::as_str)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        let values = self.0.expose().iter();
+        values.map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.expose().is_empty()
     }

@@ -163,7 +163,7 @@ impl Default for ToolSetting {
 impl McpServer {
     pub const DEFAULT_TIMEOUT_S: u32 = 120;
     /// However much progress it reports.
-    pub const MAX_CALL_TIME: Duration = Duration::from_secs(30 * 60);
+    pub const MAX_CALL_TIME: Duration = Duration::from_mins(30);
 
     /// With the defaults.
     pub fn new(name: impl Into<String>, transport: Transport) -> Self {

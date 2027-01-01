@@ -223,13 +223,13 @@ async fn only_some_servers_start_with_the_app() {
         disabled,
     ];
     mcp.configure(&servers);
-    mcp.launch().await;
+    mcp.launch();
     settle().await;
     let started = world.starts.lock().unwrap().clone();
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].0, "b".into());
     // Nobody is asked at launch.
-    assert!(mcp.pending().is_empty());
+    assert_eq!(mcp.pending(), []);
 }
 
 #[tokio::test(start_paused = true)]
@@ -335,7 +335,7 @@ async fn commands_wait_for_the_user() {
     assert!(!mcp.answer(&files.id, "other", true));
     assert!(mcp.answer(&files.id, &files.identity(), true));
     waiting.await.unwrap();
-    assert!(mcp.pending().is_empty());
+    assert_eq!(mcp.pending(), []);
     assert_eq!(names(&mcp, &chat()).len(), 2);
 
     // Another command is asked for again.
@@ -379,7 +379,7 @@ async fn refused_and_abandoned_questions() {
     assert_eq!(mcp.pending().len(), 1);
     stopped.abort();
     settle().await;
-    assert!(mcp.pending().is_empty());
+    assert_eq!(mcp.pending(), []);
 
     let testing = tokio::spawn({
         let (mcp, id) = (mcp.clone(), files.id.clone());
@@ -524,7 +524,7 @@ fn chats_choose_their_tools() {
     assert_eq!(names(&mcp, &all), expected);
     let mut none = chat();
     none.set_server(&files, false);
-    assert!(names(&mcp, &none).is_empty());
+    assert_eq!(names(&mcp, &none), [""; 0]);
 
     // Added later: older chats have it too.
     let later = server("later");
@@ -566,7 +566,10 @@ fn an_approval_is_for_one_program() {
     // Its tools are not known, as they are another program's.
     assert!(mcp.tools(&chat()).is_empty());
     let other = cache(edited.identity(), &["a"]);
-    mcp.0.state().caches.insert(edited.id.clone(), other);
+    mcp.0
+        .state()
+        .caches
+        .insert(edited.id.clone(), Arc::new(other));
     mcp.0.state().refresh();
     assert_eq!(approvals(&mcp), [Approval::Ask]);
     assert_ne!(mcp.tools(&chat())[0].origin, origin);

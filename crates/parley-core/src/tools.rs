@@ -127,23 +127,6 @@ pub trait ToolRegistry: Send + Sync {
     fn set_approval(&self, name: &str, approval: Approval);
 }
 
-/// Offers nothing.
-#[derive(Debug, Default)]
-pub struct NoTools;
-
-#[async_trait::async_trait]
-impl ToolRegistry for NoTools {
-    fn tools(&self, _chat: &ToolOverrides) -> Arc<[ToolDef]> {
-        Arc::default()
-    }
-
-    async fn call(&self, _: SessionId, name: &str, _: Value) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed(format!("Unknown tool {name}")))
-    }
-
-    fn set_approval(&self, _name: &str, _approval: Approval) {}
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub use fake::{Answer, FakeToolRegistry};
 
