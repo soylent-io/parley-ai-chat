@@ -64,7 +64,7 @@ A prompt may ask for values first. Then Parley shows what the server wrote; noth
 - **Insert** puts a single message into the message field, where you can change it.
 - **Insert messages** adds a whole conversation to the chat. The model answers if the last message is yours.
 
-Read it before you insert it: the text comes from the server and counts as your own words.
+Read it before you insert it: the text comes from the server and counts as your own words. A prompt can have at most 100 messages and 250 KB of text.
 
 Not supported yet: resources and prompts for which the server asks you something in between.
 

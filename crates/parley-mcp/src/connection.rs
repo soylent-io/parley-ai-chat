@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -19,12 +20,13 @@ use rmcp::model::{
     CancelledNotificationParam, ClientCapabilities, ClientConfig, ClientRequest,
     CompleteRequestParams, CompletionContext, ErrorCode, GetPromptRequestParams, GetPromptResponse,
     Implementation, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
-    ReadResourceResponse, Reference, RequestId, ServerNotification, ServerResult,
-    SubscriptionFilter,
+    ReadResourceResponse, Reference, RequestId, ServerCapabilities, ServerNotification,
+    ServerResult, SubscriptionFilter,
 };
 use rmcp::service::{
-    ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _, NotificationContext, Peer,
-    PeerRequestOptions, RunningService, RunningServiceCancellationToken, ServiceError,
+    ClientCacheConfig, ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _,
+    NotificationContext, Peer, PeerRequestOptions, RunningService, RunningServiceCancellationToken,
+    ServiceError,
 };
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransportConfig, StreamableHttpError,
@@ -159,8 +161,15 @@ impl<T> Known<T> {
         *self.cell() = Arc::default();
     }
 
-    /// The known ones, or what `list` gives.
-    async fn get(&self, list: impl Future<Output = Result<T, String>>) -> Result<Arc<T>, String> {
+    /// The known ones, or what `list` gives. `is_told`: of changes.
+    async fn get(
+        &self,
+        is_told: bool,
+        list: impl Future<Output = Result<T, String>>,
+    ) -> Result<Arc<T>, String> {
+        if !is_told {
+            self.clear();
+        }
         let cell = self.cell().clone();
         let listed = cell.get_or_try_init(|| async { Ok(Arc::new(list.await?)) });
         listed.await.cloned()
@@ -170,6 +179,8 @@ impl<T> Known<T> {
 /// Filled when the user looks at them.
 #[derive(Default)]
 struct Lists {
+    /// The server refused to tell of changes.
+    is_untold: AtomicBool,
     resources: Known<Resources>,
     prompts: Known<Listed<Prompt>>,
 }
@@ -309,6 +320,9 @@ impl Connection {
             server: server.id.clone(),
             lists: client.lists.clone(),
         };
+        // Its old answers would look like the current ones.
+        let uncached = ClientCacheConfig::disabled();
+        caller.peer.set_response_cache_config(uncached).await;
         let ended = CancellationToken::new();
         let on_end = ended.clone().drop_guard();
         let info = caller.peer.peer_info();
@@ -445,6 +459,7 @@ async fn listen(peer: Peer<RoleClient>, client: Client) {
             Err(error) => {
                 tracing::debug!(target: "mcp", %error, "no news of changed lists");
                 if matches!(error, ServiceError::McpError(_)) {
+                    client.lists.is_untold.store(true, Ordering::Relaxed);
                     return;
                 }
             }
@@ -754,7 +769,8 @@ impl Call for Caller {
             })
         };
         let listed = Box::pin(self.answer(listed, limit));
-        self.lists.resources.get(listed).await
+        let is_told = self.is_told(|of| of.resources.as_ref()?.list_changed);
+        self.lists.resources.get(is_told, listed).await
     }
 
     async fn prompts(&self, limit: Duration) -> Result<Arc<Listed<Prompt>>, String> {
@@ -772,7 +788,8 @@ impl Call for Caller {
             Ok(prompts.await?.map(Into::into))
         };
         let prompts = Box::pin(self.answer(prompts, limit));
-        self.lists.prompts.get(prompts).await
+        let is_told = self.is_told(|of| of.prompts.as_ref()?.list_changed);
+        self.lists.prompts.get(is_told, prompts).await
     }
 
     async fn complete(&self, what: Completion, limit: Duration) -> Result<Vec<String>, String> {
@@ -866,6 +883,13 @@ where
 }
 
 impl Caller {
+    /// Of changes of a list: otherwise it is asked for each time.
+    fn is_told(&self, tells: impl Fn(&ServerCapabilities) -> Option<bool>) -> bool {
+        let info = self.peer.peer_info();
+        info.is_some_and(|info| tells(&info.capabilities) == Some(true))
+            && !self.lists.is_untold.load(Ordering::Relaxed)
+    }
+
     /// Of an error.
     fn shown(&self, text: &str) -> String {
         short(&self.secrets.redact(text))

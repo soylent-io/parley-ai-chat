@@ -239,6 +239,23 @@ async fn resources_and_prompts_are_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nothing_outdated_is_used() {
+    let server = stdio(&["--silent"]);
+    let id = &server.id;
+    let (mcp, _events) = mcp(&server, &[]);
+    for (count, has_grown) in [(3, "false"), (4, "true")] {
+        let resources = mcp.resources(id).await.unwrap();
+        assert_eq!(resources.resources.items.len(), count);
+        assert_eq!(mcp.prompts(id).await.unwrap().items.len(), count + 2);
+        let read = mcp.read(id, "memo://grown".into(), "grown").await.unwrap();
+        let expected = Data::Text(has_grown.into());
+        assert_eq!(read[0].as_ref().unwrap().data, expected);
+        assert_eq!(text(call(&mcp, "grow", json!({})).await), "grown");
+    }
+    mcp.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn endless_lists_are_cut() {
     let server = stdio(&["--endless"]);
     let (mcp, _events) = mcp(&server, &[]);

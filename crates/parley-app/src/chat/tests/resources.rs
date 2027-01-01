@@ -27,6 +27,10 @@ fn answer(method: &str, params: &Value) -> Option<Value> {
         let data = encoded_png();
         json!({"role": "user", "content": {"type": "image", "data": data, "mimeType": "image/png"}})
     };
+    let gone = || {
+        let link = json!({"type": "resource_link", "uri": "file:///gone", "name": "gone"});
+        json!({"role": "user", "content": link})
+    };
     Some(match method {
         "initialize" => json!({
             "protocolVersion": "2025-11-25",
@@ -72,6 +76,9 @@ fn answer(method: &str, params: &Value) -> Option<Value> {
             {"name": "talk"},
             {"name": "prefill"},
             {"name": "picture"},
+            {"name": "gaps"},
+            {"name": "gone"},
+            {"name": "huge"},
         ]}),
         "prompts/get" => {
             let messages = match params["name"].as_str()? {
@@ -83,6 +90,9 @@ fn answer(method: &str, params: &Value) -> Option<Value> {
                     text("user", "Again"),
                 ]),
                 "prefill" => json!([text("user", "Count"), text("assistant", "One,")]),
+                "gaps" => json!([text("user", "Look"), text("assistant", "Where?"), gone()]),
+                "gone" => json!([gone()]),
+                "huge" => json!([text("user", &"x".repeat(250_001))]),
                 _ => json!([image()]),
             };
             json!({ "messages": messages })
@@ -400,7 +410,7 @@ async fn the_menu_lists_prompts() {
     f.type_keys("/");
     assert_eq!(f.rows(), ["start Files"]);
     f.press_button("Start Files to load prompts");
-    f.until(|f| f.rows().len() == 4).await;
+    f.until(|f| f.rows().len() == 7).await;
     f.type_keys("rev");
     assert_eq!(f.rows(), ["review"]);
     assert!(f.finds("Review code") && f.finds("files:review"));
@@ -414,7 +424,7 @@ async fn the_menu_lists_prompts() {
     // Only in an empty field.
     f.clear_text();
     f.type_keys("/");
-    f.until(|f| f.rows().len() == 4).await;
+    f.until(|f| f.rows().len() == 7).await;
     f.press_and_send(Named::ArrowDown);
     f.act(sheet(SheetAction::StepMenu(Direction::Next)));
     f.act(sheet(SheetAction::StepMenu(Direction::Previous)));
@@ -432,7 +442,7 @@ async fn one_message_goes_into_the_composer() {
     let (mut f, _server) = Fixture::with_context().await;
     f.type_keys("/");
     f.press_button("Start Files to load prompts");
-    f.until(|f| f.rows().len() == 4).await;
+    f.until(|f| f.rows().len() == 7).await;
     f.press_button("files:review");
     assert!(!f.app.chat().has_unsent());
     assert!(f.open().composer.is_empty());
@@ -503,6 +513,56 @@ async fn a_last_answer_is_not_answered() {
     assert!(f.effects.contains(&Effect::FocusComposer));
     f.assert_stored().await;
     f.until(|f| f.title() == Some("Count")).await;
+}
+
+#[tokio::test]
+async fn messages_without_content_are_left_out() {
+    let (mut f, _server) = Fixture::with_context().await;
+    f.review("gaps").await;
+    let Some(Sheet::Review(review)) = &f.open().sheet else {
+        panic!("no review");
+    };
+    assert!(
+        review.errors[0].starts_with("gone: "),
+        "{:?}",
+        review.errors
+    );
+    f.press_button("Insert messages");
+    f.until(|f| f.open().sheet.is_none()).await;
+    assert_eq!(f.texts(), ["Look", "Where?"]);
+
+    // Nothing is left.
+    for (prompt, expected) in [
+        ("gone", "gone: "),
+        ("huge", "The prompt has more than 250 KB of text."),
+    ] {
+        f.type_keys("/");
+        f.until(|f| f.rows().len() == 7).await;
+        // The menu would have to scroll.
+        f.type_keys(prompt);
+        f.press_button(&format!("files:{prompt}"));
+        let error = |f: &Fixture| match &f.open().sheet {
+            Some(Sheet::Prompt(prompt)) => prompt.form.error.clone(),
+            _ => None,
+        };
+        f.until(|f| error(f).is_some()).await;
+        assert!(error(&f).unwrap().starts_with(expected), "{:?}", error(&f));
+        f.act(sheet(SheetAction::Close));
+    }
+}
+
+#[tokio::test]
+async fn texts_are_sent_while_prompts_load() {
+    let (mut f, _server) = Fixture::with_context().await;
+    f.type_keys("/");
+    f.press_button("Start Files to load prompts");
+    f.type_keys("etc");
+    assert!(f.app.chat().menu(f.open()).is_some());
+    f.type_keys(" is full");
+    assert!(f.app.chat().menu(f.open()).is_none());
+    f.press_and_send(Named::Enter);
+    f.requested().await;
+    assert_eq!(f.texts()[0], "/etc is full");
 }
 
 #[tokio::test]

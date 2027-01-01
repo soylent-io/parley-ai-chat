@@ -172,6 +172,14 @@ struct Used {
 }
 
 impl Used {
+    fn new((caller, server): (Arc<dyn Call>, McpServer)) -> Self {
+        Self {
+            caller,
+            limit: server.timeout(),
+            name: server.name,
+        }
+    }
+
     /// The result with the server's name in its error.
     fn named<T>(&self, result: Result<T, String>) -> Result<T, String> {
         result.map_err(|error| format!("{}: {error}", self.name))
@@ -409,12 +417,12 @@ impl Mcp {
     /// Like the following, starts the server if necessary, which may ask the user;
     /// the error is for them.
     pub async fn resources(&self, id: &ServerId) -> Result<Arc<Resources>, String> {
-        let used = self.used(id).await?;
+        let used = self.asked(id).await?;
         used.named(used.caller.resources(used.limit).await)
     }
 
     pub async fn prompts(&self, id: &ServerId) -> Result<Arc<Listed<Prompt>>, String> {
-        let used = self.used(id).await?;
+        let used = self.asked(id).await?;
         used.named(used.caller.prompts(used.limit).await)
     }
 
@@ -446,12 +454,14 @@ impl Mcp {
     }
 
     async fn used(&self, id: &ServerId) -> Result<Used, String> {
-        let (caller, server) = self.0.ready(id, None, CALL_START_LIMIT).await?;
-        Ok(Used {
-            caller,
-            limit: server.timeout(),
-            name: server.name,
-        })
+        let ready = self.0.ready(id, None, CALL_START_LIMIT, CALL_RETRY);
+        ready.await.map(Used::new)
+    }
+
+    /// The user wants it to start, also right after a failure.
+    async fn asked(&self, id: &ServerId) -> Result<Used, String> {
+        let ready = self.0.ready(id, None, CALL_START_LIMIT, Duration::ZERO);
+        ready.await.map(Used::new)
     }
 
     /// The tools of the server as it is configured now, if they are known.
@@ -566,7 +576,7 @@ impl ToolRegistry for Mcp {
     async fn prepare(&self, chat: &ToolOverrides) {
         let unknown = self.0.state().unknown(chat);
         let started = unknown.iter().map(async |id| {
-            if let Err(error) = self.0.ready(id, None, PREPARE_LIMIT).await {
+            if let Err(error) = self.0.ready(id, None, PREPARE_LIMIT, CALL_RETRY).await {
                 tracing::warn!(target: "mcp", server = %id, %error, "no tools");
             }
         });
@@ -583,8 +593,10 @@ impl ToolRegistry for Mcp {
         let offered = self.0.state().offered(name, origin);
         let (id, tool, identity) = offered
             .ok_or_else(|| ToolError::Failed(format!("Not run: {name} was changed or removed")))?;
-        let ready = self.0.ready(&id, Some(&identity), CALL_START_LIMIT).await;
-        let (caller, server) = ready.map_err(ToolError::Failed)?;
+        let ready = self
+            .0
+            .ready(&id, Some(&identity), CALL_START_LIMIT, CALL_RETRY);
+        let (caller, server) = ready.await.map_err(ToolError::Failed)?;
         caller
             .call(&server.name, tool, input, server.timeout())
             .await
@@ -807,12 +819,14 @@ impl Inner {
         }
     }
 
-    /// Starts the server if necessary. `identity`: it must still be this one.
+    /// Starts the server if necessary. `identity`: it must still be this one. `pause`:
+    /// for this long after a failure it is not tried again.
     async fn ready(
         self: &Arc<Self>,
         id: &ServerId,
         identity: Option<&str>,
         limit: Duration,
+        pause: Duration,
     ) -> Result<(Arc<dyn Call>, McpServer), String> {
         let check = |entry: &Entry| {
             entry.is_on()?;
@@ -833,7 +847,7 @@ impl Inner {
                     continue;
                 }
                 let must_start = match &*entry.status.borrow() {
-                    Status::Failed { at, error } if at.elapsed() < CALL_RETRY => {
+                    Status::Failed { at, error } if at.elapsed() < pause => {
                         return Err(format!("{name} does not run: {error}"));
                     }
                     Status::Stopped | Status::Failed { .. } => true,

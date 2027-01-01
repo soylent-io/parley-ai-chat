@@ -11,9 +11,9 @@ use rmcp::model::{
     GetPromptResponse, GetPromptResult, Implementation, InputRequiredResult, JsonObject,
     ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
     PaginatedRequestParams, ProgressNotificationParam, Prompt, PromptArgument, PromptMessage,
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-    ResourceContents, ResourceTemplate, Role, ServerCapabilities, ServerConfig, SubscriptionFilter,
-    Tool, ToolAnnotations,
+    PromptsCapability, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ResourcesCapability, Role,
+    ServerCapabilities, ServerConfig, SubscriptionFilter, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, SubscriptionContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 #[derive(Clone, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "flags of the command line")]
 pub struct Echo {
     /// Only protocol versions before 2026-07-28.
     pub is_old: bool,
@@ -28,6 +29,8 @@ pub struct Echo {
     pub can_discover: bool,
     /// Each page of its resources has a next one.
     pub is_endless: bool,
+    /// It does not tell of new resources and prompts, and its answers may be kept.
+    pub is_silent: bool,
     pub state: Arc<State>,
 }
 
@@ -37,6 +40,12 @@ pub struct State {
     grown: Notify,
 }
 
+impl Echo {
+    fn ttl_ms(&self) -> Option<u64> {
+        self.is_silent.then_some(60_000)
+    }
+}
+
 fn object(value: Value) -> Arc<JsonObject> {
     Arc::new(serde_json::from_value(value).expect("an object"))
 }
@@ -44,7 +53,7 @@ fn object(value: Value) -> Arc<JsonObject> {
 #[expect(clippy::unused_async_trait_impl, reason = "reads better")]
 impl ServerHandler for Echo {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder()
+        let mut capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_tool_list_changed()
             .enable_resources()
@@ -53,6 +62,10 @@ impl ServerHandler for Echo {
             .enable_prompts_list_changed()
             .enable_completions()
             .build();
+        if self.is_silent {
+            capabilities.resources = Some(ResourcesCapability::default());
+            capabilities.prompts = Some(PromptsCapability::default());
+        }
         ServerConfig::new(capabilities).with_server_info(Implementation::new("echo", "1.2"))
     }
 
@@ -219,6 +232,7 @@ impl ServerHandler for Echo {
         }
         let mut result = ListResourcesResult::with_all_items(resources);
         result.next_cursor = self.is_endless.then(|| "more".into());
+        result.ttl_ms = self.ttl_ms();
         Ok(result)
     }
 
@@ -246,10 +260,16 @@ impl ServerHandler for Echo {
                 vec![ResourceContents::blob(LOGO, &uri).with_mime_type("image/png")]
             }
             "file:///locked" => return Ok(needs_input().into()),
+            "memo://grown" => {
+                let has_grown = self.state.has_grown.load(Ordering::SeqCst);
+                vec![ResourceContents::text(has_grown.to_string(), &uri)]
+            }
             _ if uri.starts_with("memo://") => vec![ResourceContents::text(&uri, &uri)],
             _ => return Err(ErrorData::resource_not_found("no such resource", None)),
         };
-        Ok(ReadResourceResult::new(contents).into())
+        let mut result = ReadResourceResult::new(contents);
+        result.ttl_ms = self.ttl_ms();
+        Ok(result.into())
     }
 
     async fn list_prompts(

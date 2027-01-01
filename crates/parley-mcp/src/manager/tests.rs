@@ -302,15 +302,26 @@ async fn a_crash_loop_ends() {
     mcp.add_caches([(files.id.clone(), cache(files.identity(), &["a"]))]);
     let error = Err("files does not run: no luck".into());
     assert_eq!(call(&mcp, "files__a").await, error);
+    assert_eq!(
+        mcp.read(&files.id, "x:".into(), "x").await,
+        error.map(|_| vec![])
+    );
     assert_eq!(world.starts(), 6);
-    tokio::time::sleep(CALL_RETRY).await;
-    assert!(call(&mcp, "files__a").await.is_ok());
+    // Not if the user asks.
+    assert_eq!(mcp.prompts(&files.id).await, Err("files: broken".into()));
+    assert_eq!(world.starts(), 7);
 
     // Restart does not wait.
-    world.fail(1, &Failure::permanent("gone"));
-    mcp.restart(&files.id).await.unwrap();
-    settle().await;
-    assert_eq!(mcp.status(&files.id), ServerStatus::Failed("gone".into()));
+    let fail = async || {
+        world.fail(1, &Failure::permanent("gone"));
+        mcp.restart(&files.id).await.unwrap();
+        settle().await;
+        assert_eq!(mcp.status(&files.id), ServerStatus::Failed("gone".into()));
+    };
+    fail().await;
+    tokio::time::sleep(CALL_RETRY).await;
+    assert!(call(&mcp, "files__a").await.is_ok());
+    fail().await;
     mcp.restart(&files.id).await.unwrap();
     settle().await;
     assert_eq!(mcp.status(&files.id), ServerStatus::Running);

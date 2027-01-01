@@ -32,8 +32,8 @@ Resources and prompts follow the session's server enablement only (change 18 ove
 - Chips in history show the server name and URI; a server removed later shows its id and "(removed)".
 
 ### Context picker (resources)
-- Composer button "Add context" (next to change 9's +), there once an MCP server is set up, disabled when the session has no enabled server that may have resources (known only while it runs). Opens a sheet: server list (status from change 18) → resources (title or name, URI, media type, size) with a filter field, then a "Templates" section. Opening a stopped server starts it (change 18's command confirmation applies).
-- Lists are fetched when a server is chosen and kept with its connection, so they end with it; cleared on list-changed. Own paging with a 10-page cap, because `list_all_*_with_max_pages` fails instead of returning what it has; more → "Showing first N".
+- Composer button "Add context" (next to change 9's +), there once an MCP server is set up, disabled when the session has no enabled server that may have resources (known only while it runs). Opens a sheet: server list (status from change 18) → resources (title or name, URI, media type, size) with a filter field, then a "Templates" section. Opening a stopped server starts it (change 18's command confirmation applies), also within the 30 s after a failure in which tool calls fail at once.
+- Lists are fetched when a server is chosen and kept with its connection, so they end with it; cleared on list-changed. A server that does not report changes is asked each time. `rmcp`'s own response cache is off: it would answer a repeated read with old contents, also when the server is gone. Own paging with a 10-page cap, because `list_all_*_with_max_pages` fails instead of returning what it has; more → "Showing first N".
 - Template: a form with one field per template variable (`iri-string` `variables()`); while typing, `complete_resource_argument` (only when the server declares `completions`) debounced 250 ms, with earlier fields as `context.arguments`; suggestions in a drop-down. Expansion with `iri-string`; an invalid template is shown as an error and not offered.
 - A server that runs is chosen at once; a stopped one only by the user's click.
 - Choosing a resource or a filled template closes the sheet and reads it immediately; the contents become composer chips (a read may return several contents, one chip each).
@@ -56,6 +56,8 @@ Change 18 maps `resource_link` and embedded resources to text for the model. Thi
 
 ### Prompt result: review, then composer or messages
 After `prompts/get`, a review sheet shows the messages (role, text, chips for images and resources). The user chooses:
+Messages with neither text nor files (e.g. a link that cannot be read) are left out, as providers refuse them; the sheet says what is missing. At most 100 messages and 250 KB of text, else the prompt is refused: the user has to read all of it.
+
 - **Single user message** (most prompts): **Insert** puts its text into the composer and its images/resources as chips; the user edits and sends normally.
 - **Several messages or assistant messages:** images and resources in assistant messages become text, since only user messages have attachments. **Insert messages** stores them as messages in the session in the given order (text parts with `source: McpPrompt`, assistant messages without model), then, when the last one is a user message, starts a reply (all in the transaction of `begin_turn`; if the model does not accept an image the sheet comes back); when it is an assistant message, the composer is focused and nothing is sent (a trailing assistant message would be a prefill, which some models reject).
 

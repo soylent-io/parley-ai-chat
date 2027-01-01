@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use iri_string::spec::IriSpec;
+use iri_string::spec::UriSpec;
 use iri_string::template::UriTemplateStr;
 use iri_string::template::simple_context::SimpleContext;
 use parley_core::attachment::{Data, Item, wrapped_resource};
@@ -136,7 +136,7 @@ impl Template {
                 context.insert(name, value);
             }
         }
-        let expanded = parsed(&self.uri)?.expand::<IriSpec, _>(&context);
+        let expanded = parsed(&self.uri)?.expand::<UriSpec, _>(&context);
         let uri = expanded.map_err(|error| format!("The template cannot be filled: {error}"))?;
         Ok(uri.to_string())
     }
@@ -376,6 +376,7 @@ mod tests {
             ("path", "b/c"),
             ("q", "1&2"),
             ("empty", ""),
+            ("city", "Zürich"),
             ("ü", "never used"),
         ];
         for (uri, variables, expected) in [
@@ -392,6 +393,7 @@ mod tests {
             ),
             ("x://{a:1}{?q*}", &["a!", "q"], "x://x?q=1%262"),
             ("x://plain", &[], "x://plain"),
+            ("x://{city}", &["city!"], "x://Z%C3%BCrich"),
         ] {
             let template = template(uri);
             let found = template.variables.clone().unwrap().into_iter();

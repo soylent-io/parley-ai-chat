@@ -29,6 +29,10 @@ const COMPLETE_AFTER: Duration = Duration::from_millis(250);
 const MAX_SUGGESTED: usize = 8;
 /// The text finds the others.
 const MAX_ROWS: usize = 200;
+/// Of a prompt; the user has to read all of it.
+const MAX_MESSAGES: usize = 100;
+/// Of all its texts together, in bytes.
+const MAX_TEXT: usize = 250_000;
 /// So many linked resources of a prompt are read at once.
 const READERS: usize = 4;
 
@@ -378,13 +382,13 @@ impl MenuView {
                     let room = MAX_ROWS - view.rows.len();
                     view.rows.extend(matching.take(room));
                 }
+                // With a space it is no longer the name of a prompt.
+                None | Some(None | Some(Err(_))) if text.contains(char::is_whitespace) => {}
                 Some(None) => {
                     view.is_loading = true;
                     view.notes
                         .push(format!("Loading the prompts of {}…", server.name));
                 }
-                // With a space it is no longer the name of a prompt.
-                _ if text.contains(char::is_whitespace) => {}
                 Some(Some(Err(error))) => starts.push(Row::Start(server, Some(error.clone()))),
                 None => starts.push(Row::Start(server, None)),
             }
@@ -986,21 +990,43 @@ async fn run_prompt(
     mcp: &Mcp,
 ) -> Result<Review, String> {
     let given = mcp.prompt(&server, name.clone(), arguments).await?;
-    if given.is_empty() {
-        return Err("The prompt has no messages.".into());
-    }
+    check_size(&given)?;
     let reviewed = given
         .into_iter()
         .map(|message| reviewed(&server, message, store, mcp));
     let reviewed: Vec<_> = stream::iter(reviewed).buffered(READERS).collect().await;
-    let (messages, errors): (Vec<_>, Vec<_>) = reviewed.into_iter().unzip();
+    let (mut messages, errors): (Vec<_>, Vec<_>) = reviewed.into_iter().unzip();
+    let errors = errors.concat();
+    // Providers refuse messages without content.
+    messages.retain(|message| !message.text.trim().is_empty() || !message.files.is_empty());
+    if messages.is_empty() {
+        let is_known = !errors.is_empty();
+        let reason = is_known.then(|| errors.join("\n"));
+        return Err(reason.unwrap_or_else(|| "The prompt is empty.".into()));
+    }
     Ok(Review {
         server,
         name,
         messages,
-        errors: errors.concat(),
+        errors,
         storing: None,
     })
+}
+
+/// The server may send anything.
+fn check_size(given: &[PromptMessage]) -> Result<(), String> {
+    if given.len() > MAX_MESSAGES {
+        return Err(format!("The prompt has more than {MAX_MESSAGES} messages."));
+    }
+    let texts = given.iter().map(|message| match &message.content {
+        PromptContent::Text(text) => text.len(),
+        PromptContent::Item(_) | PromptContent::Link(_) => 0,
+    });
+    if texts.sum::<usize>() > MAX_TEXT {
+        let max = MAX_TEXT / 1000;
+        return Err(format!("The prompt has more than {max} KB of text."));
+    }
+    Ok(())
 }
 
 /// With what is missing.
