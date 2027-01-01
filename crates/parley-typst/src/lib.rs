@@ -17,6 +17,11 @@ fn forget() {
     typst::comemo::evict(0);
 }
 
+/// The same, but not what was used since the last time.
+fn forget_unused() {
+    typst::comemo::evict(1);
+}
+
 /// Runs a job that converts formulas or compiles, on a thread with enough stack,
 /// and frees what Typst remembers of it. `None` if it panicked.
 pub fn run<T: Send>(job: impl FnOnce() -> T + Send) -> Option<T> {

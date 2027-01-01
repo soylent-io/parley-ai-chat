@@ -29,12 +29,12 @@ LaTeX in replies is shown as math.
 | `$$\frac{a}{b}$$` or `\[\frac{a}{b}\]` | a typeset formula of its own |
 | `$x^2 \le \alpha$` or `\(x^2 \le \alpha\)` | text in italics: *x² ≤ α* |
 | `$\begin{pmatrix} a \end{pmatrix}$` | its source, as text cannot show it |
-| "It costs $5 and $10", `` `$HOME` `` | as it is: prices and code are not math |
+| "It costs $5 and $10", "Joe's ($$)", `` `$HOME` `` | as it is: prices and code are not math |
 
 - A formula in a heading, a table or bold text is always shown as text.
 - While a formula is being written, its source is shown. A source with a **!** is that of a formula Parley cannot typeset; keep the mouse on the **!** to see why. Macros (`\newcommand`) are not supported.
 - A wide formula scrolls sideways.
-- **Copy LaTeX** beside a formula copies its source; the button shows while the mouse is over the formula. Selected formulas are copied as their source, too.
+- **Copy LaTeX** beside a formula copies its source; the button shows while the mouse is over the formula. Selected formulas are copied as their source with the delimiters, also those that cannot be typeset.
 - Formulas in your own messages and in the model's thoughts are shown as typed.
 
 ## Edit and regenerate

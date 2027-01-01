@@ -73,6 +73,7 @@ pub struct Text<'a, Message> {
     wrapping: Wrapping,
     color: Option<fn(&Theme) -> Color>,
     role: Role,
+    copied: Option<&'a str>,
     on_link: Option<fn(Uri) -> Message>,
 }
 
@@ -86,6 +87,7 @@ impl<'a, Message> Text<'a, Message> {
             wrapping: Wrapping::default(),
             color: None,
             role: Role::Block,
+            copied: None,
             on_link: None,
         }
     }
@@ -139,6 +141,14 @@ impl<'a, Message> Text<'a, Message> {
         Self { role, ..self }
     }
 
+    /// What is copied if all of it is selected.
+    pub fn copied_as(self, copied: &'a str) -> Self {
+        Self {
+            copied: Some(copied),
+            ..self
+        }
+    }
+
     fn spans(&self) -> &[Span<'a, Uri>] {
         (*self.spans).as_ref()
     }
@@ -155,6 +165,8 @@ struct TextState {
     hovered: Option<usize>,
     pressed: Option<usize>,
     selected: Option<(Cursor, Cursor)>,
+    /// What is copied if all of it is selected, if not the text.
+    copied: Option<String>,
     /// It is a [`Picture`] and not a text.
     picture: Option<PictureState>,
 }
@@ -247,6 +259,13 @@ impl TextState {
         if let Some(picture) = &self.picture {
             return Some(picture.text.clone());
         }
+        let place = |at: Cursor| (at.line, at.index);
+        if let Some(copied) = &self.copied
+            && place(start) == (0, 0)
+            && place(end) == place(self.end())
+        {
+            return Some(copied.clone());
+        }
         let lines = self.paragraph.buffer().lines.iter().enumerate();
         let lines = lines.filter_map(|(index, line)| {
             if !(start.line..=end.line).contains(&index) {
@@ -308,6 +327,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
         let state = tree.state.downcast_mut::<TextState>();
         state.role = self.role;
+        if state.copied.as_deref() != self.copied {
+            state.copied = self.copied.map(str::to_owned);
+        }
         tree.size = layout::sized(limits, Length::Fit, Length::Fit, |limits| {
             fn described<C>(
                 content: C,
@@ -518,7 +540,8 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
 
 /// A picture among texts, selected as a whole and copied as text.
 pub struct Picture<'a> {
-    svg: svg::Handle,
+    /// Only its place is there without it.
+    svg: Option<svg::Handle>,
     size: Size,
     text: &'a str,
     line_height: f32,
@@ -528,7 +551,12 @@ impl<'a> Picture<'a> {
     /// `size` is that of the SVG, in logical pixels; `line_height` that of the texts
     /// around it.
     #[allow(clippy::cast_precision_loss)]
-    pub fn new(svg: svg::Handle, size: (u32, u32), text: &'a str, line_height: f32) -> Self {
+    pub fn new(
+        svg: Option<svg::Handle>,
+        size: (u32, u32),
+        text: &'a str,
+        line_height: f32,
+    ) -> Self {
         Self {
             svg,
             size: Size::new(size.0 as f32, size.1 as f32),
@@ -592,9 +620,12 @@ impl<Message> Widget<Message, Theme, Renderer> for Picture<'_> {
             };
             renderer.fill_quad(quad, theme.seed().primary.scale_alpha(ALPHA));
         }
+        let Some(svg) = &self.svg else {
+            return;
+        };
         let scale = renderer.scale().map_or(1.0, renderer::Scale::total);
         let snapped = Point::new(snap(bounds.x, scale), snap(bounds.y, scale));
-        let picture = svg::Svg::new(self.svg.clone());
+        let picture = svg::Svg::new(svg.clone());
         renderer.draw_svg(picture, Rectangle::new(snapped, self.size), *viewport);
     }
 

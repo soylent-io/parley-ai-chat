@@ -20,6 +20,8 @@ use crate::fonts::Fonts;
 use crate::latex;
 use crate::world::FixedWorld;
 
+/// Typst's memory is tidied up each time so many formulas are drawn.
+const TIDY_AFTER: usize = 32;
 /// Of a formula, in bytes.
 const MAX_LEN: usize = 4096;
 /// Of what it is converted to.
@@ -223,6 +225,8 @@ pub struct Typesetter {
     embedded: Arc<Fonts>,
     /// Also those of the system, once a formula needed them.
     all: Option<Arc<Fonts>>,
+    /// Since Typst's memory was tidied up.
+    drawn: usize,
 }
 
 impl Typesetter {
@@ -230,6 +234,7 @@ impl Typesetter {
         Self {
             embedded: Arc::new(Fonts::embedded()),
             all: None,
+            drawn: 0,
         }
     }
 }
@@ -253,7 +258,13 @@ impl MathRenderer for Typesetter {
             self.all
                 .get_or_insert_with(|| Arc::new(Fonts::with_system()))
         };
-        render_svg(&formula, style, fonts)
+        let result = render_svg(&formula, style, fonts);
+        self.drawn += 1;
+        if self.drawn == TIDY_AFTER {
+            self.drawn = 0;
+            crate::forget_unused();
+        }
+        result
     }
 
     fn rest(&mut self) {

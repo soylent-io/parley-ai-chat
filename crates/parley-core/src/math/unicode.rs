@@ -16,7 +16,7 @@ pub fn approximate(latex: &str) -> Option<String> {
         rest: latex.char_indices().peekable(),
         depth: 0,
     };
-    let text = parser.sequence(None)?;
+    let text = parser.sequence(None)?.trim().to_owned();
     let is_short = text.chars().count() <= MAX_GROWTH * latex.chars().count();
     (is_short && !text.is_empty() && !text.contains('\\')).then_some(text)
 }
@@ -472,7 +472,11 @@ impl<'a> Parser<'a> {
         match left.strip_prefix('\\') {
             Some(left) => {
                 let end = left.find(|c: char| !c.is_ascii_alphabetic());
-                let name = &left[..end.unwrap_or(left.len())];
+                let (name, after) = left.split_at(end.unwrap_or(left.len()));
+                if matches!(command(name), Some(Command::Size)) {
+                    return after.trim_start().starts_with(['(', '['])
+                        || after.trim_start().starts_with(r"\{");
+                }
                 let is_closing = ["right", "rangle", "rvert", "rfloor", "rceil"]
                     .iter()
                     .any(|closing| name.starts_with(closing));
@@ -526,8 +530,10 @@ impl<'a> Parser<'a> {
                 let content = self.raw_argument()?;
                 // Its own spaces count.
                 line.space |= content.starts_with(' ');
-                line.push(content.trim());
-                line.space = content.ends_with(' ');
+                if !content.trim().is_empty() {
+                    line.push(content.trim());
+                    line.space = content.ends_with(' ');
+                }
             }
             Command::Blackboard => line.push(match self.argument()?.as_str() {
                 "C" => "ℂ",
@@ -602,8 +608,9 @@ impl<'a> Parser<'a> {
             in_parentheses(&below)
         };
         let fraction = format!("{above}/{below}");
-        // "2(1/2)", not "21/2".
-        if line.ends_with_word() || self.binds_next() {
+        // "2(1/2)", not "21/2", and "a/(b/c)".
+        let is_divisor = line.text.ends_with(['/', '÷']);
+        if line.ends_with_word() || is_divisor || self.binds_next() {
             line.push(&format!("({fraction})"));
         } else {
             line.push(&fraction);
@@ -711,6 +718,15 @@ mod tests {
             (r"2\frac{1}{2}", "2(1/2)"),
             (r"\frac{1}{2}x", "(1/2)x"),
             (r"\frac{1}{2} + x", "1/2 + x"),
+            (r"a/\frac{b}{c}", "a/(b/c)"),
+            (r"a / \frac{b}{c}", "a / (b/c)"),
+            (r"a \div \frac{b}{c}", "a ÷ (b/c)"),
+            (r"\frac{a}{b}/c", "a/b/c"),
+            (r"\frac{1}{2}\left(x+1\right)", "(1/2)(x+1)"),
+            (r"\frac{1}{2} \big[x\big]", "(1/2) [x]"),
+            (r"\left(\frac{1}{2}\big)", "(1/2)"),
+            (r"x\text{ }", "x"),
+            (r"x\text{ }y", "x y"),
             (r"\left(\frac{1}{2}\right)", "(1/2)"),
             (r"\sqrt{x}", "√x"),
             (r"\sqrt{x+1}", "√(x+1)"),
