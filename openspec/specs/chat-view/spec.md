@@ -91,11 +91,15 @@ Each message SHALL have a Copy button that copies its text (assistant: markdown 
 - **THEN** the clipboard contains exactly the code inside the block
 
 ### Requirement: Text selection
-The user SHALL be able to select text of messages with the mouse, also across blocks and messages, and copy it with Cmd-C on macOS or Ctrl-C on Windows and Linux. A double click SHALL select a word, a triple click a line, and Shift-click SHALL extend the selection. The copied text SHALL be what is shown, without Markdown syntax: blocks on separate lines, table cells separated by tabs. Selecting a link's text MUST NOT open it.
+The user SHALL be able to select text of messages with the mouse, also across blocks and messages, and copy it with Cmd-C on macOS or Ctrl-C on Windows and Linux. A double click SHALL select a word, a triple click a line, and Shift-click SHALL extend the selection. The copied text SHALL be what is shown, without Markdown syntax: blocks on separate lines, table cells separated by tabs. Selecting a link's text MUST NOT open it. While the mouse is held beyond the top or bottom of the messages during a selection, they SHALL scroll that way and the selection SHALL grow, faster the further away the mouse is, until the first or last message is reached.
 
 #### Scenario: Select across blocks
 - **WHEN** the user drags from a paragraph into the code block below it and presses Cmd-C or Ctrl-C
 - **THEN** the clipboard has the selected end of the paragraph, a blank line and the selected start of the code
+
+#### Scenario: Select more than fits
+- **WHEN** the user drags a selection below the messages and holds the mouse there
+- **THEN** the messages scroll down and the selection follows, until the end is reached or the button is released
 
 ### Requirement: Auto-scroll
 While a reply streams and the view is at the bottom, the view SHALL follow new text. When the user scrolls up, following MUST stop and a "Jump to latest" button SHALL appear; returning to the bottom resumes following.

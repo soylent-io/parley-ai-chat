@@ -1,7 +1,7 @@
 //! What the pane shows, and what clicks and keys do.
 
 use iced::keyboard::{self, Modifiers, key::Named};
-use iced::{Point, Size, Theme, mouse};
+use iced::{Point, Size, Theme, mouse, window};
 use iced_test::simulator::Simulator;
 use parley_core::settings::ThemePreference;
 
@@ -433,6 +433,108 @@ async fn wheel_leaves_the_end_of_a_growing_reply() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(f.open().scroll.is_away());
+}
+
+/// Holding the mouse beyond the edge scrolls to the end that way and selects on.
+#[tokio::test]
+async fn selecting_beyond_the_edge_scrolls() {
+    use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_by, scroll_to};
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::widget::operation::Animation;
+
+    let lines: Vec<_> = (0..60).map(|line| format!("line{line}")).collect();
+    let mut f = with_messages(vec![user("Hello"), reply(&lines.join("\n\n"))]).await;
+    let mut screen = crate::testing::Screen::new().await;
+    let mut scroll_to_start = true;
+    let mut position = None;
+    let mut frame = |f: &mut Fixture, y: f32, events: Vec<iced::Event>| {
+        let mut by = 0.0;
+        for effect in f.take_effects() {
+            if let Effect::ScrollBy(step) = effect {
+                by += step;
+            }
+        }
+        let offset = AbsoluteOffset { x: 0.0, y: by };
+        let mut step = scroll_by::<()>(MESSAGES_ID.into(), offset, Animation::Instant);
+        let start = AbsoluteOffset { x: 0.0, y: 0.0 };
+        let mut start = scroll_to::<()>(MESSAGES_ID.into(), start.into(), Animation::Instant);
+        let operation: &mut dyn iced::advanced::widget::Operation =
+            if std::mem::take(&mut scroll_to_start) {
+                &mut start
+            } else {
+                &mut step
+            };
+        let pointer = mouse::Cursor::Available(Point::new(600.0, y));
+        let messages = screen.show(&f.app, f.window, Some(operation), pointer, events);
+        let mut copied = None;
+        let mut steps = 0;
+        for message in messages {
+            match message {
+                Message::Chat(Action::Copy(text)) => copied = Some(text),
+                Message::ChatEvent(event) => {
+                    steps += usize::from(matches!(event, Event::SelectedBeyond(_)));
+                    if let Event::Scrolled(now) = event {
+                        position = Some(now);
+                    }
+                    f.send(Message::ChatEvent(event));
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        (steps, copied, position)
+    };
+    let to = |y| {
+        iced::Event::Mouse(Mouse::CursorMoved {
+            position: Point::new(600.0, y),
+        })
+    };
+    let press = iced::Event::Mouse(Mouse::ButtonPressed(Button::Left));
+    let release = iced::Event::Mouse(Mouse::ButtonReleased(Button::Left));
+    let mut copy = iced_test::simulator::press_key(keyboard::Key::Character("c".into()), None);
+    if let iced::Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut copy {
+        *modifiers = Modifiers::COMMAND;
+    }
+    let height = DEFAULT_SIZE.height;
+    for _ in 0..3 {
+        frame(&mut f, 300.0, vec![]);
+    }
+    frame(&mut f, 300.0, vec![press.clone()]);
+    for y in [height + 300.0, -300.0] {
+        frame(&mut f, y, vec![to(y)]);
+        let mut frames = 0;
+        // No more moves of the mouse.
+        let position = loop {
+            let (steps, _, position) = frame(&mut f, y, vec![]);
+            if steps == 0 && frames > 2 {
+                break position.unwrap();
+            }
+            frames += 1;
+            assert!(frames < 2000, "does not end");
+        };
+        assert!(frames > 10, "{frames}");
+        let at_start = position.offset < 1.5;
+        let at_end = position.offset + position.height > position.content_height - 1.5;
+        assert_eq!((at_start, at_end), (y < 0.0, y > 0.0), "{position:?}");
+        let copied = frame(&mut f, y, vec![copy.clone()]).1.unwrap();
+        assert_eq!(copied.contains("line59"), y > 0.0, "{copied}");
+        assert_eq!(copied.contains("line0\n"), y < 0.0, "{copied}");
+    }
+    frame(&mut f, -300.0, vec![release]);
+    assert_eq!(frame(&mut f, -300.0, vec![]).0, 0);
+
+    // The button may be released over another window.
+    let below = height + 300.0;
+    frame(&mut f, 300.0, vec![press]);
+    frame(&mut f, below, vec![to(below)]);
+    frame(&mut f, below, vec![]);
+    assert_eq!(frame(&mut f, below, vec![]).0, 1);
+    frame(
+        &mut f,
+        below,
+        vec![iced::Event::Window(window::Event::Unfocused)],
+    );
+    assert_eq!(frame(&mut f, below, vec![]).0, 0);
 }
 
 /// Everything Markdown has is drawn in both themes; code changes its colours.

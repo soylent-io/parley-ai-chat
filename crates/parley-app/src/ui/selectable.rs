@@ -7,6 +7,7 @@
 use std::any::Any;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use iced::Widget as _;
 use iced::advanced::graphics::text::Paragraph;
@@ -25,7 +26,7 @@ use super::fonts;
 
 use iced::{
     Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
-    alignment, keyboard,
+    alignment, keyboard, window,
 };
 
 /// Of the selection's background.
@@ -34,6 +35,15 @@ const ALPHA: f32 = 0.35;
 const SCROLL_BAR: f32 = 10.0;
 /// The mouse may move this far during a click.
 const CLICK_DISTANCE: f32 = 3.0;
+/// While text is selected beyond the edge of the view, it scrolls by this many times
+/// the distance to the edge each second,
+const SCROLL_RATE: f32 = 12.0;
+/// but at least and at most by this much.
+const SCROLL_SPEED: RangeInclusive<f32> = 120.0..=3000.0;
+/// Smaller steps wait for the next frame: the app may take them for none.
+const LEAST_STEP: f32 = 2.0;
+/// A late frame does not scroll further than this time allows.
+const LONGEST_FRAME: Duration = Duration::from_millis(100);
 /// Blocks further apart than this, in lines, are copied with a blank line between.
 const BLANK_LINE: f32 = 0.6;
 
@@ -461,16 +471,22 @@ impl<Message> Widget<Message, Theme, Renderer> for Text<'_, Message> {
 
 /// Lets the user select the [`Text`]s in `content`; Cmd-C or Ctrl-C sends
 /// `on_copy`. Another `key` means other content, another `reset` ends the selection.
+/// Selecting beyond the edge of the scrollable around it sends `on_scroll` with how far
+/// to scroll it; its content has this `padding` around the area.
 pub fn area<'a, Message: 'a, Key: PartialEq + Copy + 'static>(
     key: Key,
     reset: u64,
     content: impl Widget<Message, Theme, Renderer> + 'a,
     on_copy: fn(String) -> Message,
+    padding: f32,
+    on_scroll: fn(f32) -> Message,
 ) -> Element<'a, Message> {
     Area {
         key,
         reset,
         on_copy,
+        padding,
+        on_scroll,
         content: content.boxed(),
     }
     .boxed()
@@ -481,6 +497,8 @@ struct Area<'a, Message, Key> {
     reset: u64,
     content: Element<'a, Message>,
     on_copy: fn(String) -> Message,
+    padding: f32,
+    on_scroll: fn(f32) -> Message,
 }
 
 /// What a click selects and a drag extends by.
@@ -520,6 +538,10 @@ struct AreaState<Key> {
     pressed: Option<Point>,
     /// The mouse has moved since, by more than a click does.
     has_moved: bool,
+    /// Where the mouse is in the view, also while the view scrolls.
+    pointer: Vector,
+    /// When the view last scrolled, or started to.
+    last_frame: Option<Instant>,
     last_click: Option<mouse::Click>,
     shift: bool,
 }
@@ -533,6 +555,8 @@ impl<Key> AreaState<Key> {
             unit: Unit::Character,
             pressed: None,
             has_moved: false,
+            pointer: Vector::ZERO,
+            last_frame: None,
             last_click: None,
             shift: false,
         }
@@ -674,6 +698,26 @@ fn distance(value: f32, range: RangeInclusive<f32>) -> f32 {
     (range.start() - value).max(value - range.end()).max(0.0)
 }
 
+/// How fast to scroll, in pixels a second, while the mouse is at `y` and text is selected.
+fn scroll_speed(y: f32, viewport: &Rectangle, content: RangeInclusive<f32>) -> f32 {
+    let (top, bottom) = (viewport.y, viewport.y + viewport.height);
+    let speed = |away: f32| (away * SCROLL_RATE).clamp(*SCROLL_SPEED.start(), *SCROLL_SPEED.end());
+    // Offsets are rounded.
+    if y < top && top > content.start() + 1.0 {
+        -speed(top - y)
+    } else if y > bottom && bottom < content.end() - 1.0 {
+        speed(y - bottom)
+    } else {
+        0.0
+    }
+}
+
+/// How far to scroll now, if that is enough for a step.
+fn scroll_step(speed: f32, passed: Duration) -> Option<f32> {
+    let step = speed * passed.min(LONGEST_FRAME).as_secs_f32();
+    (step.abs() >= LEAST_STEP).then_some(step)
+}
+
 impl<Message, Key: 'static> Area<'_, Message, Key> {
     fn visit(
         &mut self,
@@ -802,6 +846,59 @@ impl<Message, Key: 'static> Area<'_, Message, Key> {
         (!pieces.is_empty()).then(|| join(&pieces))
     }
 
+    /// Selects up to the mouse, which was dragged there.
+    fn extend(&mut self, tree: &mut Tree, layout: Layout, renderer: &Renderer, point: Point) {
+        let state = tree.state.downcast_ref::<AreaState<Key>>();
+        let (unit, anchor) = (state.unit, state.anchor);
+        let found = self.at(tree, layout, renderer, point, unit, anchor);
+        if let Some(found) = found
+            && let Some(anchor) = found.anchor
+        {
+            self.select(tree, layout, renderer, anchor, found.places);
+        }
+    }
+
+    /// Goes on selecting while the mouse is held beyond the edge.
+    fn scroll(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout,
+        renderer: &Renderer,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+        now: Instant,
+    ) {
+        let state = tree.state.downcast_mut::<AreaState<Key>>();
+        if !state.has_moved || state.anchor.is_none() {
+            return;
+        }
+        let point = viewport.position() + state.pointer;
+        let bounds = layout.bounds();
+        let content = bounds.y - self.padding..=bounds.y + bounds.height + self.padding;
+        let speed = scroll_speed(point.y, viewport, content);
+        let last_frame = state.last_frame.take();
+        if speed != 0.0 {
+            state.last_frame = Some(now);
+            shell.request_redraw();
+        }
+        // The first frame only starts the clock.
+        let Some(last_frame) = last_frame else {
+            return;
+        };
+        // Also after the last step.
+        self.extend(tree, layout, renderer, point);
+        if speed == 0.0 {
+            return;
+        }
+        let passed = now.saturating_duration_since(last_frame);
+        if let Some(step) = scroll_step(speed, passed) {
+            shell.publish((self.on_scroll)(step));
+        } else {
+            let state = tree.state.downcast_mut::<AreaState<Key>>();
+            state.last_frame = Some(last_frame);
+        }
+    }
+
     /// The left button was pressed.
     fn press(&mut self, tree: &mut Tree, layout: Layout, renderer: &Renderer, point: Point) {
         let state = tree.state.downcast_mut::<AreaState<Key>>();
@@ -904,29 +1001,28 @@ impl<Message, Key: PartialEq + Copy + 'static> Widget<Message, Theme, Renderer>
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 // Also outside of the area.
-                let (Some(point), Some(pressed), Some(anchor)) =
+                let (Some(point), Some(pressed), Some(_)) =
                     (cursor.observe().position(), state.pressed, state.anchor)
                 else {
                     return;
                 };
+                state.pointer = point - viewport.position();
                 state.has_moved |= pressed.distance(point) > CLICK_DISTANCE;
                 if !state.has_moved {
                     return;
                 }
-                let unit = state.unit;
-                let found = self.at(tree, layout, renderer, point, unit, Some(anchor));
-                if let Some(found) = found
-                    && let Some(anchor) = found.anchor
-                {
-                    self.select(tree, layout, renderer, anchor, found.places);
-                    shell.request_redraw();
-                }
+                self.extend(tree, layout, renderer, point);
+                shell.request_redraw();
             }
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                self.scroll(tree, layout, renderer, shell, viewport, *now);
+            }
+            // The release may not be seen once another window has the focus.
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if state.pressed.is_some() =>
-            {
+            | Event::Window(window::Event::Unfocused) => {
                 state.pressed = None;
                 state.has_moved = false;
+                state.last_frame = None;
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.shift = modifiers.shift();
@@ -1123,6 +1219,27 @@ mod tests {
             piece(1.0, Role::Block, "two"),
         ];
         assert_eq!(join(&pieces), "1.\n2. two");
+    }
+
+    #[test]
+    fn scrolls_only_beyond_the_edge_and_up_to_the_end() {
+        let view = Rectangle::new(Point::new(0.0, 100.0), Size::new(10.0, 200.0));
+        let speed = |y| scroll_speed(y, &view, 0.0..=1000.0);
+        let is_still = |speed: f32| speed.abs() < f32::EPSILON;
+        assert!(is_still(speed(100.0)) && is_still(speed(300.0)));
+        assert!(speed(99.0) <= -*SCROLL_SPEED.start() && speed(50.0) < speed(99.0));
+        assert!(speed(301.0) >= *SCROLL_SPEED.start() && speed(350.0) > speed(301.0));
+        assert!(is_still(scroll_speed(50.0, &view, 100.0..=1000.0)));
+        assert!(is_still(scroll_speed(350.0, &view, 0.0..=300.0)));
+    }
+
+    #[test]
+    fn slow_steps_add_up_and_late_ones_are_limited() {
+        let slowest = *SCROLL_SPEED.start();
+        assert_eq!(scroll_step(-slowest, Duration::from_millis(8)), None);
+        assert!(scroll_step(-slowest, Duration::from_millis(17)).unwrap() <= -LEAST_STEP);
+        let (late, longest) = (Duration::from_secs(5), LONGEST_FRAME);
+        assert_eq!(scroll_step(slowest, late), scroll_step(slowest, longest));
     }
 
     #[test]

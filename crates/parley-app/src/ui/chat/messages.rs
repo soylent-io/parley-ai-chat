@@ -17,7 +17,7 @@ use super::markdown::{self, ReplyStyle};
 use super::{LINE_HEIGHT, MAX_WIDTH};
 use crate::app::Message;
 use crate::chat::{
-    Action, Chat, EDITOR_ID, Editor, MATCH_ID, MessageView, OpenChat, REPLY_MENU_ID,
+    Action, Chat, EDITOR_ID, Editor, Event, MATCH_ID, MessageView, OpenChat, REPLY_MENU_ID,
 };
 use crate::downloads::{Subject, save_message};
 use crate::ui::format;
@@ -31,6 +31,8 @@ use crate::ui::style::{STYLE, muted, secondary, small_button};
 const USER_INDENT: f32 = 60.0;
 /// Around each message, for the highlight.
 pub const FRAME: f32 = 6.0;
+/// Around all messages.
+pub const PADDING: f32 = STYLE.padding - FRAME;
 
 pub fn view<'a>(
     chat: &'a Chat,
@@ -64,9 +66,14 @@ pub fn view<'a>(
     }))
     .spacing(STYLE.padding - 2.0 * FRAME)
     .width(Length::Fill.max(MAX_WIDTH + 2.0 * FRAME));
-    selectable::area(open.id, chat.focused, messages, |text| {
-        Message::Chat(Action::Copy(text))
-    })
+    selectable::area(
+        open.id,
+        chat.focused,
+        messages,
+        |text| Message::Chat(Action::Copy(text)),
+        PADDING,
+        |by| Message::ChatEvent(Event::SelectedBeyond(by)),
+    )
 }
 
 fn body<'a>(text: impl IntoFragment<'a>) -> selectable::Text<'a, Message> {

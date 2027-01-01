@@ -79,7 +79,7 @@ fn message_list<'a>(
 ) -> Element<'a, Message> {
     let content = container(messages::view(chat, open, settings, theme))
         .center_x(Length::Fill)
-        .padding(STYLE.padding - messages::FRAME);
+        .padding(messages::PADDING);
     // `on_scroll` is silent while everything fits.
     let content =
         sensor(content).on_resize(|size| Message::ChatEvent(Event::ContentResized(size.height)));

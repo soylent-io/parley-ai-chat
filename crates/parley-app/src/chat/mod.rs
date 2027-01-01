@@ -19,7 +19,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use iced::widget::image::Handle;
-use iced::widget::operation::{self, Animation};
+use iced::widget::operation::Animation;
+use iced::widget::operation::scrollable::{AbsoluteOffset, scroll_by, scroll_to, snap_to_end};
 use iced::widget::text_editor;
 use iced::{Task, window};
 use jiff::ZonedDateTime;
@@ -135,6 +136,8 @@ pub enum Event {
     /// Something about this session failed; the text is for the user.
     Failed(SessionId, String),
     Scrolled(Position),
+    /// Text is selected beyond the edge of the message list, which scrolls by this.
+    SelectedBeyond(f32),
     /// The message list has this height.
     ListResized(f32),
     /// All messages together have this height.
@@ -166,6 +169,7 @@ pub enum Effect {
     LoadImage(SessionId, Attachment, ImageSize),
     ScrollToEnd,
     ScrollTo(f32),
+    ScrollBy(f32),
     /// Scroll to the highlighted message.
     ScrollToMatch,
     /// Sends [`Event::HighlightOver`].
@@ -1052,6 +1056,7 @@ impl Chat {
                 }
                 vec![]
             }
+            Event::SelectedBeyond(by) => vec![Effect::ScrollBy(by)],
             Event::ListResized(height) => {
                 if let Some(open) = &mut self.open {
                     open.scroll.list_resized(height);
@@ -1318,6 +1323,10 @@ fn typed(text: &str) -> text_editor::Content {
     content
 }
 
+fn down(y: f32) -> AbsoluteOffset {
+    AbsoluteOffset { x: 0.0, y }
+}
+
 /// Turns an effect into a task. Store calls are made here, in order. Streams are
 /// for [`stream_reply`].
 pub fn perform(
@@ -1409,11 +1418,9 @@ pub fn perform(
                 Message::ChatEvent(Event::ImageLoaded(session, id, size, image))
             })
         }
-        Effect::ScrollToEnd => operation::scrollable::snap_to_end(MESSAGES_ID, Animation::Instant),
-        Effect::ScrollTo(y) => {
-            let offset = operation::scrollable::AbsoluteOffset { x: 0.0, y };
-            operation::scrollable::scroll_to(MESSAGES_ID, offset, Animation::Instant)
-        }
+        Effect::ScrollToEnd => snap_to_end(MESSAGES_ID, Animation::Instant),
+        Effect::ScrollTo(y) => scroll_to(MESSAGES_ID, down(y), Animation::Instant),
+        Effect::ScrollBy(y) => scroll_by(MESSAGES_ID, down(y), Animation::Instant),
         Effect::ScrollToMatch => reveal(MESSAGES_ID, MATCH_ID, Place::Top(MATCH_MARGIN)),
         Effect::EndHighlightLater(number) => {
             after(HIGHLIGHT_TIME, move || Event::HighlightOver(number))
