@@ -27,6 +27,16 @@ The sign-in listens on a random port of the loopback interface for at most 5 min
 - Key: [console.groq.com/keys](https://console.groq.com/keys).
 - Free tier with limits per minute and day ([limits](https://console.groq.com/docs/rate-limits), [terms](https://groq.com/terms-of-use)). The per-minute token limit also caps the size of a single conversation.
 
+## Anthropic
+
+- Key: [platform.claude.com/settings/keys](https://platform.claude.com/settings/keys).
+- No free tier: each reply is paid from the credit of your Anthropic account ([prices](https://platform.claude.com/docs/en/about-claude/pricing), [limits](https://platform.claude.com/docs/en/api/rate-limits), [terms](https://www.anthropic.com/legal/commercial-terms)). No model is preselected, as the choice decides about the cost.
+- Thinking: Claude 5 and later think by default, older models only if you choose a reasoning effort. Parley shows the summary that Anthropic sends; for some models it arrives only when the thinking is over.
+- Reasoning effort: the levels Anthropic lists for the model. Claude 4.5 and older get a token budget instead: Low 1,024, Medium 8,000, High 24,000; Parley raises a smaller "Max tokens" so that room for the answer remains. "Off" is offered only for models that can turn thinking off; Opus 5.5, Opus 5.6, Sonnet 5.6 and Fable cannot.
+- Temperature: only Claude 4.6 and older accept one (0–1), and only without thinking; with thinking Parley does not send it.
+- Earlier thinking goes back to the model that wrote it, which counts as input. Anthropic rejects it if something before it changed, e.g. the system prompt; Parley then sends the request again without it.
+- When Anthropic is overloaded, Parley tries again up to two times before the reply starts. If it happens during a reply, the text so far stays and you can retry.
+
 ## Custom
 
 Any server with an OpenAI-compatible Chat Completions API. The base URL is the part before `/chat/completions`; a key is optional.
@@ -56,10 +66,11 @@ Only in the OS keychain, as service `io.soylent.parley` with the endpoint's `id`
 
 - effort words at the end of a model id and `x::` prefixes are cut off (`options::keep_model_id`),
 - blocked Gemini prompts and errors within Ollama replies are lost (`events::NoteFrame`),
+- thinking, effort and temperature of Claude models follow from tables of model names, so Parley sends them as extra body fields (`anthropic::options`),
 - a reply cut off early looks complete for Gemini and Ollama (`events::EventMapper`),
 - its log output contains response bodies and stays off, whatever `RUST_LOG` says.
 
-Fixtures are in `crates/parley-providers/tests/fixtures/<preset>/`; remove keys and ids from recorded ones. Contract tests against the real providers need keys in `.env` (template: `dot.env`):
+Fixtures are in `crates/parley-providers/tests/fixtures/<preset>/`; remove keys and ids from recorded ones. Those of Anthropic are written from its API docs. Contract tests against the real providers need keys in `.env` (template: `dot.env`):
 
 ```bash
 cargo test -p parley-providers --test live -- --ignored --nocapture

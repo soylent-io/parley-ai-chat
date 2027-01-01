@@ -5,10 +5,15 @@
 #[cfg(test)]
 macro_rules! fixture {
     ($name:literal) => {
-        include_str!(concat!("../tests/fixtures/", $name))
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/",
+            $name
+        ))
     };
 }
 
+mod anthropic;
 mod errors;
 mod events;
 mod http;

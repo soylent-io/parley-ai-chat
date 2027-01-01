@@ -193,6 +193,7 @@ async fn thinking_expands() {
     let thinking = MessagePart::Thinking {
         text: "a plan".into(),
         signature: None,
+        redacted: false,
     };
     thought.parts.insert(0, thinking);
     let mut f = with_messages(vec![thought]).await;

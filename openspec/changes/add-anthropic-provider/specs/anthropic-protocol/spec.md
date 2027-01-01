@@ -40,7 +40,7 @@ Every request SHALL include `max_tokens`: the session's value if set, else the m
 - **THEN** the body has `max_tokens: 128000`
 
 ### Requirement: Thinking control
-Whenever thinking runs, the system SHALL request summarized thinking so it can be shown. A reasoning effort SHALL map to `output_config.effort` on models with adaptive thinking and to a thinking token budget below `max_tokens` on models with only manual thinking. Reasoning off SHALL use the lowest setting the model accepts and SHALL NOT be offered when the model accepts none. Temperature SHALL be sent only to models that accept it.
+Whenever thinking runs, the system SHALL request summarized thinking so it can be shown. A reasoning effort SHALL map to `output_config.effort` on models with adaptive thinking and to a thinking token budget below `max_tokens` on models with only manual thinking. Reasoning off SHALL use the lowest setting the model accepts and SHALL NOT be offered when the model accepts none. Temperature SHALL be sent only to models that accept it, and only when thinking does not run.
 
 #### Scenario: Adaptive model with effort
 - **WHEN** a request to a model with adaptive thinking sets effort high
@@ -54,12 +54,16 @@ Whenever thinking runs, the system SHALL request summarized thinking so it can b
 - **WHEN** a request to a model that supports only manual thinking sets effort medium
 - **THEN** the body has `thinking: {type: "enabled", budget_tokens: 8000}` and `max_tokens` above the budget
 
+#### Scenario: Temperature with thinking
+- **WHEN** a request to a model that accepts a temperature sets both a temperature and an effort
+- **THEN** the body has no `temperature`
+
 #### Scenario: Off where disabled is rejected
 - **WHEN** reasoning is off for a model that rejects `disabled` but accepts `between_tools`
 - **THEN** the body has `thinking: {type: "between_tools"}` and no effort
 
 ### Requirement: Thinking blocks resent to the same model
-Thinking blocks with signatures, and redacted thinking blocks, from earlier assistant replies SHALL be sent back unchanged when the next request uses the same model on an Anthropic endpoint, and SHALL be dropped otherwise.
+Thinking blocks with signatures, and redacted thinking blocks, from earlier assistant replies SHALL be sent back unchanged when the next request uses the same model on an Anthropic endpoint, and SHALL be dropped otherwise. If Anthropic rejects them because the conversation before them changed, the request SHALL be sent once more without any thinking blocks.
 
 #### Scenario: Same model
 - **WHEN** the history contains a reply with a signed thinking block from the requested model
@@ -69,8 +73,12 @@ Thinking blocks with signatures, and redacted thinking blocks, from earlier assi
 - **WHEN** the reply came from a different model
 - **THEN** its thinking block is not sent
 
+#### Scenario: Conversation changed
+- **WHEN** Anthropic answers 400 because a thinking block is bound to a different conversation
+- **THEN** the same request is sent without thinking blocks and its reply streams normally
+
 ### Requirement: Overload and rate limits
-HTTP 529 and in-stream `overloaded_error` SHALL be reported as overloaded; 429 SHALL be reported as a rate limit with its `retry-after`. Both SHALL be retried automatically only before the first event, per the shared retry rules.
+HTTP 529 and in-stream `overloaded_error` SHALL be reported as overloaded; 429 SHALL be reported as a rate limit with its `retry-after`, or as used-up credit if it names a spend limit. A 429 without `retry-after` MUST NOT be retried. The others SHALL be retried automatically only before the first event, per the shared retry rules.
 
 #### Scenario: Overloaded before reply
 - **WHEN** the first two attempts return 529 and the third succeeds

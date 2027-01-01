@@ -1,0 +1,8 @@
+{
+  "type": "error",
+  "error": {
+    "type": "billing_error",
+    "message": "There is an issue with your organization's billing."
+  },
+  "request_id": "req_1"
+}

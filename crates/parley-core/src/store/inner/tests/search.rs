@@ -106,6 +106,7 @@ fn thinking_and_tool_results_are_not_found() {
     thought.parts = vec![MessagePart::Thinking {
         text: "secret plan".into(),
         signature: None,
+        redacted: false,
     }];
     f.append(session, thought);
     let mut tool = user("tool output", &[]);

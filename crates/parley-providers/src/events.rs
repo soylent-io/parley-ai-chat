@@ -8,6 +8,7 @@ use parley_core::endpoint::PresetId;
 use parley_core::llm::{BlockedPart, ChatEvent, ErrorKind, NetworkError, StopReason, Usage};
 use serde_json::Value;
 
+use crate::anthropic::thinking;
 use crate::errors::{Failure, blocked, classify_response};
 
 /// What one genai event means.
@@ -72,6 +73,8 @@ impl NoteFrame {
 pub(crate) struct EventMapper {
     preset: PresetId,
     signature: Option<String>,
+    /// Bytes of thinking so far.
+    thought: usize,
 }
 
 impl EventMapper {
@@ -79,6 +82,7 @@ impl EventMapper {
         Self {
             preset,
             signature: None,
+            thought: 0,
         }
     }
 
@@ -88,6 +92,7 @@ impl EventMapper {
                 Step::Event(ChatEvent::TextDelta(chunk.content))
             }
             ChatStreamEvent::ReasoningChunk(chunk) if !chunk.content.is_empty() => {
+                self.thought += chunk.content.len();
                 Step::Event(ChatEvent::ThinkingDelta(chunk.content))
             }
             ChatStreamEvent::ThoughtSignatureChunk(chunk) => {
@@ -117,7 +122,13 @@ impl EventMapper {
             None => StopReason::EndTurn,
         };
         let mut events = Vec::with_capacity(3);
-        events.extend(self.signature.take().map(ChatEvent::ThinkingSignature));
+        if self.preset == PresetId::Anthropic {
+            let content = end.captured_content.unwrap_or_default();
+            let blocks = thinking::blocks(content, self.thought);
+            events.extend((!blocks.is_empty()).then_some(ChatEvent::ThinkingBlocks(blocks)));
+        } else {
+            events.extend(self.signature.take().map(ChatEvent::ThinkingSignature));
+        }
         events.extend(end.captured_usage.map(|u| ChatEvent::Usage(usage(&u))));
         events.push(ChatEvent::Done { stop_reason });
         Step::End(events)
@@ -127,8 +138,8 @@ impl EventMapper {
         match self.preset {
             PresetId::Gemini => true,
             PresetId::Ollama => usage.is_none(),
-            // End only after `[DONE]`.
-            PresetId::OpenRouter | PresetId::Groq | PresetId::Custom => false,
+            // End only after `[DONE]` or `message_stop`.
+            PresetId::OpenRouter | PresetId::Groq | PresetId::Custom | PresetId::Anthropic => false,
         }
     }
 }

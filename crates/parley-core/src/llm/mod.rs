@@ -31,7 +31,8 @@ pub type ApiKey = Redacted<String>;
 ///
 /// 1. [`ChatEvent::ThinkingDelta`] and [`ChatEvent::TextDelta`], never empty, in
 ///    the order the provider sent them,
-/// 2. at most one [`ChatEvent::ThinkingSignature`],
+/// 2. at most one [`ChatEvent::ThinkingSignature`] or
+///    [`ChatEvent::ThinkingBlocks`],
 /// 3. at most one [`ChatEvent::Usage`],
 /// 4. [`ChatEvent::Done`],
 ///
@@ -104,7 +105,7 @@ pub enum Part {
         text: String,
         /// From [`ChatEvent::ThinkingSignature`].
         signature: Option<String>,
-        /// The provider returned this block encrypted.
+        /// The provider returned this block encrypted; `signature` has all of it.
         redacted: bool,
         /// The model that produced it; a signature is valid only for that model.
         model: Option<String>,
@@ -196,11 +197,23 @@ pub enum ChatEvent {
     ThinkingDelta(String),
     /// Opaque; store it with the message in [`Part::Thinking`].
     ThinkingSignature(String),
+    /// All thinking of the reply, for providers that want it back block by block.
+    /// Replaces the thinking received as deltas.
+    ThinkingBlocks(Vec<ThinkingBlock>),
     Usage(Usage),
     /// The reply is complete.
     Done {
         stop_reason: StopReason,
     },
+}
+
+/// Opaque except for `text`; store it with the message in [`Part::Thinking`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThinkingBlock {
+    /// Empty if the provider does not show it.
+    pub text: String,
+    pub signature: String,
+    pub redacted: bool,
 }
 
 #[non_exhaustive]
@@ -240,6 +253,8 @@ pub struct Capabilities {
     pub reasoning: BTreeSet<ReasoningEffort>,
     /// The model can return thinking text.
     pub thinking_output: bool,
+    /// The forms of Anthropic's `thinking` parameter that the model accepts.
+    pub thinking_types: BTreeSet<ThinkingType>,
     pub max_output_tokens: Option<u32>,
     pub context_window: Option<u32>,
 }
@@ -261,10 +276,24 @@ impl Default for Capabilities {
             system_prompt: true,
             reasoning: BTreeSet::new(),
             thinking_output: false,
+            thinking_types: BTreeSet::new(),
             max_output_tokens: None,
             context_window: None,
         }
     }
+}
+
+/// A form of Anthropic's `thinking` parameter, by its name there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingType {
+    /// The model decides how much to think, guided by the effort.
+    Adaptive,
+    /// With a token budget.
+    Enabled,
+    Disabled,
+    /// Off except between tool calls.
+    BetweenTools,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

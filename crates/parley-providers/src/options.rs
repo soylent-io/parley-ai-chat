@@ -19,6 +19,8 @@ use parley_core::llm::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::anthropic::options::{anthropic_options, with_version};
+use crate::anthropic::{self, thinking};
 use crate::preset::{PresetInfo, gemini_version, has_think_tags};
 
 /// Reasoning models can be silent for minutes.
@@ -58,13 +60,25 @@ pub(crate) fn chat_options(
 ) -> ChatOptions {
     let (header_timeout, read_timeout) = match preset.id {
         PresetId::Ollama | PresetId::Custom => (LOCAL_TIMEOUT, LOCAL_TIMEOUT),
-        PresetId::Gemini | PresetId::OpenRouter | PresetId::Groq => (HEADER_TIMEOUT, READ_TIMEOUT),
+        PresetId::Gemini | PresetId::OpenRouter | PresetId::Groq | PresetId::Anthropic => {
+            (HEADER_TIMEOUT, READ_TIMEOUT)
+        }
     };
     let mut options = ChatOptions::default()
         .with_capture_usage(true)
         .with_stream_header_timeout(header_timeout)
         .with_stream_read_timeout(read_timeout);
-    let params = effective_params(&request.params, capabilities);
+    let mut params = effective_params(&request.params, capabilities);
+    let mut extra = Map::new();
+    if preset.protocol == Protocol::Anthropic {
+        let anthropic = anthropic_options(&params, capabilities, &request.model);
+        params.temperature = anthropic.temperature;
+        params.max_tokens = anthropic.max_tokens;
+        extra = anthropic.extra;
+        // genai gives thinking blocks with their signatures only then.
+        options = options.with_capture_reasoning_content(true);
+        options = with_version(options, anthropic::VERSION_OVERRIDE);
+    }
     if let Some(temperature) = params.temperature {
         // Rounded so that 0.7 is not sent as 0.699999988079071.
         let temperature = (f64::from(temperature) * 1000.0).round() / 1000.0;
@@ -86,7 +100,6 @@ pub(crate) fn chat_options(
     if preset.id == PresetId::Gemini && thinks {
         options = options.with_capture_reasoning_content(true);
     }
-    let mut extra = Map::new();
     let genai_effort = match preset.id {
         PresetId::Gemini => Some(gemini_effort(effort)),
         PresetId::OpenRouter => {
@@ -101,6 +114,7 @@ pub(crate) fn chat_options(
         }
         PresetId::Ollama => effort.map(|e| ollama_effort(e, &capabilities.reasoning)),
         PresetId::Groq | PresetId::Custom => effort.map(genai_effort),
+        PresetId::Anthropic => None,
     };
     if has_think_tags(preset.id, &request.model) {
         extra.insert("reasoning_format".into(), "parsed".into());
@@ -196,8 +210,8 @@ pub(crate) fn to_genai_request(
                         Some(attachment.file_name),
                     ))),
                 },
-                // Sent back only to the Gemini model that signed it; others
-                // reject or ignore earlier thinking.
+                // Sent back only to the Gemini or Claude model that signed it;
+                // others reject or ignore earlier thinking.
                 Part::Thinking {
                     signature: Some(signature),
                     model: Some(model),
@@ -205,6 +219,14 @@ pub(crate) fn to_genai_request(
                 } if preset.id == PresetId::Gemini && model == request.model => {
                     // genai attaches it to the next part.
                     parts.insert(0, ContentPart::ThoughtSignature(signature));
+                }
+                Part::Thinking {
+                    text,
+                    signature: Some(signature),
+                    redacted,
+                    model: Some(model),
+                } if preset.protocol == Protocol::Anthropic && model == request.model => {
+                    parts.extend(thinking::parts(text, signature, redacted));
                 }
                 Part::Thinking { .. } => {}
                 _ => return Err(ErrorKind::Unsupported.into()),

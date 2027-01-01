@@ -20,6 +20,7 @@ fn message(role: Role, text: &str) -> Message {
     let thinking = MessagePart::Thinking {
         text: "Secretthought".into(),
         signature: None,
+        redacted: false,
     };
     message.parts.insert(0, thinking);
     message

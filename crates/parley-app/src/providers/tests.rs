@@ -462,6 +462,31 @@ fn openrouter_needs_a_chosen_model_and_filters_free_ones() {
 }
 
 #[test]
+fn anthropic_endpoint_is_added_with_a_chosen_model() {
+    let mut h = Harness::new(Fake {
+        models: Ok(vec![model("claude-opus-5-6"), model("claude-haiku-5-5")]),
+        ..fake()
+    });
+    h.add(PresetId::Anthropic, "sk-1");
+    // Every model costs something.
+    h.form(FormMessage::Save);
+    assert_eq!(h.error().text, "Choose a default model.");
+    assert_eq!(
+        choices(h.opened_form()),
+        ["claude-opus-5-6", "claude-haiku-5-5"]
+    );
+    h.form(FormMessage::Model("claude-haiku-5-5".into()));
+    h.form(FormMessage::Save);
+    assert!(h.providers.form.is_none(), "{:?}", h.error());
+    let endpoint = &h.settings.endpoints[0];
+    assert_eq!(endpoint.protocol, Protocol::Anthropic);
+    assert_eq!(endpoint.base_url, "https://api.anthropic.com");
+    assert_eq!(endpoint.default_model.as_deref(), Some("claude-haiku-5-5"));
+    assert!(endpoint.needs_key);
+    assert_eq!(h.stored(&endpoint.id).as_deref(), Some("sk-1"));
+}
+
+#[test]
 fn gemini_default_model_is_preselected() {
     let mut h = Harness::new(Fake {
         models: Ok(vec![

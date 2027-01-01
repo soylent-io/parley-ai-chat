@@ -42,6 +42,8 @@ pub enum Protocol {
     Ollama,
     /// Native Gemini API (`models/<id>:streamGenerateContent`).
     Gemini,
+    /// Anthropic Messages (`/v1/messages`).
+    Anthropic,
     /// `OpenAI` Chat Completions.
     OpenAiCompatible,
 }
@@ -54,6 +56,7 @@ pub enum PresetId {
     Gemini,
     OpenRouter,
     Groq,
+    Anthropic,
     /// Any OpenAI-compatible server.
     Custom,
 }
@@ -171,11 +174,13 @@ mod tests {
             (PresetId::Gemini, "gemini"),
             (PresetId::OpenRouter, "openrouter"),
             (PresetId::Groq, "groq"),
+            (PresetId::Anthropic, "anthropic"),
             (PresetId::Custom, "custom"),
         ] {
             for protocol in [
                 Protocol::Ollama,
                 Protocol::Gemini,
+                Protocol::Anthropic,
                 Protocol::OpenAiCompatible,
             ] {
                 let endpoint = Endpoint {

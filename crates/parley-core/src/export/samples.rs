@@ -80,6 +80,7 @@ pub fn chat() -> SessionExport {
         MessagePart::Thinking {
             text: "Looks like a parser.".into(),
             signature: Some("secret-signature".into()),
+            redacted: false,
         },
     );
     answer.usage = Usage {

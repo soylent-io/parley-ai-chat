@@ -13,6 +13,7 @@ use parley_core::llm::{
     NetworkError, Params, ProviderError, Role,
 };
 
+use crate::anthropic::{self, thinking};
 use crate::errors::{Failure, classify, is_empty_chunk};
 use crate::events::{EventMapper, NoteFrame, Step};
 use crate::http::Api;
@@ -49,6 +50,9 @@ impl GenaiProtocol {
         shared: &Shared,
     ) -> Self {
         endpoint.base_url = normalized(&endpoint.base_url);
+        if endpoint.protocol == Protocol::Anthropic {
+            endpoint.base_url = anthropic::api_url(&endpoint.base_url);
+        }
         Self {
             connection: Arc::new(Connection {
                 preset: preset::info(endpoint.preset),
@@ -104,12 +108,14 @@ impl Connection {
 
     /// Logs a failure, without the provider's words, and hides the key in it.
     fn finish(&self, failure: Failure) -> ProviderError {
+        let request_id = failure.request_id.clone();
         let error = failure.presentable(self.key.as_ref());
         tracing::warn!(
             endpoint = %self.endpoint.id,
             preset = ?self.endpoint.preset,
             kind = ?error.kind,
             status = error.status,
+            request_id,
             "provider request failed"
         );
         error
@@ -239,6 +245,16 @@ impl Call {
                     }
                 }
                 drop(attempt);
+                if failure.rejects_thinking()
+                    && let Some(request) = &mut request
+                    && thinking::remove(&mut request.messages)
+                {
+                    tracing::info!(
+                        endpoint = %connection.endpoint.id,
+                        "sending a chat request again without its thinking blocks"
+                    );
+                    continue;
+                }
                 if request.is_none() || !failure.is_retryable() {
                     yield Err(connection.finish(failure));
                     return;

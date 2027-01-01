@@ -23,6 +23,8 @@ use crate::options::attached;
 use crate::preset::info;
 use crate::{Shared, default_model, protocol_for};
 
+mod anthropic;
+
 const KEY: &str = "test-key-123";
 
 /// An endpoint of the preset at a local server.
@@ -59,7 +61,7 @@ impl Fixture {
     async fn new(preset: PresetId) -> Self {
         let server = MockServer::start().await;
         let path = match preset {
-            PresetId::Ollama => "",
+            PresetId::Ollama | PresetId::Anthropic => "",
             PresetId::Gemini => "/v1beta",
             _ => "/api/v1",
         };
@@ -622,6 +624,11 @@ async fn incomplete_replies_end_with_closed() {
             ndjson(fixture!("ollama/closed_early.ndjson")),
             1,
         ),
+        (
+            PresetId::Anthropic,
+            sse(fixture!("anthropic/closed_early.sse")),
+            1,
+        ),
     ] {
         let events = Fixture::new(preset).await.reply(response).await;
         let (events, kind) = failed(events);
@@ -1116,6 +1123,7 @@ async fn verify_calls() {
         (PresetId::Gemini, "/v1beta/models"),
         (PresetId::OpenRouter, "/api/v1/key"),
         (PresetId::Groq, "/api/v1/models"),
+        (PresetId::Anthropic, "/v1/models"),
         (PresetId::Custom, "/api/v1/models"),
     ] {
         let fixture = Fixture::new(preset).await;

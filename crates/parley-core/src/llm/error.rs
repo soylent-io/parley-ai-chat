@@ -170,6 +170,10 @@ impl ProviderError {
             ErrorKind::Quota(Quota::Balance) if preset == PresetId::OpenRouter => format!(
                 "Your {name} balance is too low; a negative balance blocks free models too."
             ),
+            // Also a spend limit that the user set.
+            ErrorKind::Quota(Quota::Balance) if preset == PresetId::Anthropic => {
+                format!("Your {name} account has no credit left or reached its spend limit.")
+            }
             ErrorKind::Quota(Quota::Balance) => {
                 format!("Your {name} account has no credit left.")
             }
@@ -179,6 +183,9 @@ impl ProviderError {
                 self.retry_after
                     .map_or_else(|| "in a moment".to_owned(), wait_text)
             ),
+            ErrorKind::Overloaded if preset == PresetId::Anthropic => {
+                format!("{name} is overloaded right now. Try again in a moment.")
+            }
             ErrorKind::Overloaded => format!("{name} is overloaded; try again in a moment."),
             ErrorKind::ContextTooLong => {
                 format!("This conversation is too long for {model} on {name}.")
@@ -356,6 +363,7 @@ mod tests {
         let groq = endpoint(PresetId::Groq, "Groq", "https://g.example/");
         let ollama = endpoint(PresetId::Ollama, "Ollama", "http://localhost:11434/");
         let custom = endpoint(PresetId::Custom, "LM Studio", "http://localhost:1234/v1");
+        let anthropic = endpoint(PresetId::Anthropic, "Anthropic", "https://a.example");
         let error = ProviderError::from;
         let blocked = |part, reason: Option<&str>| {
             error(ErrorKind::Blocked {
@@ -452,6 +460,26 @@ mod tests {
                 error(ErrorKind::Overloaded),
                 &gemini,
                 "Gemini is overloaded; try again in a moment.",
+            ),
+            (
+                error(ErrorKind::Overloaded),
+                &anthropic,
+                "Anthropic is overloaded right now. Try again in a moment.",
+            ),
+            (
+                error(ErrorKind::Quota(Quota::Balance)),
+                &anthropic,
+                "Your Anthropic account has no credit left or reached its spend limit.",
+            ),
+            (
+                error(ErrorKind::RateLimited),
+                &anthropic,
+                "Anthropic is rate limiting requests; try again in a moment.",
+            ),
+            (
+                error(ErrorKind::ContextTooLong),
+                &anthropic,
+                "This conversation is too long for m-1 on Anthropic.",
             ),
             (
                 error(ErrorKind::ContextTooLong),

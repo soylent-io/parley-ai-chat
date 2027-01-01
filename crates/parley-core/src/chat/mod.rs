@@ -108,10 +108,14 @@ pub fn build_request<'a>(
 fn part(part: &MessagePart, message: &Message) -> Option<Part> {
     match part {
         MessagePart::Text { text } => Some(Part::Text(text.clone())),
-        MessagePart::Thinking { text, signature } => Some(Part::Thinking {
+        MessagePart::Thinking {
+            text,
+            signature,
+            redacted,
+        } => Some(Part::Thinking {
             text: text.clone(),
             signature: signature.clone(),
-            redacted: false,
+            redacted: *redacted,
             model: message.model.clone(),
         }),
         // Not produced yet.
@@ -133,6 +137,7 @@ pub fn apply(reply: &mut Message, event: ChatEvent) {
             _ => parts.push(MessagePart::Thinking {
                 text: delta,
                 signature: None,
+                redacted: false,
             }),
         },
         ChatEvent::ThinkingSignature(new) => {
@@ -148,9 +153,19 @@ pub fn apply(reply: &mut Message, event: ChatEvent) {
                     MessagePart::Thinking {
                         text: String::new(),
                         signature: Some(new),
+                        redacted: false,
                     },
                 ),
             }
+        }
+        ChatEvent::ThinkingBlocks(blocks) => {
+            parts.retain(|part| !matches!(part, MessagePart::Thinking { .. }));
+            let blocks = blocks.into_iter().map(|block| MessagePart::Thinking {
+                text: block.text,
+                signature: Some(block.signature),
+                redacted: block.redacted,
+            });
+            parts.splice(0..0, blocks);
         }
         ChatEvent::Usage(usage) => {
             reply.usage = domain::Usage {
@@ -188,7 +203,7 @@ mod tests {
     use super::*;
     use crate::domain::{MessageId, SessionId};
     use crate::endpoint::{PresetId, Protocol};
-    use crate::llm::{ErrorKind, Params, ReasoningEffort, StopReason, Usage};
+    use crate::llm::{ErrorKind, Params, ReasoningEffort, StopReason, ThinkingBlock, Usage};
 
     fn endpoint(id: &str, model: Option<&str>) -> Endpoint {
         Endpoint {
@@ -306,6 +321,7 @@ mod tests {
         MessagePart::Thinking {
             text: text.into(),
             signature: signature.map(str::to_owned),
+            redacted: false,
         }
     }
 
@@ -440,6 +456,54 @@ mod tests {
         ]);
         assert_eq!(reply.parts, [thinking("", Some("sig")), text("Hi")]);
         assert_eq!(reply.thinking(), "");
+    }
+
+    #[test]
+    fn blocks_replace_the_streamed_thinking() {
+        let block = |text: &str, signature: &str, redacted| ThinkingBlock {
+            text: text.into(),
+            signature: signature.into(),
+            redacted,
+        };
+        let reply = reply_from([
+            ChatEvent::ThinkingDelta("onetwo".into()),
+            ChatEvent::TextDelta("Hi".into()),
+            ChatEvent::ThinkingBlocks(vec![
+                block("one", "s1", false),
+                block("", "{}", true),
+                block("two", "s2", false),
+            ]),
+        ]);
+        let redacted = MessagePart::Thinking {
+            text: String::new(),
+            signature: Some("{}".into()),
+            redacted: true,
+        };
+        assert_eq!(
+            reply.parts,
+            [
+                thinking("one", Some("s1")),
+                redacted,
+                thinking("two", Some("s2")),
+                text("Hi")
+            ]
+        );
+        assert_eq!(reply.thinking(), "one\n\ntwo");
+
+        let sent = build_request(
+            "m",
+            &SessionSettings::default(),
+            &Capabilities::default(),
+            [&reply],
+            &BTreeMap::new(),
+        );
+        let expected = Part::Thinking {
+            text: String::new(),
+            signature: Some("{}".into()),
+            redacted: true,
+            model: Some("m".into()),
+        };
+        assert_eq!(sent.messages[0].parts[1], expected);
     }
 
     #[test]
