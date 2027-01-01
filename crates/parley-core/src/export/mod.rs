@@ -14,7 +14,8 @@ use jiff::tz::TimeZone;
 use crate::chat::split_error;
 use crate::clock::UnixMillis;
 use crate::domain::{
-    Attachment, AttachmentId, Message, MessageStatus, Role, Session, SessionId, shown_title,
+    Attachment, AttachmentId, Message, MessagePart, MessageStatus, Role, Session, SessionId,
+    shown_title,
 };
 use crate::endpoint::Endpoint;
 use crate::format::local_time;
@@ -98,6 +99,19 @@ pub fn message_file_name(title: &str, message: &Message, tz: &TimeZone, extensio
     };
     let time = local_time(message.created_at, tz, "%Y-%m-%d %H%M");
     names::name_with_ending(title, &format!(" - {role} {time}"), extension)
+}
+
+/// The tools the message calls. Arguments and results are only in the JSON.
+fn called_tools(message: &Message) -> impl Iterator<Item = &str> {
+    message.parts.iter().filter_map(|part| match part {
+        MessagePart::ToolUse { name, .. } => Some(name.as_str()),
+        _ => None,
+    })
+}
+
+/// Results of tools have only their files to show.
+fn is_shown(message: &Message) -> bool {
+    message.role != Role::Tool || !message.attachments.is_empty()
 }
 
 fn role_name(role: Role) -> &'static str {

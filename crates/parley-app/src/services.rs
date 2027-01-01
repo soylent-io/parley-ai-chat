@@ -11,6 +11,7 @@ use parley_core::domain::Attachment;
 use parley_core::endpoint::Endpoint;
 use parley_core::export::PdfDocument;
 use parley_core::llm::{ApiKey, ChatProtocol, ModelInfo};
+use parley_core::tools::{NoTools, ToolRegistry};
 use parley_pdf::{Fonts, Pdf, PdfError, Progress};
 use parley_platform::clipboard::{Clip, Clipboard, SystemClipboard};
 use parley_platform::dialogs::{FileDialog, SystemFileDialog};
@@ -29,6 +30,7 @@ pub struct Services {
     pub dialogs: Arc<dyn FileDialog>,
     pub clipboard: Arc<dyn Clipboard>,
     pub pdf: Arc<dyn PdfRenderer>,
+    pub tools: Arc<dyn ToolRegistry>,
     /// Read-locked by each running change of a key and each file being saved.
     changes: Arc<RwLock<()>>,
 }
@@ -96,6 +98,7 @@ impl Services {
             dialogs: Arc::new(SystemFileDialog),
             clipboard: Arc::new(SystemClipboard),
             pdf: Arc::new(Typesetter),
+            tools: Arc::new(NoTools),
             changes: Arc::default(),
         }
     }

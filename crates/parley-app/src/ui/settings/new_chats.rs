@@ -16,7 +16,7 @@ pub fn view<'a>(view: &SettingsView<'a>) -> Option<Element<'a, Message>> {
     let picker = models::picker(view.models, settings, target, Message::NewChats);
     let section = section("New chats")
         .push(picker.boxed())
-        .push(models::status(view.models, Some(target)))
+        .push(models::status(view.models, Some(target), false))
         .push(params::view(
             view.models,
             target,

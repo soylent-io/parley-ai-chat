@@ -88,6 +88,9 @@ impl From<&ModelInfo> for ModelChoice {
         if model.free {
             label.push_str(" · Free");
         }
+        if model.capabilities.as_ref().is_some_and(|c| c.tools) {
+            label.push_str(" · Tools");
+        }
         Self {
             id: id.clone(),
             label,

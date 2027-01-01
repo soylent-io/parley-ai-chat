@@ -1,12 +1,13 @@
 //! A message with what is needed to draw it.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use iced::widget::markdown;
 use parley_core::domain::{Message, MessageStatus, Role};
 
-use super::HighlightCache;
+use super::{CardPart, HighlightCache};
 
 pub struct MessageView {
     pub message: Message,
@@ -19,6 +20,8 @@ pub struct MessageView {
     pub thinking_open: bool,
     /// Known for replies of this run.
     pub thought_for: Option<Duration>,
+    /// What of the cards is open, by the id of the call.
+    open_cards: HashSet<(String, CardPart)>,
 }
 
 impl MessageView {
@@ -30,6 +33,7 @@ impl MessageView {
             highlights: RefCell::default(),
             thinking_open: false,
             thought_for: None,
+            open_cards: HashSet::new(),
         };
         view.parse();
         view
@@ -57,6 +61,20 @@ impl MessageView {
             self.content = markdown::Content::parse(&text);
         }
         self.parsed = text.len();
+    }
+
+    pub fn toggle_card(&mut self, call: String, part: CardPart) {
+        let card = (call, part);
+        if !self.open_cards.remove(&card) {
+            self.open_cards.insert(card);
+        }
+    }
+
+    pub fn is_card_open(&self, call: &str, part: CardPart) -> bool {
+        // There are only a few.
+        self.open_cards
+            .iter()
+            .any(|(id, p)| id == call && *p == part)
     }
 
     pub fn is_streaming(&self) -> bool {

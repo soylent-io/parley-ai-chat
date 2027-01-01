@@ -127,8 +127,8 @@ pub(crate) struct Calls {
     ids: BTreeSet<String>,
     /// Calls that came as fragments: genai's id, ours and whether it is complete.
     started: Vec<(String, String, bool)>,
-    /// Complete, with our ids.
-    calls: Vec<ToolCall>,
+    /// With our ids.
+    complete: Vec<ToolCall>,
 }
 
 impl Calls {
@@ -138,7 +138,7 @@ impl Calls {
             complete_chunks: matches!(preset, PresetId::Gemini | PresetId::Ollama),
             ids: BTreeSet::new(),
             started: Vec::new(),
-            calls: Vec::new(),
+            complete: Vec::new(),
         }
     }
 
@@ -150,7 +150,7 @@ impl Calls {
         if self.complete_chunks {
             let id = self.unique(&call.call_id, &call.fn_name);
             let start = start(&id, &call.fn_name);
-            self.calls.push(ToolCall {
+            self.complete.push(ToolCall {
                 call_id: id,
                 ..call
             });
@@ -193,7 +193,7 @@ impl Calls {
                             events.push(start(&id, &call.fn_name));
                             id
                         });
-                        self.calls.push(ToolCall {
+                        self.complete.push(ToolCall {
                             call_id: id,
                             thought_signatures: None,
                             ..call
@@ -203,7 +203,7 @@ impl Calls {
                 }
             }
         }
-        for call in std::mem::take(&mut self.calls) {
+        for call in std::mem::take(&mut self.complete) {
             let (input, invalid_input) = arguments(call.fn_arguments);
             let mut signatures = call.thought_signatures.unwrap_or_default();
             signatures.append(&mut details);
@@ -220,7 +220,7 @@ impl Calls {
 
     /// Whether the signature came with a call, not with the thinking.
     pub(crate) fn has_signature(&self, signature: &str) -> bool {
-        let mut signatures = self.calls.iter().flat_map(|c| &c.thought_signatures);
+        let mut signatures = self.complete.iter().flat_map(|c| &c.thought_signatures);
         signatures.any(|signatures| signatures.iter().any(|s| s == signature))
     }
 

@@ -6,9 +6,11 @@ mod editing;
 mod header;
 mod matches;
 mod pane;
+mod tools;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::stream::SelectAll;
@@ -18,6 +20,7 @@ use iced_test::runtime::{
     Action as RuntimeAction, clipboard as runtime_clipboard, task::into_stream,
     window as runtime_window,
 };
+use parley_core::clock::SystemClock;
 use parley_core::dirs::AppDirs;
 use parley_core::domain::{MessagePart, Usage};
 use parley_core::endpoint::{EndpointId, PresetId, Protocol};
@@ -26,6 +29,7 @@ use parley_core::llm::{
     ModelInfo, ProviderError, StopReason,
 };
 use parley_core::store::SessionFilter;
+use parley_core::tools::FakeToolRegistry;
 use parley_platform::clipboard::FakeClipboard;
 use parley_platform::dialogs::FakeFileDialog;
 use parley_platform::opener::RecordingOpener;
@@ -135,8 +139,21 @@ fn with_endpoints(ids: &[&str]) -> Settings {
     }
 }
 
+/// The system's, which tests can put forward.
+#[derive(Default)]
+struct TestClock(AtomicI64);
+
+impl Clock for TestClock {
+    fn now(&self) -> UnixMillis {
+        SystemClock.now() + self.0.load(Ordering::Relaxed)
+    }
+}
+
 struct Fixture {
     app: App,
+    clock: Arc<TestClock>,
+    /// Without tools at first.
+    tools: Arc<FakeToolRegistry>,
     window: window::Id,
     store: Store,
     provider: FakeProvider,
@@ -180,12 +197,18 @@ impl Fixture {
         services.clipboard = clipboard.clone();
         let pdf = Arc::new(downloads::FakeRenderer::default());
         services.pdf = pdf.clone();
+        let tools = Arc::new(FakeToolRegistry::default());
+        services.tools = tools.clone();
+        let clock = Arc::new(TestClock::default());
         let mut fixture = Self {
             app: App::new(Deps {
                 settings,
                 services,
+                clock: clock.clone(),
                 ..Deps::new(&AppDirs::in_profile(dir.path()))
             }),
+            clock,
+            tools,
             window: window::Id::unique(),
             store: store.clone(),
             provider,
@@ -604,7 +627,7 @@ async fn reply_continues_in_another_session() {
     f.answer_text(" two");
     let text = |f: &Fixture| match &f.app.chat().replies[&first].state {
         State::Streaming(streaming) => streaming.message.text().into_owned(),
-        State::Starting { .. } => String::new(),
+        State::Starting { .. } | State::Calling(_) => String::new(),
     };
     f.until(|f| text(f) == "one two").await;
     assert_eq!(f.texts(), [""; 0]);

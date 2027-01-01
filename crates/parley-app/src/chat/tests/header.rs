@@ -20,7 +20,7 @@ use parley_core::samples::png;
 
 const DAY: UnixMillis = 24 * 60 * 60 * 1000;
 
-fn model(id: &str, capabilities: Capabilities) -> ModelInfo {
+pub fn model(id: &str, capabilities: Capabilities) -> ModelInfo {
     ModelInfo {
         id: id.into(),
         display_name: id.into(),
@@ -45,13 +45,13 @@ fn plain_model(id: &str) -> ModelInfo {
     model(id, Capabilities::default())
 }
 
-fn now() -> UnixMillis {
+pub fn now() -> UnixMillis {
     parley_core::clock::SystemClock.now()
 }
 
 /// An empty chat with endpoints "a" and "b"; the list of "a" was fetched at this
 /// time.
-async fn chat_with(fetched_at: UnixMillis, models: Vec<ModelInfo>) -> Fixture {
+pub async fn chat_with(fetched_at: UnixMillis, models: Vec<ModelInfo>) -> Fixture {
     let mut f = Fixture::new(with_endpoints(&["a", "b"]), async |store| {
         let list = ModelList { fetched_at, models };
         store.save_model_list("a".into(), list).await.unwrap();
@@ -179,13 +179,20 @@ async fn typed_model_id_is_used_and_marked() {
         let choices = f.app.models().choices(Place::Chat).options().iter();
         choices.map(ToString::to_string).collect::<Vec<_>>()
     };
-    assert_eq!(offered(&f), ["a-1", "other", "Use “my/model-9”"]);
+    assert_eq!(
+        offered(&f),
+        ["a-1 · Tools", "other · Tools", "Use “my/model-9”"]
+    );
     f.models(Models::Typed(Place::Chat, " other ".into()));
-    assert_eq!(offered(&f), ["other", "a-1"], "it is listed");
+    assert_eq!(
+        offered(&f),
+        ["other · Tools", "a-1 · Tools"],
+        "it is listed"
+    );
 
     f.act(Action::Pick(Pick::Model("my/model-9".into())));
     assert_eq!(f.model(), Some("my/model-9"));
-    assert_eq!(offered(&f), ["a-1", "other"]);
+    assert_eq!(offered(&f), ["a-1 · Tools", "other · Tools"]);
     let status = f.app.models().status(&endpoint("a"), f.model());
     assert!(status.starts_with("Not listed by A · Updated "), "{status}");
     assert!(f.finds(status.as_str()));

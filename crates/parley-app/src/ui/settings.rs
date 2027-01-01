@@ -6,9 +6,9 @@ mod providers;
 use std::path::Path;
 
 use iced::Widget;
-use iced::widget::{Column, button, checkbox, column, pick_list, row, text};
+use iced::widget::{Column, button, checkbox, column, pick_list, row, slider, text};
 use iced::{Alignment, Element, Length};
-use parley_core::settings::{FontSettings, Settings, ThemePreference};
+use parley_core::settings::{FontSettings, Settings, ThemePreference, ToolSettings};
 
 use super::map_events::without_wheel;
 use super::style::{STYLE, scrolled, slot};
@@ -59,6 +59,7 @@ pub fn view<'a>(view: &SettingsView<'a>) -> Element<'a, Message> {
             slot(new_chats::view(view), STYLE.padding),
             column![
                 providers::view(view.providers, view.settings),
+                tools(view.settings),
                 downloads(view),
                 diagnostics(view.log_dir),
                 (!HAS_APP_MENU).then(about_section),
@@ -145,6 +146,19 @@ fn window<'a>(view: &SettingsView<'a>) -> Option<Column<Element<'a, Message>>> {
         WindowSection::Hidden => return None,
     };
     Some(section("Window").push(content))
+}
+
+const LIMIT_WIDTH: f32 = 200.0;
+
+fn tools(settings: &Settings) -> Column<Element<'_, Message>> {
+    let limit = settings.tools.max_calls_per_turn;
+    let limit_row = row![
+        text("Most tool calls per message").size(STYLE.text_size),
+        slider(ToolSettings::CALLS, limit, Message::ToolCallLimitChanged).width(LIMIT_WIDTH),
+        text(limit).size(STYLE.text_size),
+    ];
+    let limit_row = limit_row.spacing(STYLE.spacing).align_y(Alignment::Center);
+    section("Tools").push(without_wheel(limit_row))
 }
 
 fn downloads<'a>(view: &SettingsView<'a>) -> Column<Element<'a, Message>> {

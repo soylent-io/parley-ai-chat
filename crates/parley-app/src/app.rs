@@ -77,6 +77,9 @@ pub enum Message {
     ThemeChanged(ThemePreference),
     KeepRunningChanged(bool),
     FontsChanged(FontSettings),
+    ToolCallLimitChanged(u32),
+    /// A second passed while the chat shows a running tool: draw the new time.
+    Tick,
     ResizeSidebar(Resize),
     Providers(providers::Message),
     Models(models::Message),
@@ -469,7 +472,7 @@ impl App {
             tray: TrayState::Pending(deps.tray),
             in_flight: InFlight::default(),
             shutdown_hooks: deps.shutdown_hooks,
-            chat: Chat::new(deps.clock.clone()),
+            chat: Chat::new(deps.clock.clone(), deps.services.tools.clone()),
             models: Models::new(deps.clock.clone(), deps.time_zone),
             downloads: Downloads::new(deps.clock.clone(), deps.time_zone, deps.downloads_dir),
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
@@ -647,12 +650,10 @@ impl App {
                 self.save(SaveScope::Settings);
                 self.detect_theme()
             }
-            Message::KeepRunningChanged(keep) => {
-                self.settings.keep_running = keep;
-                self.save(SaveScope::Settings);
-                vec![]
-            }
+            Message::KeepRunningChanged(keep) => self.change_keep_running(keep),
             Message::FontsChanged(fonts) => self.change_fonts(fonts),
+            Message::ToolCallLimitChanged(limit) => self.change_tool_call_limit(limit),
+            Message::Tick => vec![],
             Message::ResizeSidebar(resize) => self.resize_sidebar(resize),
             Message::Providers(message) => self.update_providers(message),
             Message::Models(message) => {
@@ -701,6 +702,18 @@ impl App {
         self.settings.fonts = fonts.clone();
         self.save(SaveScope::Settings);
         vec![Effect::ApplyFonts(fonts)]
+    }
+
+    fn change_keep_running(&mut self, keep: bool) -> Vec<Effect> {
+        self.settings.keep_running = keep;
+        self.save(SaveScope::Settings);
+        vec![]
+    }
+
+    fn change_tool_call_limit(&mut self, limit: u32) -> Vec<Effect> {
+        self.settings.tools.max_calls_per_turn = limit;
+        self.save(SaveScope::Settings);
+        vec![]
     }
 
     fn resize_sidebar(&mut self, resize: Resize) -> Vec<Effect> {
@@ -1552,7 +1565,15 @@ impl App {
                 let stream = chat::stream_reply(*step, listed, services, store);
                 let (task, handle) = Task::stream(stream).abortable();
                 let id = self.in_flight.insert(handle);
-                self.chat.streaming_as(session, id);
+                self.chat.working_as(session, id);
+                task
+            }
+            chat::Effect::RunTool(run) => {
+                let session = run.session;
+                let task = chat::run_tool(*run, self.services.tools.clone(), store.clone());
+                let (task, handle) = task.abortable();
+                let id = self.in_flight.insert(handle);
+                self.chat.working_as(session, id);
                 task
             }
             chat::Effect::EndStream(id) => {
@@ -1576,6 +1597,11 @@ impl App {
             window::close_requests().map(Message::CloseRequested),
             window::close_events().map(Message::WindowClosed),
             iced::event::listen_with(on_event),
+            if self.shows_time() {
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick)
+            } else {
+                Subscription::none()
+            },
             if self.sidebar_resizing {
                 self.main_events(on_resize_event)
             } else {
@@ -1589,6 +1615,11 @@ impl App {
                 Subscription::none()
             },
         ])
+    }
+
+    /// Something drawn changes with the time.
+    fn shows_time(&self) -> bool {
+        self.open_window(WindowKind::Main).is_some() && self.chat.shows_running_call()
     }
 
     fn main_events(&self, listener: Listener) -> Subscription<Message> {

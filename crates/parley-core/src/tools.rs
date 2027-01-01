@@ -1,6 +1,7 @@
 //! Tools that models can call. Who offers them implements [`ToolRegistry`].
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -84,7 +85,7 @@ impl fmt::Display for ToolError {
 pub trait ToolRegistry: Send + Sync {
     /// Those the session can use now. Called often and while drawing: only
     /// reads what is known.
-    fn tools(&self, session: SessionId) -> Vec<ToolDef>;
+    fn tools(&self, session: SessionId) -> Arc<[ToolDef]>;
 
     /// Runs a tool the user allowed. Dropping the future cancels the call.
     async fn call(
@@ -104,8 +105,8 @@ pub struct NoTools;
 
 #[async_trait::async_trait]
 impl ToolRegistry for NoTools {
-    fn tools(&self, _session: SessionId) -> Vec<ToolDef> {
-        vec![]
+    fn tools(&self, _session: SessionId) -> Arc<[ToolDef]> {
+        Arc::default()
     }
 
     async fn call(&self, _: SessionId, name: &str, _: Value) -> Result<ToolOutput, ToolError> {
@@ -126,7 +127,9 @@ mod fake {
 
     use serde_json::json;
 
-    use super::*;
+    use super::{
+        Approval, Arc, SessionId, ToolDef, ToolError, ToolOutput, ToolRegistry, ToolSpec, Value,
+    };
 
     /// What a call gives, and after which time.
     #[derive(Debug, Clone)]
@@ -201,8 +204,8 @@ mod fake {
 
     #[async_trait::async_trait]
     impl ToolRegistry for FakeToolRegistry {
-        fn tools(&self, _session: SessionId) -> Vec<ToolDef> {
-            self.state().tools.clone()
+        fn tools(&self, _session: SessionId) -> Arc<[ToolDef]> {
+            self.state().tools.clone().into()
         }
 
         async fn call(

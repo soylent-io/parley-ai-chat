@@ -104,6 +104,10 @@ pub struct ToolSettings {
 impl ToolSettings {
     pub const CALLS: RangeInclusive<u32> = 1..=200;
 
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes a reference"
+    )]
     fn is_default(&self) -> bool {
         *self == Self::default()
     }

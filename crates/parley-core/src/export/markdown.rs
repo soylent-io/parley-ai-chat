@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 
-use super::{SessionExport, attachment_name, ending, role_name};
+use super::{SessionExport, attachment_name, called_tools, ending, is_shown, role_name};
 use crate::domain::{Attachment, AttachmentId, AttachmentKind, Message, Role};
 
 /// `paths` are those of the attachments, relative to the file; one that is not
@@ -21,7 +21,7 @@ pub fn session_markdown(export: &SessionExport, paths: &BTreeMap<AttachmentId, S
         about = format!("{about} · {}", models.join(", "));
     }
     let mut sections = vec![format!("# {title}"), about];
-    for message in &export.messages {
+    for message in export.messages.iter().filter(|m| is_shown(m)) {
         let model = message.model.as_deref();
         let model = model.filter(|_| message.role == Role::Assistant);
         let time = export.time(message.created_at);
@@ -38,6 +38,8 @@ pub fn session_markdown(export: &SessionExport, paths: &BTreeMap<AttachmentId, S
             ));
         }
         sections.extend(text(message));
+        let calls = called_tools(message);
+        sections.extend(calls.map(|name| format!("_Tool call: {}_", escaped(&in_line(name)))));
         let files = export.attachments_of(message);
         sections.extend(files.map(|file| link(file, paths.get(&file.id))));
         sections
@@ -164,6 +166,19 @@ mod tests {
         assert_eq!(
             encoded("Fix #12 (50%)_files/a&b>.png"),
             "Fix %2312 (50%25)_files/a%26b%3E.png"
+        );
+    }
+
+    #[test]
+    fn tool_calls_are_named() {
+        let export = samples::export(samples::tool_turn(), vec![]);
+        let text = session_markdown(&export, &BTreeMap::new());
+        let (_, text) = text.split_once("## Assistant").unwrap();
+        assert!(text.contains("_Tool call: files\\_\\_read_"), "{text}");
+        assert!(text.contains("It says hi."));
+        assert!(
+            !text.contains("## Tool") && !text.contains("secret"),
+            "{text}"
         );
     }
 

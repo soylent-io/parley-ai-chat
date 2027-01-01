@@ -5,8 +5,8 @@ use jiff::tz::{TimeZone, offset};
 use super::SessionExport;
 use crate::clock::UnixMillis;
 use crate::domain::{
-    Attachment, AttachmentId, AttachmentKind, Message, MessageId, MessagePart, MessageStatus, Role,
-    Session, SessionId, SessionSettings, Usage,
+    Attachment, AttachmentId, AttachmentKind, Message, MessageId, MessagePart, MessageStatus,
+    ResultContent, Role, Session, SessionId, SessionSettings, ToolOutcome, Usage,
 };
 
 /// 2026-12-01 10:02 at UTC+1.
@@ -39,6 +39,35 @@ pub fn message(role: Role, text: &str) -> Message {
         usage: Usage::default(),
         model: (role == Role::Assistant).then(|| "llama3.2".into()),
     }
+}
+
+/// A question, a call, its result and the answer.
+pub fn tool_turn() -> Vec<Message> {
+    let call = MessagePart::ToolUse {
+        id: "1".into(),
+        name: "files__read".into(),
+        input: serde_json::json!({"path": "secret"}),
+        invalid_input: None,
+        signatures: vec![],
+    };
+    let result = MessagePart::ToolResult {
+        tool_use_id: "1".into(),
+        content: vec![ResultContent::Text {
+            text: "secret".into(),
+        }],
+        is_error: false,
+        outcome: ToolOutcome::Ok,
+    };
+    let with = |role, part| Message {
+        parts: vec![part],
+        ..message(role, "")
+    };
+    vec![
+        message(Role::User, "Read it"),
+        with(Role::Assistant, call),
+        with(Role::Tool, result),
+        message(Role::Assistant, "It says hi."),
+    ]
 }
 
 pub fn export(messages: Vec<Message>, attachments: Vec<Attachment>) -> SessionExport {

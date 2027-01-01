@@ -288,7 +288,7 @@ mod tests {
         for name in always {
             registry.set_approval(name, Approval::AlwaysAllow);
         }
-        registry.tools(SessionId::generate())
+        registry.tools(SessionId::generate()).to_vec()
     }
 
     fn turn(limit: u32) -> ToolLoop {
@@ -358,7 +358,7 @@ mod tests {
     fn no_calls_end_the_turn() {
         let progress = turn(1).step_ended(&step(&[]), &tools(&[]));
         assert_eq!(progress.next, Next::End);
-        assert!(progress.results.is_empty());
+        assert_eq!(progress.results, []);
     }
 
     #[test]
