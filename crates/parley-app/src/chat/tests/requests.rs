@@ -508,6 +508,11 @@ async fn a_server_gives_up() {
     f.press_late("Dismiss");
     assert!(!f.finds(SHEET));
     f.asks_for(3, InputKind::UnsupportedForm);
+    f.server_event(McpEvent::InputClosed {
+        id: InputId(3),
+        by_server: true,
+    });
+    assert!(f.finds("This server asked for a form Parley cannot show"));
     // Nor does it move what is there.
     f.clock.advance(TOO_EARLY);
     f.asks_for(4, InputKind::UnsupportedForm);

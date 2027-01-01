@@ -491,6 +491,10 @@ impl Requests {
     }
 
     fn closed(&mut self, id: InputId, by_server: bool) -> Vec<Effect> {
+        // A notice stays until the user has read it.
+        if self.item(id).is_some_and(|item| !item.is_open()) {
+            return vec![];
+        }
         let Some(item) = self.remove(id) else {
             return vec![];
         };

@@ -245,19 +245,19 @@ impl Chat {
         self.moved = self.clock.now();
     }
 
-    /// Escape answered a server. Held or pressed twice, it does not also stop the reply.
+    /// Escape answered a server. Pressed twice, it does not also stop the reply or an edit.
     pub fn escaped(&mut self) {
         self.escaped = self.clock.now();
     }
 
-    /// Whether Escape stops the reply now.
-    pub fn stops_by_key(&mut self) -> bool {
+    /// Whether Escape in a field is meant for it.
+    pub fn takes_escape(&mut self) -> bool {
         let now = self.clock.now();
-        let is_stopped = !is_too_early(now, self.escaped);
-        if !is_stopped {
+        let is_meant = !is_too_early(now, self.escaped);
+        if !is_meant {
             self.escaped = now;
         }
-        is_stopped
+        is_meant
     }
 
     pub fn moved_at(&self) -> UnixMillis {

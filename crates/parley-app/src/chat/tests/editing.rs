@@ -360,7 +360,7 @@ async fn keys_in_the_editor() {
     f.act(input.clone());
     assert_eq!(f.edited_text().as_deref(), Some("q0\n"));
     let (messages, used) = f.press_in(EDITOR_ID, Named::Escape, Modifiers::empty());
-    assert!(matches!(messages[..], [Message::Chat(Action::CancelEdit)]) && used);
+    assert!(matches!(messages[..], [Message::Chat(Action::CancelEditByKey)]) && used);
 }
 
 #[tokio::test]

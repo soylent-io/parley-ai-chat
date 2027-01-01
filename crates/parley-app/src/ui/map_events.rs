@@ -28,7 +28,16 @@ pub fn editor_without_shortcuts<'a, Message: 'a>(
 }
 
 fn without_command_text(event: &Event, _: Modifiers) -> Option<Cow<'_, Event>> {
-    (!types_with_command(event)).then_some(Cow::Borrowed(event))
+    // Held, Escape must not also answer what gets the focus after the first press.
+    let is_held_escape = matches!(
+        event,
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(Named::Escape),
+            repeat: true,
+            ..
+        })
+    );
+    (!is_held_escape && !types_with_command(event)).then_some(Cow::Borrowed(event))
 }
 
 /// Also without undo: iced no longer crashes after it or reports a change when there

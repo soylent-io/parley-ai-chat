@@ -87,8 +87,10 @@ pub enum Action {
     Edit(text_editor::Action),
     Send,
     Stop,
-    /// With Escape in the field. See [`Chat::stops_by_key`].
+    /// With Escape in the field. See [`Chat::takes_escape`].
     StopByKey,
+    /// As above.
+    CancelEditByKey,
     /// Replace the reply at the end, failed or not.
     Retry,
     /// Go on after the tool calls at the end.
@@ -951,7 +953,7 @@ impl Chat {
                 // The button took the focus.
                 vec![Effect::FocusEditor]
             }
-            Action::CancelEdit => {
+            Action::CancelEdit | Action::CancelEditByKey => {
                 self.editors.remove(&id);
                 vec![Effect::FocusComposer]
             }

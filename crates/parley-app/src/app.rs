@@ -1083,7 +1083,9 @@ impl App {
 
     fn on_chat_action(&mut self, action: chat::Action) -> Vec<Effect> {
         use chat::Action;
-        if matches!(action, Action::StopByKey) && !self.chat.stops_by_key() {
+        if matches!(action, Action::StopByKey | Action::CancelEditByKey)
+            && !self.chat.takes_escape()
+        {
             return vec![];
         }
         let shows_models = match &action {

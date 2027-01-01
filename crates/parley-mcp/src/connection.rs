@@ -229,6 +229,13 @@ impl Desk {
         self.hung_up.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// We end the connection, unless it is over already.
+    fn close(&self) {
+        if !self.ended.is_cancelled() && !self.hung_up().is_cancelled() {
+            self.closing.cancel();
+        }
+    }
+
     /// Waits for the end of the connection. Whether the server ended it.
     async fn gone(&self) -> bool {
         let hung_up = self.hung_up().clone();
@@ -504,7 +511,7 @@ impl Link for Connection {
     }
 
     async fn stop(mut self: Box<Self>) {
-        self.caller.desk.closing.cancel();
+        self.caller.desk.close();
         if let Some(close) = self.close.take() {
             close.cancel();
         }
@@ -523,7 +530,7 @@ impl Link for Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         self.listener.abort();
-        self.caller.desk.closing.cancel();
+        self.caller.desk.close();
         if let Some(close) = self.close.take() {
             close.cancel();
         }
@@ -1170,8 +1177,10 @@ mod tests {
                 .is_err()
         );
         desk.hung_up().cancel();
+        desk.close();
         assert!(desk.gone().await);
-        desk.closing.cancel();
+        *desk.hung_up() = CancellationToken::new();
+        desk.close();
         assert!(!desk.gone().await);
     }
 

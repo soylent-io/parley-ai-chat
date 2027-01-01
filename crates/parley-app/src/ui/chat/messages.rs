@@ -145,7 +145,7 @@ fn user<'a>(open: &'a OpenChat, view: &'a MessageView, can_edit: bool) -> Elemen
 fn edited<'a>(open: &'a OpenChat, editor: &'a Editor, can_save: bool) -> Element<'a, Message> {
     let keys = Keys {
         enter: Action::SaveEdit,
-        escape: Some(Action::CancelEdit),
+        escape: Some(Action::CancelEditByKey),
         // Only text: attachments cannot be added.
         paste: None,
     };

@@ -14,7 +14,7 @@ Sampling and elicitation requests SHALL be handled the same way whether a server
 - **THEN** the tool call is retried with the form content and the same `requestState`, and its result is used
 
 ### Requirement: Refused requests
-Only capabilities enabled for a server SHALL be declared to it, and other requests SHALL be refused. Where the protocol has no way to answer a request with an error (MCP 2026-07-28), the error SHALL end the tool call instead.
+Only capabilities enabled for a server SHALL be declared to it, and other requests SHALL be refused. Where the protocol has no way to answer a request with an error (MCP 2026-07-28), the error SHALL end the tool call instead. A server SHALL be limited to 30 requests of any kind per minute and 10 open ones; others SHALL be refused.
 
 #### Scenario: Sampling turned off
 - **WHEN** a server's sampling setting is Off
