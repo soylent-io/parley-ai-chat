@@ -8,33 +8,30 @@ mod markdown;
 mod messages;
 mod thumbnail;
 mod tool_card;
+mod tools;
 
 use iced::Widget;
 use iced::widget::{button, center, column, container, scrollable, sensor, stack, text};
 use iced::{Alignment, Element, Length, Theme, border};
 use parley_core::settings::Settings;
 
+use super::MainView;
 use super::style::{STYLE, muted, scrolled, secondary, slot, small};
 use crate::app::Message;
 use crate::chat::{Action, Chat, Event, MESSAGES_ID, OpenChat, Position};
-use crate::models::Models;
 
 /// Longer lines are hard to read.
 const MAX_WIDTH: f32 = 720.0;
 /// Of the messages, relative to the text size.
 const LINE_HEIGHT: f32 = 1.5;
 
-/// `theme` colours the Markdown.
-///
 /// `notices` go over the end of the messages, or over the top of an opened image,
 /// which has its buttons below.
 pub fn view<'a>(
-    chat: &'a Chat,
-    settings: &'a Settings,
-    models: &'a Models,
-    theme: &Theme,
+    view: &MainView<'a>,
     notices: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
+    let (chat, settings, models) = (view.chat, view.settings, view.models);
     let Some(open) = chat.open_chat() else {
         let hint = center(text("No chat selected").size(STYLE.text_size));
         return stack![hint, notices.map(at_bottom)].boxed();
@@ -54,8 +51,8 @@ pub fn view<'a>(
         None => (notices, None),
     };
     let chat_view = column![
-        header::view(chat, open, settings, models),
-        message_list(chat, open, settings, theme, over_messages),
+        header::view(view, open),
+        message_list(chat, open, settings, &view.theme, over_messages),
         centered(bottom),
     ];
     let preview = preview.map(|preview| attachments::preview(open, preview));

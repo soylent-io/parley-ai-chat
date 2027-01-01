@@ -8,8 +8,14 @@ use iced::futures::StreamExt;
 use iced::{Event, Task, mouse, window};
 use iced_test::runtime::user_interface::{Cache, UserInterface};
 use iced_test::runtime::{Action, task};
+use serde_json::{Value, json};
+use wiremock::matchers::any;
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::app::{App, Message};
+
+/// High enough for all sections of the Settings window.
+pub const SETTINGS_SIZE: iced::Size = iced::Size::new(680.0, 2000.0);
 
 /// Draws without a window.
 pub async fn renderer() -> iced::Renderer {
@@ -25,6 +31,47 @@ pub async fn first_message<T: Send + 'static>(task: Task<T>) -> (T, Duration) {
         Some(Action::Output(message)) => (message, start.elapsed()),
         _ => panic!("no message"),
     }
+}
+
+/// An MCP server of the 2025-11-25 protocol with these tools. Each answers with its
+/// name and arguments.
+pub async fn mcp_server(tools: &'static [&'static str]) -> MockServer {
+    let server = MockServer::start().await;
+    let answer = move |request: &Request| {
+        let Ok(request) = request.body_json::<Value>() else {
+            return ResponseTemplate::new(405);
+        };
+        let Some(id) = request.get("id") else {
+            return ResponseTemplate::new(202);
+        };
+        let params = &request["params"];
+        let result = match request["method"].as_str().unwrap_or_default() {
+            "initialize" => json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake", "version": "1.2"},
+            }),
+            "tools/list" => {
+                let tools = tools.iter().map(|name| {
+                    json!({"name": name, "description": "A tool", "inputSchema": {"type": "object"}})
+                });
+                json!({"tools": tools.collect::<Vec<_>>()})
+            }
+            "tools/call" => {
+                let text = format!("{} {}", params["name"], params["arguments"]);
+                json!({"content": [{"type": "text", "text": text}]})
+            }
+            _ => {
+                let error = json!({"code": -32601, "message": "unknown method"});
+                let error = json!({"jsonrpc": "2.0", "id": id, "error": error});
+                return ResponseTemplate::new(200).set_body_json(error);
+            }
+        };
+        let answer = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        ResponseTemplate::new(200).set_body_json(answer)
+    };
+    Mock::given(any()).respond_with(answer).mount(&server).await;
+    server
 }
 
 /// Unlike the simulator, keeps the state of the widgets from view to view.

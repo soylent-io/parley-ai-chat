@@ -63,26 +63,9 @@ pub struct Confirm {
 
 /// Covers the window.
 pub fn view(dialog: &Confirm) -> Element<'_, Message> {
-    let button = |label, choice, style: fn(&Theme, button::Status) -> button::Style| {
-        let focused = dialog.focused == choice;
-        button(text(label).size(STYLE.text_size))
-            .style(move |theme: &Theme, status| {
-                let style = style(theme, status);
-                let color = if focused {
-                    theme.seed().text
-                } else {
-                    Color::TRANSPARENT
-                };
-                button::Style {
-                    border: Border {
-                        color,
-                        width: 2.0,
-                        ..style.border
-                    },
-                    ..style
-                }
-            })
-            .on_press(Message::DialogChoice(choice))
+    let button = |label, choice, style| {
+        let is_focused = dialog.focused == choice;
+        dialog_button(label, is_focused, style, Message::DialogChoice(choice))
     };
     let card = column![
         text(&dialog.question)
@@ -97,10 +80,43 @@ pub fn view(dialog: &Confirm) -> Element<'_, Message> {
         .spacing(STYLE.spacing),
     ]
     .spacing(STYLE.spacing * 2.0);
+    over_window(card, 440.0)
+}
+
+/// `is_focused`: the keyboard presses it.
+pub fn dialog_button(
+    label: &str,
+    is_focused: bool,
+    style: fn(&Theme, button::Status) -> button::Style,
+    message: Message,
+) -> Element<'_, Message> {
+    button(text(label).size(STYLE.text_size))
+        .style(move |theme: &Theme, status| {
+            let style = style(theme, status);
+            let color = if is_focused {
+                theme.seed().text
+            } else {
+                Color::TRANSPARENT
+            };
+            button::Style {
+                border: Border {
+                    color,
+                    width: 2.0,
+                    ..style.border
+                },
+                ..style
+            }
+        })
+        .on_press(message)
+        .boxed()
+}
+
+/// In the middle; what is behind it does not react.
+pub fn over_window<'a>(card: impl Widget<Message> + 'a, max_width: f32) -> Element<'a, Message> {
     opaque(
         center(
             container(card)
-                .width(Length::Fit.max(440))
+                .width(Length::Fit.max(max_width))
                 .padding(STYLE.padding)
                 .style(container::bordered_box),
         )

@@ -2,7 +2,7 @@
 
 use parley_core::domain::{ResultContent, ToolOutcome};
 use parley_core::llm::Part;
-use parley_core::mcp::Transport;
+use parley_core::mcp::{McpServer, Transport};
 use parley_core::tools::{Answer, Approval, ToolContent, ToolDef, ToolError, ToolOutput};
 use parley_typst::math::MathError;
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ impl Fixture {
     }
 
     /// The model calls these tools, with the ids "1", "2"…
-    fn answer_calls(&self, calls: &[(&str, Value)]) {
+    pub fn answer_calls(&self, calls: &[(&str, Value)]) {
         for (id, (name, input)) in (1..).zip(calls) {
             self.answer_call(&id.to_string(), name, input.clone(), None);
         }
@@ -88,7 +88,7 @@ impl Fixture {
         self.press_button(button);
     }
 
-    fn is_busy(&self) -> bool {
+    pub fn is_busy(&self) -> bool {
         self.app.chat().is_replying(self.open().id)
     }
 
@@ -857,8 +857,8 @@ async fn a_chat_chooses_its_servers_from_the_next_step() {
     f.new_chat().await;
     f.tools.offer(&["find"]);
     f.ask("Hello").await;
-    f.act(Action::UseServer(server.id.clone(), false));
-    f.act(Action::UseTool(server.id.clone(), "x".into(), false));
+    f.act(Action::Use(server.id.clone(), None, false));
+    f.act(Action::Use(server.id.clone(), Some("x".into()), false));
     // Not in this step.
     f.app.chat().tools(f.open().id);
     assert!(f.tools.chat().is_empty());
@@ -872,7 +872,7 @@ async fn a_chat_chooses_its_servers_from_the_next_step() {
     let session = f.store.session(f.open().id).await.unwrap();
     assert_eq!(session.settings.tools, chosen);
 
-    f.act(Action::UseServer(server.id.clone(), true));
-    f.act(Action::UseTool(server.id.clone(), "x".into(), true));
+    f.act(Action::Use(server.id.clone(), None, true));
+    f.act(Action::Use(server.id.clone(), Some("x".into()), true));
     assert!(f.open().tool_choice().unwrap().is_empty());
 }

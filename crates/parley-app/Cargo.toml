@@ -19,11 +19,13 @@ wgpu = ["iced/wgpu"]
 
 [dependencies]
 parley-core.workspace = true
+parley-mcp.workspace = true
 parley-pdf.workspace = true
 parley-platform.workspace = true
 parley-providers.workspace = true
 parley-typst.workspace = true
 async-stream.workspace = true
+async-trait.workspace = true
 dark-light.workspace = true
 futures.workspace = true
 iced.workspace = true
@@ -48,12 +50,12 @@ winresource = "0.1"
 memchr = "2"
 
 [dev-dependencies]
-async-trait.workspace = true
 iced_test.workspace = true
 parley-core = { workspace = true, features = ["test-support"] }
 raw-window-handle.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+wiremock.workspace = true
 
 [lints]
 workspace = true

@@ -36,7 +36,7 @@ use parley_core::domain::{
 use parley_core::endpoint::Endpoint;
 use parley_core::llm::{ChatEvent, EndpointContext, ModelInfo, Params};
 use parley_core::markdown::is_allowed_link;
-use parley_core::mcp::{McpServer, ServerId, ToolOverrides};
+use parley_core::mcp::{ServerId, ToolOverrides};
 use parley_core::settings::Settings;
 use parley_core::store::{
     BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
@@ -58,7 +58,9 @@ pub use math::{Answer, Formula, Formulas, MakeRenderer, MathWorker, Picture};
 pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
 use tools::Calling;
-pub use tools::{Card, CardPart, CardState, ToolResult, ToolRun, prepare_tools, run_tool};
+pub use tools::{
+    Card, CardPart, CardState, TOO_EARLY, ToolResult, ToolRun, prepare_tools, run_tool,
+};
 
 /// How often a reply is saved while it streams.
 const SAVE_INTERVAL: Duration = Duration::from_secs(3);
@@ -120,10 +122,9 @@ pub enum Action {
     TogglePanel(Panel),
 
     // In the Tools panel
-    /// Whether the chat uses this server.
-    UseServer(ServerId, bool),
-    /// Whether it uses this tool, by the server's name, while it uses the server.
-    UseTool(ServerId, String, bool),
+    /// Whether the chat uses this server, or this tool (by the server's name) while it
+    /// uses the server.
+    Use(ServerId, Option<String>, bool),
     /// Show or hide the tools of this server.
     ExpandServer(ServerId),
 }
@@ -954,13 +955,8 @@ impl Chat {
                 self.panel = (self.panel != Some(panel)).then_some(panel);
                 vec![]
             }
-            Action::UseServer(server, used) => self.choose_tools(settings, &server, |t, server| {
-                t.set_server(server, used);
-            }),
-            Action::UseTool(server, tool, used) => {
-                self.choose_tools(settings, &server, |tools, server| {
-                    tools.set_tool(server, &tool, used);
-                })
+            Action::Use(server, tool, used) => {
+                self.choose_tools(settings, &server, tool.as_deref(), used)
             }
             Action::ExpandServer(server) => {
                 if !self.expanded.remove(&server) {
@@ -1008,7 +1004,8 @@ impl Chat {
         &mut self,
         settings: &Settings,
         server: &ServerId,
-        change: impl FnOnce(&mut ToolOverrides, &McpServer),
+        tool: Option<&str>,
+        used: bool,
     ) -> Vec<Effect> {
         let open = self.open.as_mut();
         let Some((open, server)) = open.zip(settings.mcp_server(server)) else {
@@ -1017,7 +1014,10 @@ impl Chat {
         let Some(chosen) = &mut open.settings else {
             return vec![];
         };
-        change(&mut chosen.tools, server);
+        match tool {
+            Some(tool) => chosen.tools.set_tool(server, tool, used),
+            None => chosen.tools.set_server(server, used),
+        }
         if let Some(active) = self.replies.get_mut(&open.id) {
             active.next_tools = Some(chosen.tools.clone());
         }
@@ -1424,6 +1424,12 @@ impl Chat {
         let done = self.replies.get_mut(&session).and_then(|r| r.work.take());
         let done = done.map(Effect::EndStream);
         done.into_iter().chain(self.start_step(session)).collect()
+    }
+
+    /// The tools of the next step, as the user sees them in the Tools panel.
+    pub fn chosen_tools(&self, open: &OpenChat) -> Arc<[parley_core::tools::ToolDef]> {
+        let chosen = open.tool_choice();
+        chosen.map_or_default(|chosen| self.tools.tools(chosen))
     }
 
     /// Tool servers are being started for the reply at the end.

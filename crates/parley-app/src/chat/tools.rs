@@ -24,7 +24,7 @@ use crate::app::Message;
 
 /// Right after a card starts to ask, is moved or is uncovered, a click was meant for
 /// what was there before: perhaps the second one of a double click.
-pub(super) const TOO_EARLY: UnixMillis = 500;
+pub const TOO_EARLY: UnixMillis = 500;
 
 /// The step is complete and its calls run.
 pub(super) struct Calling {

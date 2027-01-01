@@ -7,6 +7,7 @@ mod formulas;
 mod header;
 mod matches;
 mod pane;
+mod servers;
 mod tools;
 
 use std::collections::VecDeque;
@@ -187,6 +188,16 @@ impl Fixture {
         secrets: Arc<dyn SecretStore>,
         prepare: impl AsyncFnOnce(&Store),
     ) -> Self {
+        Self::with_registry(settings, secrets, false, prepare).await
+    }
+
+    /// `has_mcp`: with the tools of the MCP servers, not the fake ones.
+    async fn with_registry(
+        settings: Settings,
+        secrets: Arc<dyn SecretStore>,
+        has_mcp: bool,
+        prepare: impl AsyncFnOnce(&Store),
+    ) -> Self {
         // Shared by all tests: they must not change while one measures text.
         static FONTS: std::sync::Once = std::sync::Once::new();
         FONTS
@@ -208,7 +219,9 @@ impl Fixture {
         let math = formulas::FakeMath::default();
         services.math = math.factory();
         let tools = Arc::new(FakeToolRegistry::default());
-        services.tools = tools.clone();
+        if !has_mcp {
+            services.tools = tools.clone();
+        }
         let clock = Arc::new(TestClock::default());
         let mut fixture = Self {
             app: App::new(Deps {
@@ -270,7 +283,10 @@ impl Fixture {
                         continue;
                     }
                 }
-                app::Effect::Sidebar(_) | app::Effect::Models(_) | app::Effect::Downloads(_) => {}
+                app::Effect::Sidebar(_)
+                | app::Effect::Models(_)
+                | app::Effect::Downloads(_)
+                | app::Effect::Servers(_) => {}
                 _ => continue,
             }
             if let Some(actions) = into_stream(self.app.perform(vec![effect])) {

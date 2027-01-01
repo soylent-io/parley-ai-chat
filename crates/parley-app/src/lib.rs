@@ -10,6 +10,7 @@ pub mod models;
 mod new_chats;
 mod providers;
 mod reveal;
+mod servers;
 pub mod services;
 pub mod shortcut;
 pub mod sidebar;
@@ -92,9 +93,7 @@ pub fn run() -> ExitCode {
             .ok()
     });
     let services = Services::system();
-    let mut shutdown_hooks = ShutdownHooks::default();
-    let changes = services.clone();
-    shutdown_hooks.register(move || changes.clone().changes_finished().boxed());
+    let shutdown_hooks = shutdown_hooks(&services);
     let os_events = Arc::new(Mutex::new(Some(rx)));
 
     ui::fonts::apply(&settings.fonts);
@@ -145,6 +144,19 @@ pub fn run() -> ExitCode {
     };
     logging::flush();
     code
+}
+
+/// What Quit waits for.
+fn shutdown_hooks(services: &Services) -> ShutdownHooks {
+    let mut hooks = ShutdownHooks::default();
+    let changes = services.clone();
+    hooks.register(move || changes.clone().changes_finished().boxed());
+    let mcp = services.mcp.clone();
+    hooks.register(move || {
+        let mcp = mcp.clone();
+        async move { mcp.shutdown().await }.boxed()
+    });
+    hooks
 }
 
 /// macOS: a full-screen window would otherwise take in new ones as tabs.

@@ -15,6 +15,7 @@ use jiff::tz::TimeZone;
 use parley_core::clock::{Clock, SystemClock};
 use parley_core::dirs::AppDirs;
 use parley_core::domain::{MessageId, SessionId};
+use parley_core::mcp::ServerId;
 use parley_core::os::Os;
 use parley_core::settings::{
     FontSettings, Settings, SettingsStore, ThemePreference, WindowGeometry,
@@ -32,6 +33,7 @@ use crate::downloads::{self, Downloads};
 use crate::models::{self, Models, Pick, Place};
 use crate::new_chats;
 use crate::providers::{self, Providers};
+use crate::servers::{self, Servers};
 use crate::services::Services;
 use crate::shortcut::Shortcut;
 use crate::sidebar::{self, Sidebar};
@@ -82,6 +84,7 @@ pub enum Message {
     Tick,
     ResizeSidebar(Resize),
     Providers(providers::Message),
+    Servers(servers::Message),
     Models(models::Message),
     NewChats(Pick),
     Quit,
@@ -152,6 +155,8 @@ impl Message {
                 | Self::MainUnused
                 // Follows each `WindowFocused`.
                 | Self::OsThemeDetected(_)
+                // `App::update_servers` knows more.
+                | Self::Servers(servers::Message::Registry(_))
                 | Self::SessionChanged(_)
                 // The press that ends renaming may be for a card.
                 | Self::Sidebar(sidebar::Action::RenameClick | sidebar::Action::RenameSubmit)
@@ -210,6 +215,7 @@ pub enum Effect {
     /// Deliver [`Message::CreateTray`] once the event loop runs.
     CreateTray,
     Providers(providers::Effect),
+    Servers(servers::Effect),
     Models(models::Effect),
     Chat(chat::Effect),
     Downloads(downloads::Effect),
@@ -369,6 +375,15 @@ pub enum Chats {
     Failed(String),
 }
 
+impl Chats {
+    fn store(&self) -> Option<&Store> {
+        match self {
+            Self::Open(store) => Some(store),
+            _ => None,
+        }
+    }
+}
+
 /// Everything [`App::new`] needs from the outside world.
 pub struct Deps {
     /// The current one, except in tests.
@@ -467,7 +482,10 @@ pub struct App {
     math: MathWorker,
     /// In the main window, which does not react otherwise while it is open.
     dialog: Option<Confirm>,
+    /// Where the question of [`Servers`] covers the window, and what it is about.
+    asked: Option<(WindowKind, ServerId, String)>,
     providers: Providers,
+    servers: Servers,
     models: Models,
     downloads: Downloads,
     services: Services,
@@ -475,6 +493,7 @@ pub struct App {
 
 impl App {
     pub fn new(deps: Deps) -> Self {
+        let servers = Servers::new(deps.services.clone(), deps.clock.clone(), &deps.settings);
         Self {
             os: deps.os,
             windows: Windows::default(),
@@ -509,7 +528,9 @@ impl App {
             sidebar_grab: None,
             sidebar_was: None,
             dialog: None,
+            asked: None,
             providers: Providers::new(deps.services.clone()),
+            servers,
             services: deps.services,
         }
     }
@@ -552,6 +573,11 @@ impl App {
         &mut self.chat
     }
 
+    #[cfg(test)]
+    pub(crate) fn servers(&self) -> &Servers {
+        &self.servers
+    }
+
     pub fn models(&self) -> &Models {
         &self.models
     }
@@ -580,6 +606,7 @@ impl App {
         let main = self.open_window(WindowKind::Main);
         let places = Place::ALL.map(|place| (place, self.shown_in(place)));
         let mut effects = self.handle(message);
+        self.show_question(&mut effects);
         if main.is_none() && self.open_window(WindowKind::Main).is_some() {
             effects.extend(self.show_chat(Chat::shown));
         }
@@ -599,6 +626,41 @@ impl App {
             effects.extend(wanted.map(Effect::Chat));
         }
         effects
+    }
+
+    /// The question may have come, gone or been uncovered.
+    fn show_question(&mut self, effects: &mut Vec<Effect>) {
+        let asked = self.servers.asks().and_then(|(id, identity, in_settings)| {
+            let kind = if in_settings {
+                WindowKind::Settings
+            } else {
+                WindowKind::Main
+            };
+            let is_covered = self.dialog.is_some() && kind == WindowKind::Main;
+            (self.open_window(kind).is_some() && !is_covered)
+                .then(|| (kind, id.clone(), identity.to_owned()))
+        });
+        if asked == self.asked {
+            return;
+        }
+        self.chat.cards_moved();
+        self.servers.question_shown();
+        if matches!(asked, Some((WindowKind::Main, ..))) {
+            effects.retain(|effect| !effect.takes_focus());
+            effects.push(Effect::Unfocus);
+        }
+        self.asked = asked;
+    }
+
+    fn is_asked(&self, kind: WindowKind) -> bool {
+        self.asked
+            .as_ref()
+            .is_some_and(|(asked, ..)| *asked == kind)
+    }
+
+    /// Nothing else in the main window reacts.
+    fn has_dialog(&self) -> bool {
+        self.dialog.is_some() || self.is_asked(WindowKind::Main)
     }
 
     /// The window and the chat with this model field.
@@ -700,6 +762,7 @@ impl App {
             Message::Tick => vec![],
             Message::ResizeSidebar(resize) => self.resize_sidebar(resize),
             Message::Providers(message) => self.update_providers(message),
+            Message::Servers(message) => self.update_servers(message),
             Message::Models(message) => {
                 model_effects(self.models.update(message, &self.settings)).collect()
             }
@@ -718,7 +781,7 @@ impl App {
                 self.show_chat(|chat| chat.open_match(session, message))
             }
             // Nothing reaches the pane under a dialog.
-            Message::Chat(_) if self.dialog.is_some() => vec![],
+            Message::Chat(_) if self.has_dialog() => vec![],
             Message::Chat(action) => self.on_chat_action(action),
             Message::Drag(id, action) => self.on_drag(id, action),
             Message::ChatEvent(event) => {
@@ -728,10 +791,7 @@ impl App {
             Message::SessionChanged(id) => vec![Effect::Sidebar(sidebar::Effect::Reread(id))],
             Message::DialogChoice(choice) => self.close_dialog(choice),
             Message::DialogKey(key) => self.on_dialog_key(key),
-            Message::CreateTray => {
-                self.create_tray();
-                vec![]
-            }
+            Message::CreateTray => self.create_tray(),
             Message::Tray(event) => self.on_tray(&event),
         }
     }
@@ -821,10 +881,10 @@ impl App {
         effects
     }
 
-    fn create_tray(&mut self) {
+    fn create_tray(&mut self) -> Vec<Effect> {
         let TrayState::Pending(factory) = std::mem::replace(&mut self.tray, TrayState::Absent)
         else {
-            return;
+            return vec![];
         };
         match factory() {
             Ok(mut icon) => {
@@ -836,6 +896,7 @@ impl App {
             }
             Err(reason) => tracing::warn!(%reason, "running without a tray icon"),
         }
+        vec![]
     }
 
     fn has_tray(&self) -> bool {
@@ -885,11 +946,18 @@ impl App {
             Shortcut::CloseWindow => self.close_requested(id),
             Shortcut::Settings => self.open_settings(),
             Shortcut::Escape if self.windows.kind_of(id) == Some(WindowKind::Settings) => {
-                self.close_requested(id)
+                if self.is_asked(WindowKind::Settings) {
+                    self.update_servers(servers::Message::Answer(false))
+                } else {
+                    self.close_requested(id)
+                }
             }
             _ if !self.is_main(id) => vec![],
             Shortcut::Escape if self.dialog.is_some() => self.close_dialog(Choice::Cancel),
-            _ if self.dialog.is_some() => vec![],
+            Shortcut::Escape if self.has_dialog() => {
+                self.update_servers(servers::Message::Answer(false))
+            }
+            _ if self.has_dialog() => vec![],
             Shortcut::Escape => {
                 if let Some(effects) = self.chat.dismiss() {
                     return self.chat_effects(effects);
@@ -907,7 +975,7 @@ impl App {
     }
 
     fn on_sidebar_action(&mut self, action: &sidebar::Action) -> Vec<Effect> {
-        if self.dialog.is_some() {
+        if self.has_dialog() {
             return vec![];
         }
         let effects = self.sidebar.act(action);
@@ -926,7 +994,7 @@ impl App {
     }
 
     fn on_drag(&mut self, id: window::Id, action: chat::Action) -> Vec<Effect> {
-        let is_over_chat = self.is_main(id) && self.dialog.is_none();
+        let is_over_chat = self.is_main(id) && !self.has_dialog();
         let action = if is_over_chat {
             action
         } else {
@@ -983,7 +1051,7 @@ impl App {
     /// Where the user types next.
     fn focus_main_field(&mut self) -> Vec<Effect> {
         let is_elsewhere =
-            self.dialog.is_some() || self.sidebar.renaming().is_some() || self.chat.is_covered();
+            self.has_dialog() || self.sidebar.renaming().is_some() || self.chat.is_covered();
         if self.open_window(WindowKind::Main).is_none() || is_elsewhere {
             vec![]
         } else if self.sidebar.search().is_active() {
@@ -1005,7 +1073,7 @@ impl App {
     fn chat_effects(&mut self, effects: Vec<chat::Effect>) -> Vec<Effect> {
         // What is typed belongs to the dialog or the title.
         let is_elsewhere =
-            self.dialog.is_some() || self.sidebar.renaming().is_some() || self.chat.is_covered();
+            self.has_dialog() || self.sidebar.renaming().is_some() || self.chat.is_covered();
         // The next message then knows what the model supports now.
         let starts = effects.iter().any(|e| matches!(e, chat::Effect::Start(..)));
         let effects = effects.into_iter().filter_map(|effect| match effect {
@@ -1059,7 +1127,11 @@ impl App {
 
     fn on_dialog_key(&mut self, key: DialogKey) -> Vec<Effect> {
         let Some(dialog) = self.dialog.as_mut() else {
-            return vec![];
+            let answer = self.asked.is_some().then(|| self.servers.on_key(key));
+            return match answer.flatten() {
+                Some(answer) => self.update_servers(answer),
+                None => vec![],
+            };
         };
         match key {
             DialogKey::Switch => {
@@ -1099,6 +1171,7 @@ impl App {
                 let effects = self.sidebar.start();
                 let mut effects = self.sidebar_effects(effects);
                 effects.push(Effect::Models(models::Effect::Load));
+                effects.push(Effect::Servers(servers::Effect::Launch));
                 effects
             }
             Err(error) => {
@@ -1146,6 +1219,22 @@ impl App {
             performed.extend(model_effects(changes));
         }
         performed
+    }
+
+    fn update_servers(&mut self, message: servers::Message) -> Vec<Effect> {
+        // Only what is drawn in the main window: servers may report often.
+        if let servers::Message::Registry(event) = &message
+            && !matches!(event, parley_mcp::Event::Output(_))
+            && self.chat.panel == Some(chat::Panel::Tools)
+        {
+            self.chat.cards_moved();
+        }
+        let before = self.settings.mcp_servers.clone();
+        let effects = self.servers.update(message, &mut self.settings);
+        if before != self.settings.mcp_servers {
+            self.save(SaveScope::Settings);
+        }
+        effects.into_iter().map(Effect::Servers).collect()
     }
 
     fn update_downloads(&mut self, message: downloads::Message) -> Vec<Effect> {
@@ -1345,6 +1434,9 @@ impl App {
             return vec![];
         };
         self.windows.set(kind, WindowState::Closed);
+        if kind == WindowKind::Settings {
+            self.servers.settings_closed();
+        }
         match kind {
             WindowKind::Main => {}
             // The button that opened it may have taken the focus.
@@ -1395,6 +1487,7 @@ impl App {
         let unsaved = self.chat.quit();
         self.in_flight.abort_all();
         self.providers.stop();
+        self.servers.stop();
         self.downloads.cancel_all();
         if let Some(instance) = &self.instance {
             instance.release();
@@ -1569,13 +1662,15 @@ impl App {
             Effect::Downloads(effect) => self.perform_download(effect),
             Effect::CreateTray => Task::done(Message::CreateTray),
             Effect::Models(effect) => {
-                let store = match &self.chats {
-                    Chats::Open(store) => Some(store),
-                    _ => None,
-                };
-                models::perform(effect, store, &self.services).map(Message::Models)
+                models::perform(effect, self.chats.store(), &self.services).map(Message::Models)
             }
             Effect::Providers(effect) => self.providers.perform(effect).map(Message::Providers),
+            Effect::Servers(effect) => {
+                let window = self.open_window(WindowKind::Settings);
+                self.servers
+                    .perform(effect, self.chats.store(), window)
+                    .map(Message::Servers)
+            }
             Effect::ScheduleGeometrySave => {
                 let (task, timer) = Task::perform(tokio::time::sleep(GEOMETRY_SAVE_DELAY), |()| {
                     Message::GeometrySettled
@@ -1665,14 +1760,16 @@ impl App {
                 Subscription::none()
             },
             if self.sidebar_resizing {
-                self.main_events(on_resize_event)
+                self.events_of(WindowKind::Main, on_resize_event)
             } else {
                 Subscription::none()
             },
             if self.dialog.is_some() {
-                self.main_events(on_dialog_event)
+                self.events_of(WindowKind::Main, on_dialog_event)
+            } else if let Some((kind, ..)) = &self.asked {
+                self.events_of(*kind, on_dialog_event)
             } else if self.sidebar.renaming().is_some() {
-                self.main_events(on_rename_event)
+                self.events_of(WindowKind::Main, on_rename_event)
             } else {
                 Subscription::none()
             },
@@ -1684,10 +1781,10 @@ impl App {
         self.open_window(WindowKind::Main).is_some() && self.chat.shows_running_call()
     }
 
-    fn main_events(&self, listener: Listener) -> Subscription<Message> {
-        match self.open_window(WindowKind::Main) {
-            Some(main) => iced::event::listen_with(listener)
-                .with(main)
+    fn events_of(&self, kind: WindowKind, listener: Listener) -> Subscription<Message> {
+        match self.open_window(kind) {
+            Some(window) => iced::event::listen_with(listener)
+                .with(window)
                 .filter_map(only_from),
             None => Subscription::none(),
         }
@@ -1734,15 +1831,23 @@ impl App {
             downloads: &self.downloads,
             theme: self.theme().unwrap_or(Theme::Light),
             dialog: self.dialog.as_ref(),
+            question: self.question_in(WindowKind::Main),
+            servers: &self.servers,
             settings: &self.settings,
             models: &self.models,
         })
+    }
+
+    fn question_in(&self, kind: WindowKind) -> Option<&servers::Question> {
+        self.servers.question().filter(|_| self.is_asked(kind))
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
         ui::settings::view(&ui::settings::SettingsView {
             settings: &self.settings,
             providers: &self.providers,
+            servers: &self.servers,
+            question: self.question_in(WindowKind::Settings),
             models: &self.models,
             downloads: &self.downloads,
             log_dir: &self.log_dir,
@@ -2929,7 +3034,9 @@ mod tests {
 
     /// Clicks `text` and returns the messages it sends.
     fn click(app: &App, id: window::Id, text: &str) -> Vec<Message> {
-        let mut ui = iced_test::simulator(app.view(id));
+        let size = crate::testing::SETTINGS_SIZE;
+        let settings = iced::Settings::default();
+        let mut ui = iced_test::Simulator::with_size(settings, size, app.view(id));
         ui.click(text).unwrap();
         ui.into_messages().collect()
     }

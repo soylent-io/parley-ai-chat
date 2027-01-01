@@ -2,21 +2,23 @@
 
 mod new_chats;
 mod providers;
+pub mod servers;
 
 use std::path::Path;
 
 use iced::Widget;
-use iced::widget::{Column, button, checkbox, column, pick_list, row, slider, text};
+use iced::widget::{Column, button, checkbox, column, pick_list, row, slider, stack, text};
 use iced::{Alignment, Element, Length};
 use parley_core::settings::{FontSettings, Settings, ThemePreference, ToolSettings};
 
 use super::map_events::without_wheel;
 use super::style::{STYLE, scrolled, slot};
-use super::{about, fonts};
+use super::{about, fonts, question};
 use crate::app::{Message, WindowKind};
 use crate::downloads::Downloads;
 use crate::models::Models;
 use crate::providers::Providers;
+use crate::servers::{Question, Servers};
 use crate::ui::HAS_APP_MENU;
 
 /// Window title.
@@ -39,6 +41,9 @@ pub enum WindowSection {
 pub struct SettingsView<'a> {
     pub settings: &'a Settings,
     pub providers: &'a Providers,
+    pub servers: &'a Servers,
+    /// Covers everything else.
+    pub question: Option<&'a Question>,
     pub models: &'a Models,
     pub downloads: &'a Downloads,
     pub log_dir: &'a Path,
@@ -51,7 +56,7 @@ pub fn view<'a>(view: &SettingsView<'a>) -> Element<'a, Message> {
         .save_error
         .map(|e| text(format!("Could not save settings: {e}")).size(STYLE.small_text_size));
 
-    scrolled(
+    let sections = scrolled(
         column![
             slot(save_error, STYLE.padding),
             slot(Some(appearance(view.settings)), STYLE.padding),
@@ -59,6 +64,7 @@ pub fn view<'a>(view: &SettingsView<'a>) -> Element<'a, Message> {
             slot(new_chats::view(view), STYLE.padding),
             column![
                 providers::view(view.providers, view.settings),
+                servers::view(view.servers, view.settings),
                 tools(view.settings),
                 downloads(view),
                 diagnostics(view.log_dir),
@@ -69,8 +75,9 @@ pub fn view<'a>(view: &SettingsView<'a>) -> Element<'a, Message> {
         .padding(STYLE.padding),
     )
     .width(Length::Fill)
-    .height(Length::Fill)
-    .boxed()
+    .height(Length::Fill);
+    // Always a stack, so the sections keep their state.
+    stack![sections, view.question.map(question::view)].boxed()
 }
 
 fn section(title: &str) -> Column<Element<'_, Message>> {
