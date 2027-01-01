@@ -24,7 +24,7 @@ The foundation (workspace, app lifecycle, settings, logging, single instance, fo
 | macOS integration | `objc2` + `objc2-app-kit` (versions shared with winit) | Dock reopen and `applicationShouldTerminate:` added to winit's app delegate at runtime; focus hand-back for background launches |
 | Clipboard | iced clipboard for text; `arboard` for pasted images and files | iced's clipboard is text-only |
 | MCP | `rmcp` 3.x (official Rust MCP SDK; `default-features = false`): `client`, `transport-child-process` (stdio), `transport-streamable-http-client-reqwest` + `reqwest` (HTTP), `auth` (OAuth) | Planned after the first release (M4): tools from local and remote MCP servers usable with every provider |
-| PDF export | `typst`, `typst-pdf`, `typst-kit` (`embedded-fonts`, `scan-fonts`) `=0.15.1`; `mitex` `=0.2.4` (`mitex-spec-gen` `prebuilt`); `sys-locale` for A4/Letter | Native typesetting without a webview: tables, highlighted code, LaTeX math via mitex, CJK/emoji fallback to system fonts; content passed as JSON data, never as Typst source; binary size accepted |
+| PDF export, math on screen | `typst`, `typst-pdf`, `typst-svg`, `typst-kit` (`embedded-fonts`, `scan-fonts`) `=0.15.1`; `mitex` `=0.2.4` (`mitex-spec-gen` `prebuilt`); `sys-locale` for A4/Letter | Native typesetting without a webview: tables, highlighted code, LaTeX math via mitex, CJK/emoji fallback to system fonts; content passed as JSON data, never as Typst source; binary size accepted |
 | Logging | `tracing` + rolling file appender in the platform data dir | Diagnostics without a console; never logs message content or keys |
 
 Rejected: Tauri/Electron (webview memory), egui (non-native look, per-frame redraw), Slint (license). Accepted iced trade-offs: iced's Markdown parser has no math support, so math is split out first and display formulas go through the image hook; pre-1.0 API churn (versions pinned, upgrades are dedicated changes); iced's text widgets are not selectable, so message content uses the app's own (`parley-app/src/ui/selectable.rs`); new kinds of content must use it too, to take part in selecting and copying.
@@ -38,7 +38,7 @@ parley/
 │   ├── parley-core/             # settings, dirs, launch options (env), core worker, domain model, store (SQLite, attachment files, search), export
 │   ├── parley-providers/        # ChatProtocol implementation on genai, presets, error mapping
 │   ├── parley-mcp/              # MCP client: server config, lifecycle, tools, resources, prompts, OAuth (rmcp)
-│   ├── parley-typst/            # Typst without UI: closed World, fonts, mitex conversion and checks of formulas (later also for math on screen)
+│   ├── parley-typst/            # Typst without UI: closed World, fonts, mitex conversion and checks of formulas and their pictures for the chat view
 │   ├── parley-pdf/              # PDF export: bundled template, compile to PDF; the document model is parley-core::export
 │   ├── parley-platform/         # single instance (per-user pipe on Windows), tray icon, macOS app hooks, focus hand-back, keychain, URL opener, OAuth loopback listener, file dialogs, clipboard files and images
 │   └── parley-app/              # binary `parley`: iced UI (src/ui/*.rs), app lifecycle
@@ -49,7 +49,7 @@ parley/
 └── .github/workflows/
 ```
 
-Dependency direction: `parley-app` → everything; `parley-providers` → `parley-core` and `parley-platform` (loopback listener) (the `ChatProtocol` trait and its request/event/capability types live in `parley-core::llm`, so core builds requests without depending on providers); only `parley-providers` depends on `genai`; `parley-mcp` → `parley-core`; `parley-pdf` → `parley-typst` and `parley-core`; after the first release `parley-app` → `parley-typst` (math on screen); `parley-typst` depends on no UI, HTTP or platform crate; `parley-core` depends on no UI, HTTP or platform crate.
+Dependency direction: `parley-app` → everything; `parley-providers` → `parley-core` and `parley-platform` (loopback listener) (the `ChatProtocol` trait and its request/event/capability types live in `parley-core::llm`, so core builds requests without depending on providers); only `parley-providers` depends on `genai`; `parley-mcp` → `parley-core`; `parley-pdf` → `parley-typst` and `parley-core`; `parley-app` → `parley-typst` (math on screen); `parley-typst` depends on no UI, HTTP or platform crate; `parley-core` depends on no UI, HTTP or platform crate.
 
 ## Threads and data flow
 
@@ -59,7 +59,7 @@ Dependency direction: `parley-app` → everything; `parley-providers` → `parle
 - **Store access**: `rusqlite` is blocking; the store lives on its own thread behind a `Store` handle. Calls run in the order the methods are called, also if the returned future is dropped; Quit waits for them through a shutdown hook. The UI keeps an in-memory view model (session list, open session's messages) and updates it from store results.
 - **Search**: triggers keep an FTS5 trigram index of the message text. It only tells which messages may match; `parley-core::search` checks, ranks and highlights them. A change that writes messages needs nothing extra.
 - **Streaming**: a reply is a stream of `ChatEvent`s (`TextDelta`, `ThinkingDelta`, `ThinkingSignature`, `ToolCallStart`, `ToolCall`, `Usage`, `Done{stop_reason}`); errors arrive as the stream's `Err` arm (`ProviderError`, with `user_message()` for the UI). The UI appends deltas to the in-memory message and re-parses its markdown incrementally; the store persists the message when the stream ends (and every few seconds while streaming, so a crash loses little).
-- **Math worker** (after the first release): a thread started on the first display formula renders SVGs via `parley-typst` and returns them through a `Subscription`.
+- **Math worker**: a thread started on the first display formula renders SVGs via `parley-typst`, the newest request first, and answers through the `Task` that asked.
 - **Tool loop**: when a reply ends with tool calls, the app (not the protocol) runs them through the tool registry — after approval where policy requires — appends the results, and sends the next request; the loop stops on a final answer, Stop, or a per-turn tool-call limit. MCP stdio servers are child processes owned by `parley-mcp`; they start on first use and stop on quit (they keep running while the window is closed).
 - **Tray**: the icon is created on the main thread after boot; clicks and menu picks arrive through a channel as `Message::Tray`. On Linux `ksni` runs on its own D-Bus thread.
 - Windows are opened/closed with `window::open`/`window::close`; closing destroys the window and its renderer surface.

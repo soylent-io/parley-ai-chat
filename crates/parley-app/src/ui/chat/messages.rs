@@ -17,7 +17,8 @@ use super::markdown::{self, ReplyStyle};
 use super::{LINE_HEIGHT, MAX_WIDTH};
 use crate::app::Message;
 use crate::chat::{
-    Action, Chat, EDITOR_ID, Editor, Event, MATCH_ID, MessageView, OpenChat, REPLY_MENU_ID,
+    Action, Chat, EDITOR_ID, Editor, Event, Formulas, MATCH_ID, MessageView, OpenChat,
+    REPLY_MENU_ID,
 };
 use crate::downloads::{Subject, save_message};
 use crate::ui::format;
@@ -53,7 +54,13 @@ pub fn view<'a>(
         let element = match view.message.role {
             Role::Assistant => {
                 let can_retry = can_retry && index == last;
-                reply(view, last_reply == Some(index), can_retry, &style)
+                reply(
+                    view,
+                    last_reply == Some(index),
+                    can_retry,
+                    &style,
+                    &chat.formulas,
+                )
             }
             Role::User => match editor.filter(|editor| editor.message == view.message.id) {
                 Some(editor) => edited(open, editor, chat.can_save(open, editor, settings)),
@@ -170,15 +177,16 @@ fn reply<'a>(
     is_last: bool,
     can_retry: bool,
     style: &ReplyStyle,
+    formulas: &'a Formulas,
 ) -> Element<'a, Message> {
     let text = view.message.text();
     let has_text = !text.trim().is_empty();
     let content = has_text.then(|| {
-        if view.content.items().is_empty() {
+        if view.content.items().is_empty() && view.open_formula.is_none() {
             // For example only HTML, which iced's Markdown leaves out.
             body(text).boxed()
         } else {
-            markdown::view(view, style)
+            markdown::view(view, style, formulas)
         }
     });
     let retry = can_retry.then(|| {

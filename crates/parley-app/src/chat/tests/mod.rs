@@ -3,6 +3,7 @@
 mod attachments;
 mod downloads;
 mod editing;
+mod formulas;
 mod header;
 mod matches;
 mod pane;
@@ -144,6 +145,7 @@ struct Fixture {
     dialogs: Arc<FakeFileDialog>,
     clipboard: Arc<FakeClipboard>,
     pdf: Arc<downloads::FakeRenderer>,
+    math: formulas::FakeMath,
     copied_text: Option<String>,
     running: SelectAll<BoxStream<'static, RuntimeAction<Message>>>,
     /// Since the last [`Self::take_effects`].
@@ -180,6 +182,8 @@ impl Fixture {
         services.clipboard = clipboard.clone();
         let pdf = Arc::new(downloads::FakeRenderer::default());
         services.pdf = pdf.clone();
+        let math = formulas::FakeMath::default();
+        services.math = math.factory();
         let mut fixture = Self {
             app: App::new(Deps {
                 settings,
@@ -193,6 +197,7 @@ impl Fixture {
             dialogs,
             clipboard,
             pdf,
+            math,
             copied_text: None,
             running: SelectAll::new(),
             effects: vec![],

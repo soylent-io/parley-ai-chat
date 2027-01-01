@@ -7,6 +7,7 @@
 mod attachments;
 mod editor;
 mod highlight;
+mod math;
 mod message_view;
 mod scroll;
 
@@ -49,6 +50,8 @@ pub use attachments::{Check, Chip, ImageSize, Pasted, Preview, SentFile, Source,
 use attachments::{Composing, Unsent, all_stored, discard, discard_unused, load_image, stored};
 pub use editor::Editor;
 pub use highlight::{CodeTheme, HighlightCache};
+use math::FormulaKey;
+pub use math::{Answer, Formula, Formulas, MakeRenderer, MathWorker, Picture};
 pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
 
@@ -138,6 +141,11 @@ pub enum Event {
     Scrolled(Position),
     /// Text is selected beyond the edge of the message list, which scrolls by this.
     SelectedBeyond(f32),
+    /// These formulas are typeset, or cannot be.
+    FormulasRendered(Vec<Answer>),
+    /// This formula of the message is or will soon be in view.
+    FormulaShown(MessageId, usize),
+    FormulaHidden,
     /// The message list has this height.
     ListResized(f32),
     /// All messages together have this height.
@@ -167,6 +175,10 @@ pub enum Effect {
     /// Delete attachments that will not be sent.
     Discard(Vec<AttachmentId>),
     LoadImage(SessionId, Attachment, ImageSize),
+    /// Typeset these first ([`Event::FormulasRendered`]).
+    RenderFormulas(Vec<FormulaKey>),
+    /// Forget those still waiting.
+    StopFormulas,
     ScrollToEnd,
     ScrollTo(f32),
     ScrollBy(f32),
@@ -530,6 +542,8 @@ pub struct Chat {
     pub focused: u64,
     /// The latest one's number.
     highlights: u64,
+    /// The pictures of formulas.
+    pub formulas: Formulas,
 }
 
 impl Chat {
@@ -546,6 +560,7 @@ impl Chat {
             params_open: false,
             focused: 0,
             highlights: 0,
+            formulas: Formulas::default(),
         }
     }
 
@@ -576,16 +591,18 @@ impl Chat {
 
     /// Shows this session; also called when the open one changed in the store.
     pub fn open(&mut self, session: Option<SessionId>) -> Vec<Effect> {
+        let mut effects = Vec::new();
         if let Some(open) = self.open.take_if(|open| Some(open.id) == session) {
             self.open = Some(open.unloaded());
         } else {
+            effects.extend(self.formulas.stop().then_some(Effect::StopFormulas));
             let mut scroll = Scroll::default();
             if let Some(mut previous) = self.open.take() {
                 scroll = std::mem::take(&mut previous.scroll).reset();
                 self.keep_draft(previous);
             }
             let Some(id) = session else {
-                return vec![];
+                return effects;
             };
             let Draft { unsent, error } = self.drafts.remove(&id).unwrap_or_default();
             self.open = Some(OpenChat {
@@ -607,7 +624,7 @@ impl Chat {
                 highlighted: None,
             });
         }
-        let mut effects = self.load();
+        effects.extend(self.load());
         // An editor is drawn only once the messages are loaded, perhaps out of
         // view.
         effects.push(Effect::FocusComposer);
@@ -640,6 +657,39 @@ impl Chat {
             open.scroll.check_fit();
         }
         effects
+    }
+
+    /// Asks for the open chat's formulas that are not known in this colour, those at the
+    /// end first.
+    pub fn request_formulas(&mut self, color: [u8; 3]) -> Option<Effect> {
+        let messages = self.open.iter_mut().flat_map(|open| &mut open.messages);
+        let formulas = messages
+            .rev()
+            .flat_map(|view| view.formulas.iter_mut().rev());
+        let wanted = self.formulas.ahead(formulas, color);
+        (!wanted.is_empty()).then_some(Effect::RenderFormulas(wanted))
+    }
+
+    fn formulas_rendered(&mut self, answers: Vec<Answer>) -> Vec<Effect> {
+        let known = self.formulas.rendered(answers);
+        let Some(open) = &mut self.open else {
+            return vec![];
+        };
+        let mut has_changed = false;
+        for formula in open.messages.iter_mut().flat_map(|view| &mut view.formulas) {
+            if let Some(known) = known.get(&formula.source)
+                && formula.known != Some(*known)
+            {
+                formula.known = Some(*known);
+                has_changed = true;
+            }
+        }
+        // They have other heights than their sources had.
+        match has_changed {
+            true if open.highlighted.is_some() => vec![Effect::ScrollToMatch],
+            true => open.grown(),
+            false => vec![],
+        }
     }
 
     fn keep_draft(&mut self, mut open: OpenChat) {
@@ -1056,6 +1106,16 @@ impl Chat {
                 }
                 vec![]
             }
+            Event::FormulasRendered(answers) => self.formulas_rendered(answers),
+            Event::FormulaShown(message, index) => {
+                let open = self.open.as_mut();
+                let view = open.and_then(|open| open.view_mut(message));
+                let formula = view.and_then(|view| view.formulas.get(index));
+                let wanted = formula.and_then(|formula| self.formulas.shown(formula));
+                let wanted = wanted.map(|key| Effect::RenderFormulas(vec![key]));
+                wanted.into_iter().collect()
+            }
+            Event::FormulaHidden => vec![],
             Event::SelectedBeyond(by) => vec![Effect::ScrollBy(by)],
             Event::ListResized(height) => {
                 if let Some(open) = &mut self.open {
@@ -1429,6 +1489,8 @@ pub fn perform(
         Effect::FocusEditor => crate::ui::focus(EDITOR_ID),
         // Handled by the app, which owns the running tasks, the dialog and the window.
         Effect::Stream(_)
+        | Effect::RenderFormulas(_)
+        | Effect::StopFormulas
         | Effect::EndStream(_)
         | Effect::AskResend { .. }
         | Effect::PickFiles(_) => Task::none(),

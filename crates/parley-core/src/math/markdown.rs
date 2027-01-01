@@ -1,6 +1,7 @@
 //! Replies as Markdown that iced can show: it knows no formulas.
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
 use super::scan::{Formula, Held, Scan, Segment, Structure, may_have_formulas, scan};
 use super::unicode::approximate;
@@ -113,8 +114,8 @@ impl Writer<'_> {
         let Some(container) = self.structure.container(at) else {
             return (String::new(), false);
         };
-        let marked = &self.text[container.range.start..];
-        let marker = container.range.start + marked.len() - marked.trim_start().len();
+        let item = &self.text[container.range.start..];
+        let marker = container.range.start + item.len() - item.trim_start().len();
         let line = line_start(self.text, marker);
         let content = marker + marker_length(&self.text[marker..]);
         let prefix = self.text[line..content].chars().map(|c| match c {
@@ -198,8 +199,7 @@ impl Writer<'_> {
     fn display(&mut self, formula: Formula<'_>) {
         let prefix = self.start_paragraph(formula.range.start);
         let index = self.formulas.len();
-        self.markdown
-            .push_str(&format!("![formula]({SCHEME}{index})"));
+        let _ = write!(self.markdown, "![formula]({SCHEME}{index})");
         self.new_line(prefix.trim_end());
         self.after_display = Some(prefix);
         let raw = &self.text[formula.range];

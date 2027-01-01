@@ -136,8 +136,9 @@ impl Structure {
 
     fn start(&mut self, tag: &Tag<'_>, range: &Range<usize>, text: &str) {
         match tag {
-            Tag::CodeBlock(_) | Tag::MetadataBlock(_) => self.code.push(range.clone()),
-            Tag::Link {
+            Tag::CodeBlock(_)
+            | Tag::MetadataBlock(_)
+            | Tag::Link {
                 link_type: LinkType::Autolink | LinkType::Email,
                 ..
             } => self.code.push(range.clone()),

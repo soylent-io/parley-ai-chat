@@ -2,6 +2,7 @@
 
 mod attachments;
 mod composer;
+mod formula;
 mod header;
 mod markdown;
 mod messages;

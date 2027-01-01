@@ -27,7 +27,7 @@ use parley_platform::tray::{Recorder, Tray, TrayEvent, Unavailable};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::background::{InFlight, ShutdownHooks};
-use crate::chat::{self, Chat};
+use crate::chat::{self, Chat, MathWorker};
 use crate::downloads::{self, Downloads};
 use crate::models::{self, Models, Pick, Place};
 use crate::new_chats;
@@ -434,6 +434,7 @@ pub struct App {
     /// The saved width when it was grabbed.
     sidebar_was: Option<f32>,
     chat: Chat,
+    math: MathWorker,
     /// In the main window, which does not react otherwise while it is open.
     dialog: Option<Confirm>,
     providers: Providers,
@@ -470,6 +471,7 @@ impl App {
             in_flight: InFlight::default(),
             shutdown_hooks: deps.shutdown_hooks,
             chat: Chat::new(deps.clock.clone()),
+            math: MathWorker::new(deps.services.math.clone()),
             models: Models::new(deps.clock.clone(), deps.time_zone),
             downloads: Downloads::new(deps.clock.clone(), deps.time_zone, deps.downloads_dir),
             sidebar: Sidebar::new(deps.clock, deps.time_zone),
@@ -515,6 +517,11 @@ impl App {
         &self.chat
     }
 
+    #[cfg(test)]
+    pub fn chat_mut(&mut self) -> &mut Chat {
+        &mut self.chat
+    }
+
     pub fn models(&self) -> &Models {
         &self.models
     }
@@ -554,6 +561,13 @@ impl App {
             }
         }
         self.show_models();
+        // Without a window nobody sees them.
+        if self.open_window(WindowKind::Main).is_some() {
+            let theme = self.theme().unwrap_or(Theme::Light);
+            let [red, green, blue, _] = theme.palette().background.base.text.into_rgba8();
+            let wanted = self.chat.request_formulas([red, green, blue]);
+            effects.extend(wanted.map(Effect::Chat));
+        }
         effects
     }
 
@@ -1559,6 +1573,12 @@ impl App {
                 if let Some(handle) = self.in_flight.remove(id) {
                     handle.abort();
                 }
+                Task::none()
+            }
+            chat::Effect::RenderFormulas(formulas) => Task::stream(self.math.render(formulas))
+                .map(|answers| Message::ChatEvent(chat::Event::FormulasRendered(answers))),
+            chat::Effect::StopFormulas => {
+                self.math.stop();
                 Task::none()
             }
             chat::Effect::PickFiles(session) => match self.open_window(WindowKind::Main) {

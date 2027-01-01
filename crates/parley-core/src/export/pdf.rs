@@ -2,6 +2,8 @@
 //!
 //! All text stays text: nothing here is Typst code.
 
+use std::fmt::Write as _;
+
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
 
@@ -310,7 +312,7 @@ fn without_formulas(text: &str) -> (String, Vec<Formula>) {
             Segment::Unclosed(formula) => markdown.push_str(&text[formula.range]),
             Segment::Formula(formula) => {
                 let index = formulas.len();
-                markdown.push_str(&format!("{FORMULA_START}{index}{FORMULA_END}"));
+                let _ = write!(markdown, "{FORMULA_START}{index}{FORMULA_END}");
                 formulas.push(Formula {
                     latex: formula.source.into_owned(),
                     is_display: formula.is_display,

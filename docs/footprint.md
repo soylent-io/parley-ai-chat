@@ -8,7 +8,7 @@ Measure with:
 cargo xtask footprint
 ```
 
-It builds the release binary and launches it with a throwaway profile (`PARLEY_PROFILE_DIR`) in the background (`PARLEY_BACKGROUND=1`). It samples RSS after 10 s, idle CPU over 60 s with the window open, closes the window through the single-instance socket, and samples RSS again 10 s later. A missed target prints a warning; the tool still exits 0. With `--long-chat` the profile has a chat with 200 messages and 100 code blocks, which the app opens. With `--image-chat` it has one with 10 images.
+It builds the release binary and launches it with a throwaway profile (`PARLEY_PROFILE_DIR`) in the background (`PARLEY_BACKGROUND=1`). It samples RSS after 10 s, idle CPU over 60 s with the window open, closes the window through the single-instance socket, and samples RSS again 10 s later. A missed target prints a warning; the tool still exits 0. With `--long-chat` the profile has a chat with 200 messages and 100 code blocks, which the app opens. With `--image-chat` it has one with 10 images, with `--math-chat` one with 150 formulas.
 
 On macOS it also prints the physical footprint (Activity Monitor's "Memory"). macOS RSS counts shared AppKit/system-framework pages that any Cocoa app maps, so the footprint is the better measure of the app's own memory there.
 

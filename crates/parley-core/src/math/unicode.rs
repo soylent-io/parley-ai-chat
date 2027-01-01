@@ -307,6 +307,8 @@ fn in_parentheses(text: &str) -> String {
 }
 
 /// The text so far.
+// Independent facts, not states of one machine.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct Line {
     text: String,
@@ -327,7 +329,9 @@ impl Line {
 
     fn push(&mut self, part: &str) {
         let is_word = part.starts_with(char::is_alphanumeric);
-        let has_space = self.space && !self.after_prefix || self.after_name && is_word;
+        // "∂x", but "Δ = 1"
+        let joins = is_word || part.starts_with(['(', '[', '{', '|', '√', '∂', '∇', '¬', '∀', '∃']);
+        let has_space = self.space && !(self.after_prefix && joins) || self.after_name && is_word;
         if has_space && !self.text.is_empty() {
             self.text.push(' ');
         }
@@ -687,6 +691,8 @@ mod tests {
             (r"a \equiv b \pmod{n}", "a ≡ b (mod n)"),
             // What belongs to what follows
             (r"\Delta x", "Δx"),
+            (r"\Delta = 1", "Δ = 1"),
+            (r"\nabla \cdot v", "∇ ⋅ v"),
             (r"\partial f / \partial x", "∂f / ∂x"),
             (r"\forall x \exists y", "∀x ∃y"),
             // Functions
