@@ -33,11 +33,15 @@ Text and thinking content blocks SHALL be delivered as text and thinking deltas 
 - **THEN** done carries stop reason refusal
 
 ### Requirement: Max tokens always set
-Every request SHALL include `max_tokens`: the session's value if set, else the model's limit from the models list, else a per-model default.
+Every request SHALL include `max_tokens`: the session's value if set, raised if a thinking token budget needs more, else the model's limit from the models list, else a per-model default.
 
 #### Scenario: No value set
 - **WHEN** a request without max tokens goes to a model whose listed limit is 128,000
 - **THEN** the body has `max_tokens: 128000`
+
+#### Scenario: Value too low for the thinking budget
+- **WHEN** a request to a model with only manual thinking sets max tokens 500 and effort high
+- **THEN** `max_tokens` is raised so that the budget and an answer fit
 
 ### Requirement: Thinking control
 Whenever thinking runs, the system SHALL request summarized thinking so it can be shown. A reasoning effort SHALL map to `output_config.effort` on models with adaptive thinking and to a thinking token budget below `max_tokens` on models with only manual thinking. Reasoning off SHALL use the lowest setting the model accepts and SHALL NOT be offered when the model accepts none. Temperature SHALL be sent only to models that accept it, and only when thinking does not run.

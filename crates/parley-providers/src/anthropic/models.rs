@@ -51,33 +51,33 @@ fn model(entry: &Value) -> Option<ModelInfo> {
 fn listed_capabilities(listed: &Value, mut known: Capabilities) -> Capabilities {
     let supports = |name: &str| listed.get(name)?.get("supported")?.as_bool();
     let thinking_types = match supports("thinking") {
-        Some(false) => Some(BTreeSet::new()),
-        Some(true) => supported(&listed["thinking"]["types"]),
-        None => None,
-    }
-    .unwrap_or_else(|| known.thinking_types.clone());
+        Some(false) => BTreeSet::new(),
+        _ => supported(&listed["thinking"]["types"], &known.thinking_types),
+    };
     let efforts = match supports("effort") {
-        Some(false) => Some(BTreeSet::new()),
-        Some(true) => supported(&listed["effort"]),
-        None => None,
-    }
-    .unwrap_or_else(|| known.reasoning.clone());
+        Some(false) => BTreeSet::new(),
+        _ => supported(&listed["effort"], &known.reasoning),
+    };
     known.images = supports("image_input").unwrap_or(known.images);
     known.pdf = supports("pdf_input").unwrap_or(known.pdf);
     set_thinking(&mut known, thinking_types, efforts);
     known
 }
 
-/// The names with `supported: true` that Parley knows, or `None` if no name is
-/// described.
-fn supported<T: DeserializeOwned + Ord>(names: &Value) -> Option<BTreeSet<T>> {
-    let names = names.as_object()?;
-    names.values().find(|entry| entry.is_object())?;
-    let supported = names
-        .iter()
-        .filter(|(_, entry)| entry["supported"] == true)
-        .filter_map(|(name, _)| serde_json::from_value(name.as_str().into()).ok());
-    Some(supported.collect())
+/// `known` with the changes that the list makes to it.
+fn supported<T: DeserializeOwned + Ord + Copy>(names: &Value, known: &BTreeSet<T>) -> BTreeSet<T> {
+    let mut supported = known.clone();
+    for (name, entry) in names.as_object().into_iter().flatten() {
+        let Ok(name) = serde_json::from_value(name.as_str().into()) else {
+            continue;
+        };
+        match entry["supported"].as_bool() {
+            Some(true) => supported.insert(name),
+            Some(false) => supported.remove(&name),
+            None => false,
+        };
+    }
+    supported
 }
 
 /// `efforts` are those of `output_config.effort`.
@@ -242,14 +242,14 @@ mod tests {
             "id": "claude-opus-4-6",
             "capabilities": {
                 "image_input": {"supported": false},
-                "effort": {"supported": true, "low": {"supported": true}, "xhigh": null},
+                "effort": {"supported": true, "low": {"supported": false}, "xhigh": null},
             },
         });
         let model = model(&entry).unwrap();
         assert_eq!(model.display_name, "claude-opus-4-6");
         let capabilities = model.capabilities.unwrap();
         assert!(!capabilities.images && capabilities.pdf);
-        assert_eq!(capabilities.reasoning, [Off, Low].into());
+        assert_eq!(capabilities.reasoning, [Off, Medium, High, Max].into());
         assert_eq!(
             capabilities.thinking_types,
             [Adaptive, Enabled, Disabled].into()

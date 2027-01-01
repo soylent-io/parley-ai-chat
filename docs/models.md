@@ -8,7 +8,7 @@ Each chat shows its provider and model in the message bar. Changes are saved wit
 
 ## Parameters
 
-**⋮** at the top right → Parameters opens the settings for the chat's replies. "Default" sends nothing, so the provider decides. Only what the model supports is shown and sent. Other values stay with the chat and are used again when you switch back; until then "Not supported by …" lists them. A reasoning effort the model does not have becomes the nearest one it has.
+**⋮** at the top right → Parameters opens the settings for the chat's replies. "Default" sends nothing, so the provider decides; only Anthropic always gets a token limit (the model's highest) and is asked to show its thinking. Only what the model supports is shown and sent. Other values stay with the chat and are used again when you switch back; until then "Not supported by …" lists them. A reasoning effort the model does not have becomes the nearest one it has.
 
 | Provider | Temperature | Max tokens | Reasoning |
 |---|---|---|---|

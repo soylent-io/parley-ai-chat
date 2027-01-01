@@ -81,11 +81,11 @@ Change 17 brings the types, the loop and the mapping to genai. Added here:
 - [genai's Anthropic model rules go stale] → only its default `max_tokens` is used, before the models list is loaded; body tests show what is sent.
 - [Rules by version (thinks by default, temperature) are wrong for a future model] → an unknown one counts as new: adaptive, no temperature.
 - [A chat whose system prompt changed has one rejected request per message] → it works; `drop_block` can replace it once it is out of beta.
-- [Long thinking with no text for minutes] → `ping` and empty deltas keep the read timeout alive; on Opus 5.6 and Sonnet 5.6 the summary arrives only after the thinking.
+- [Long thinking with no text for minutes] → `ping` and empty deltas keep the read timeout alive; on Opus 5.6 and Sonnet 5.6 the summary arrives only after the thinking, so "Thought for N s", which counts from the first thinking text, is too short there.
 
 ## Only a live test can confirm
 
-- The `thinking` and `output_config` bodies per model are accepted, and the list's thinking types and effort levels match.
+- The `thinking` and `output_config` bodies per model are accepted, and the list's thinking types, effort levels and `lifecycle` match.
 - Signed blocks are accepted in a second turn, also with empty text.
 - The text of the 400 for changed conversations, for used-up credit and for a self-set spend limit, and the shape of the spend-cap 429.
 - Real streams have blocks, empty deltas and usage as in the docs, from which the fixtures were written.
