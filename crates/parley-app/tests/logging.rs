@@ -8,6 +8,7 @@ fn creates_log_file_in_data_dir() {
     let dirs = parley_core::dirs::AppDirs {
         config_dir: data_dir.path().join("config"),
         data_dir: data_dir.path().to_path_buf(),
+        updates_dir: data_dir.path().join("updates"),
     };
     logging::init(&dirs.log_dir()).unwrap();
     let key = parley_core::Redacted::new("sk-secret");

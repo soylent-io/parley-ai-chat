@@ -179,6 +179,11 @@ impl Servers {
         }
     }
 
+    /// A form is open.
+    pub fn is_editing(&self) -> bool {
+        !matches!(self.page, Page::List)
+    }
+
     /// Nobody sees the results of its tests.
     pub fn settings_closed(&mut self) {
         self.checks.retain(|_, check| check.result.is_some());

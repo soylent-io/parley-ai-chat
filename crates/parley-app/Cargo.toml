@@ -24,6 +24,7 @@ parley-pdf.workspace = true
 parley-platform.workspace = true
 parley-providers.workspace = true
 parley-typst.workspace = true
+parley-update.workspace = true
 async-stream.workspace = true
 async-trait.workspace = true
 dark-light.workspace = true
@@ -43,6 +44,7 @@ unicode-segmentation.workspace = true
 # Embeds the app icon and version info in parley.exe (Start-menu and Explorer icons).
 # Not host-gated: scripts/dist.sh cross-builds the Windows exe on Linux (cargo xwin).
 [build-dependencies]
+minisign-verify.workspace = true
 winresource = "0.1"
 
 # Searches the built exe for the embedded icon (tests/packaging.rs).
@@ -84,7 +86,7 @@ changelog = "../../target/packaging/changelog"
 extended-description = "Native client for chatting with local and cloud AI models: Ollama, Gemini, OpenRouter, Groq and OpenAI-compatible endpoints."
 # `$auto` finds linked libraries; the rest are loaded with dlopen by winit (in
 # `strings parley | grep "\.so"`). Same list as for the rpm below.
-depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6"
+depends = "$auto, ca-certificates, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6"
 assets = [
   ["target/release/parley", "usr/bin/", "755"],
   ["../../packaging/linux/io.soylent.parley.desktop", "usr/share/applications/", "644"],
@@ -104,6 +106,7 @@ assets = [
 
 # Fedora names; libc etc. come from auto-req.
 [package.metadata.generate-rpm.requires]
+ca-certificates = "*"
 libxkbcommon = "*"
 libxkbcommon-x11 = "*"
 libwayland-client = "*"

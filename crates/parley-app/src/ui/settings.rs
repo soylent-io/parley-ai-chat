@@ -13,13 +13,14 @@ use parley_core::settings::{FontSettings, Settings, ThemePreference, ToolSetting
 
 use super::map_events::{without_shortcuts, without_wheel};
 use super::style::{STYLE, body, scrolled, slot, small};
-use super::{about, fonts, question};
+use super::{about, fonts, question, updates};
 use crate::app::{Message, WindowKind};
 use crate::downloads::Downloads;
 use crate::models::Models;
 use crate::providers::Providers;
 use crate::servers::{Question, Servers};
 use crate::ui::HAS_APP_MENU;
+use crate::updates::Updates;
 
 /// Window title.
 pub const TITLE: &str = "Settings";
@@ -46,6 +47,7 @@ pub struct SettingsView<'a> {
     pub question: Option<&'a Question>,
     pub models: &'a Models,
     pub downloads: &'a Downloads,
+    pub updates: &'a Updates,
     pub log_dir: &'a Path,
     pub save_error: Option<&'a str>,
     pub window_section: WindowSection,
@@ -67,6 +69,7 @@ pub fn view<'a>(view: &SettingsView<'a>) -> Element<'a, Message> {
                 servers::view(view.servers, view.settings),
                 tools(view.settings),
                 downloads(view),
+                updates_section(view),
                 diagnostics(view.log_dir),
                 (!HAS_APP_MENU).then(about_section),
             ]
@@ -204,6 +207,11 @@ fn downloads<'a>(view: &SettingsView<'a>) -> Column<Element<'a, Message>> {
         view.settings.downloads.mode,
         folder,
     ))
+}
+
+fn updates_section<'a>(view: &SettingsView<'a>) -> Option<Column<Element<'a, Message>>> {
+    let updates = updates::settings(view.updates, view.settings)?;
+    Some(section("Updates").push(updates))
 }
 
 fn diagnostics(log_dir: &Path) -> Column<Element<'_, Message>> {

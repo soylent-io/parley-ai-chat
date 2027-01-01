@@ -2,20 +2,23 @@
 
 ## Why
 
-In Dock mode the app can run for weeks without being relaunched, so users rarely notice new versions. Provider API changes (new models, protocol tweaks) must reach users quickly, and an update must never cut off a reply that is still streaming.
+Parley can run for weeks in the Dock or tray without being relaunched, so users rarely notice new versions. Provider API changes must reach users quickly, and an update must never cut off a reply. Whoever installs a version without an updater has to install the next one by hand, so it comes before the final 26.12.0. An update is only as trustworthy as the release it comes from: a final release must not ship unsigned macOS builds unnoticed.
+
+Ported from "Lurky - Sample App" (`e4659e1` signing checks, `a8e21e1` updates), adapted to Parley.
 
 ## What Changes
 
 - Update check shortly after startup, every 24 hours while running, and on demand ("Check for Updates…" in Settings).
 - A signed manifest `latest.json` published with each GitHub Release, listing per-platform artifact URLs, sizes and signatures.
-- Signature verification (Ed25519 / minisign) of the manifest and the downloaded artifact; anything unverified is discarded.
-- Per-platform install:
+- minisign verification of the manifest and the downloaded artifact; anything unverified is discarded.
+- Per-platform install, after the user confirms:
   - macOS: download the `.dmg`, verify it, replace the `.app` bundle and relaunch.
-  - Windows: download the `.msi`, verify it, run `msiexec` and quit.
-  - Linux (`.deb`/`.rpm`): show the new version and open the release page; the package manager owns installed files.
-- An in-app banner offers the update: Install and restart / Later / Skip this version. Installing waits until no reply is streaming.
+  - Windows: download the `.msi`, verify it, quit and run `msiexec`, which starts the new version.
+  - Linux (`.deb`/`.rpm`): offer the release page; the package manager owns installed files.
+- A banner in the chat pane offers the update: Install and restart / Later / Skip this version / Release notes. The restart waits while a reply is on its way, a tool call runs or a file is being saved, and while a message is written but not sent.
 - Settings: automatic checks on/off, skipped version.
-- `release.yml` extension that signs artifacts and generates and signs `latest.json`.
+- `release.yml` signs the artifacts and publishes `latest.json`. Without `packaging/update-signing.pub` (as now) builds offer no updates.
+- Signing checks: a final tag fails without Apple credentials (`--require-signed`), `scripts/verify-macos.sh` checks each `.dmg` in the release workflow, a warning 60 days before the certificate expires, and the Developer ID intermediate certificate comes with the repository.
 
 ## Capabilities
 
@@ -25,12 +28,14 @@ In Dock mode the app can run for weeks without being relaunched, so users rarely
 
 ### Modified Capabilities
 
-None. (`app-settings` gains keys; its storage, default and recovery requirements are unchanged.)
+- `installers`: final releases must be signed on macOS and are verified; a release carries the update manifest; the `.msi` supports the updater.
+
+(`app-settings` gains keys; its requirements are unchanged.)
 
 ## Impact
 
-- `parley-app`: updater module, Settings section, update banner.
-- `.github/workflows/release.yml` (add-installers): signing step for artifacts and `latest.json`; new secrets `UPDATE_SIGNING_KEY`, `UPDATE_SIGNING_KEY_PASSWORD`.
-- New files: `scripts/gen-update-key.sh`, `packaging/update-signing.pub`, `docs/updates.md`.
-- Dependencies: `minisign-verify`, `semver`, `reqwest` (already present via add-provider-framework, otherwise added here), `open`.
-- Depends on add-installers (artifacts, release workflow).
+- New crate `parley-update`: manifest, verification, download, install kind and install steps. `parley-core`: `version`, settings keys, updates folder. `parley-app`: update state, banner, Settings section. `xtask`: `update-manifest`.
+- `packaging/windows/main.wxs`: records the install folder, relaunch action.
+- `.github/workflows/release.yml`: verification, signing of `latest.json`; new secrets `UPDATE_SIGNING_KEY`, `UPDATE_SIGNING_KEY_PASSWORD`.
+- New files: `scripts/gen-update-key.sh`, `scripts/verify-macos.sh`, `scripts/lib/signing.sh`, `scripts/lib/macos-signing.sh`, `packaging/macos/DeveloperIDG2CA.cer`, `docs/updates.md`.
+- Dependencies: `minisign-verify`, `rustix` (macOS), `windows-registry` (Windows) in the app; `minisign` in xtask and tests.

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::endpoint::{Endpoint, EndpointId};
 use crate::llm::Params;
 use crate::mcp::McpServer;
+use crate::version::Version;
 
 /// Non-secret user settings. Missing keys take their default; unknown keys are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,6 +24,12 @@ pub struct Settings {
     /// Closing the main window keeps the app running in the Dock (macOS) or the tray.
     #[serde(deserialize_with = "lenient_on")]
     pub keep_running: bool,
+    /// Look for a new version once a day.
+    #[serde(deserialize_with = "lenient_on")]
+    pub auto_update_check: bool,
+    /// Not offered by automatic checks.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub skipped_version: Option<Version>,
     #[serde(
         deserialize_with = "lenient",
         skip_serializing_if = "FontSettings::is_default"
@@ -70,6 +77,8 @@ impl Default for Settings {
         Self {
             theme: ThemePreference::default(),
             keep_running: true,
+            auto_update_check: true,
+            skipped_version: None,
             fonts: FontSettings::default(),
             sidebar_width: None,
             window: None,
@@ -599,6 +608,8 @@ mod tests {
         let settings = Settings {
             theme: ThemePreference::Dark,
             keep_running: false,
+            auto_update_check: false,
+            skipped_version: Some("26.12.1-rc2".parse().unwrap()),
             window: Some(GEOMETRY),
             ..Settings::default()
         };
@@ -703,7 +714,10 @@ mod tests {
         let dir = store.path().parent().unwrap();
         assert_eq!(files(dir), ["settings.toml"]);
         let text = std::fs::read_to_string(store.path()).unwrap();
-        assert_eq!(text, "theme = \"dark\"\nkeep_running = true\n");
+        assert_eq!(
+            text,
+            "theme = \"dark\"\nkeep_running = true\nauto_update_check = true\n"
+        );
     }
 
     #[test]

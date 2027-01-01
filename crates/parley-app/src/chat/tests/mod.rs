@@ -9,6 +9,7 @@ mod matches;
 mod pane;
 mod servers;
 mod tools;
+mod updates;
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -44,6 +45,7 @@ use crate::sidebar;
 use crate::testing::first_message;
 use crate::ui::confirm::Choice;
 use crate::ui::icons;
+use crate::updates::tests::FakeUpdater;
 
 type Answer = Result<ChatEvent, ProviderError>;
 
@@ -141,7 +143,8 @@ fn with_endpoints(ids: &[&str]) -> Settings {
 }
 
 struct Fixture {
-    app: App,
+    /// Boxed: it is large for the futures of the tests.
+    app: Box<App>,
     /// Stands still unless a test advances it.
     clock: Arc<FakeClock>,
     /// Without tools at first.
@@ -213,12 +216,13 @@ impl Fixture {
         }
         let clock = Arc::new(FakeClock::new(SystemClock.now()));
         let mut fixture = Self {
-            app: App::new(Deps {
+            app: Box::new(App::new(Deps {
                 settings,
                 services,
                 clock: clock.clone(),
+                updater: Some(Arc::new(FakeUpdater::default())),
                 ..Deps::new(&AppDirs::in_profile(dir.path()))
-            }),
+            })),
             clock,
             tools,
             window: window::Id::unique(),

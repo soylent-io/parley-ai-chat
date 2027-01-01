@@ -1,7 +1,9 @@
 //! Developer tasks. `cargo xtask footprint` measures the release build against
-//! the footprint targets in `footprint-targets.md`.
+//! the footprint targets in `footprint-targets.md`; `cargo xtask update-manifest`
+//! signs a release's installers for the app's updater.
 
 mod targets;
+mod update_manifest;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
@@ -19,13 +21,18 @@ use targets::{Measurements, Targets, fmt_mb};
 
 const USAGE: &str =
     "usage: cargo xtask footprint [--no-build] [--bin PATH] [--long-chat | --image-chat | --math-chat] [--settle-secs N] [--cpu-secs N]
+       cargo xtask update-manifest DIR TAG
 
 Builds the release binary, launches it in the background with a throwaway
 profile (with --long-chat, --image-chat or --math-chat, one with a long chat, one with 10 images or one with 150 formulas open), and reports against the targets in footprint-targets.md:
   RSS after the window has been open for --settle-secs (default 10); idle CPU
   over --cpu-secs (default 60) with the window open; RSS --settle-secs after the
   window was closed. Missed targets are warnings; exits 0 unless the measurement
-  itself fails.";
+  itself fails.
+
+update-manifest signs the installers in DIR and writes latest.json and its
+signature there. The key is in $UPDATE_SIGNING_KEY, its password in
+$UPDATE_SIGNING_KEY_PASSWORD (empty for a key without one).";
 
 #[derive(Clone, Copy)]
 enum SampleChat {
@@ -75,19 +82,21 @@ fn secs(s: &str) -> Result<Duration, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.split_first() {
-        Some((task, rest)) if task == "footprint" => {
-            match parse_args(rest).and_then(|o| footprint(&o)) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    ExitCode::FAILURE
-                }
-            }
+    let result = match args.split_first() {
+        Some((task, rest)) if task == "footprint" => parse_args(rest).and_then(|o| footprint(&o)),
+        Some((task, [dir, tag])) if task == "update-manifest" => {
+            update_manifest::run(Path::new(dir), tag, &workspace_root())
         }
         _ => {
             eprintln!("{USAGE}");
-            ExitCode::from(2)
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
         }
     }
 }
