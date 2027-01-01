@@ -55,6 +55,16 @@ impl Loopback {
         page: &str,
         accept: impl Fn(&str) -> Result<T, &'static str>,
     ) -> T {
+        let (value, browser) = self.wait_to_answer(accept).await;
+        browser.answer(page).await;
+        value
+    }
+
+    /// Like [`Self::wait_for`], but the caller answers the accepted request.
+    pub async fn wait_to_answer<T>(
+        self,
+        accept: impl Fn(&str) -> Result<T, &'static str>,
+    ) -> (T, Browser) {
         let mut requests = JoinSet::<Option<(TcpStream, String)>>::new();
         loop {
             let accepted = tokio::select! {
@@ -63,10 +73,7 @@ impl Loopback {
                 Some(request) = requests.join_next() => {
                     let Ok(Some((stream, target))) = request else { continue };
                     match accept(&target) {
-                        Ok(value) => {
-                            respond(stream, "200 OK", page).await;
-                            return value;
-                        }
+                        Ok(value) => return (value, Browser(stream)),
                         Err(page) => {
                             respond(stream, "404 Not Found", page).await;
                             continue;
@@ -90,6 +97,16 @@ impl Loopback {
                     .flatten()
             });
         }
+    }
+}
+
+/// Waits for the answer to its request.
+pub struct Browser(TcpStream);
+
+impl Browser {
+    /// `page`: HTML.
+    pub async fn answer(self, page: &str) {
+        respond(self.0, "200 OK", page).await;
     }
 }
 
@@ -176,6 +193,22 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn the_browser_can_be_answered_later() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port();
+        let waiting = loopback.wait_to_answer(|_| Ok(()));
+        let answered = async {
+            let ((), browser) = waiting.await;
+            // Nobody else is served meanwhile.
+            let other = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await;
+            assert!(other.is_err());
+            browser.answer("signed in").await;
+        };
+        let (response, ()) = tokio::join!(get(port, "/"), answered);
+        assert!(response.ends_with("\r\n\r\nsigned in"), "{response}");
     }
 
     #[tokio::test]

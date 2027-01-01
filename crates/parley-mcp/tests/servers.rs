@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use parley_core::Redacted;
 use parley_core::domain::SessionId;
-use parley_core::mcp::{EnvVar, McpServer, ServerId, ToolOverrides, Transport};
+use parley_core::mcp::{EnvVar, McpServer, OAuthClient, ServerId, ToolOverrides, Transport};
 use parley_core::tools::{ToolContent, ToolError, ToolOutput, ToolRegistry as _};
 use parley_mcp::{Event, Mcp, SearchPath, SecretSource, Secrets, ServerStatus};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -27,6 +28,18 @@ struct Kept(Secrets);
 impl SecretSource for Kept {
     async fn load(&self, _server: &ServerId) -> Result<Secrets, String> {
         Ok(self.0.clone())
+    }
+
+    async fn load_sign_in(&self, _server: &ServerId) -> Result<Option<Redacted<String>>, String> {
+        Ok(None)
+    }
+
+    async fn save_sign_in(
+        &self,
+        _server: &ServerId,
+        _item: Option<Redacted<String>>,
+    ) -> Result<(), String> {
+        unreachable!("nobody signs in here")
     }
 }
 
@@ -175,6 +188,7 @@ async fn http_of_each_protocol() {
         let transport = Transport::Http {
             url,
             headers: vec![],
+            client: OAuthClient::default(),
         };
         let server = quick(McpServer::new("Echo", transport));
         let (mcp, _events) = mcp(&server, &[]);
@@ -185,7 +199,7 @@ async fn http_of_each_protocol() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn http_sends_headers_and_wants_a_sign_in() {
+async fn http_sends_headers_that_may_be_refused() {
     let plain = ResponseTemplate::new(401).set_body_json(json!({"error": "bad key"}));
     let challenge = ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer");
     for refused in [plain, challenge] {
@@ -206,6 +220,24 @@ async fn http_sends_headers_and_wants_a_sign_in() {
         assert!(start.elapsed() < Duration::from_secs(1));
         let failed = ServerStatus::Failed("Authentication required".into());
         assert_eq!(mcp.status(&server.id), failed);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_headers_wants_a_sign_in() {
+    let plain = ResponseTemplate::new(401).set_body_json(json!({"error": "who?"}));
+    let challenge = ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer");
+    for refused in [plain, challenge] {
+        let web = MockServer::start().await;
+        Mock::given(any()).respond_with(refused).mount(&web).await;
+        let mut server = with_key(&web);
+        if let Transport::Http { headers, .. } = &mut server.transport {
+            headers.clear();
+        }
+        let (mcp, _events) = mcp(&server, &[]);
+        let result = timeout(LIMIT, mcp.test(&server.id)).await.unwrap();
+        assert_eq!(result, Err("Sign-in required".into()));
+        assert_eq!(mcp.status(&server.id), ServerStatus::SignInRequired);
     }
 }
 
@@ -245,6 +277,7 @@ fn with_key(web: &MockServer) -> McpServer {
     let transport = Transport::Http {
         url: web.uri(),
         headers: vec!["Authorization".into()],
+        client: OAuthClient::default(),
     };
     McpServer::new("Echo", transport)
 }
@@ -258,6 +291,7 @@ async fn http_does_not_follow_to_other_servers() {
     let transport = Transport::Http {
         url: web.uri(),
         headers: vec!["X-Key".into()],
+        client: OAuthClient::default(),
     };
     let server = McpServer::new("Echo", transport);
     let (mcp, _events) = mcp(&server, &[("X-Key", "abc")]);

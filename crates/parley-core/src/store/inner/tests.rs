@@ -7,7 +7,7 @@ use super::*;
 use crate::clock::FakeClock;
 use crate::domain::{AttachmentKind, MessagePart};
 use crate::llm::{Capabilities, ModelInfo, Params, ReasoningEffort};
-use crate::mcp::{McpServer, McpTool, Transport};
+use crate::mcp::{McpServer, McpTool, OAuthClient, Transport};
 use crate::store::AttachmentSource;
 
 struct Fixture {
@@ -278,6 +278,7 @@ fn a_session_keeps_its_choice_of_tools() {
         Transport::Http {
             url: "http://localhost".into(),
             headers: vec![],
+            client: OAuthClient::default(),
         },
     );
     let mut settings = SessionSettings::default();

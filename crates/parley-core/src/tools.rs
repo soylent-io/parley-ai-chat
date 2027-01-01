@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::domain::SessionId;
-use crate::mcp::ToolOverrides;
+use crate::mcp::{ServerId, ToolOverrides};
 
 /// A tool as the model sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,12 +93,31 @@ pub enum ToolContent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolError {
     Failed(String),
+    /// It did not run. It can, once the user has signed in to this server.
+    SignInRequired {
+        server: ServerId,
+        /// Of the server.
+        name: String,
+    },
+}
+
+impl From<String> for ToolError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for ToolError {
+    fn from(error: &str) -> Self {
+        error.to_owned().into()
+    }
 }
 
 impl fmt::Display for ToolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Failed(error) => f.write_str(error),
+            Self::SignInRequired { name, .. } => write!(f, "Sign-in required for {name}"),
         }
     }
 }

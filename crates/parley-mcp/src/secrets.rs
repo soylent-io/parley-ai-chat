@@ -67,6 +67,64 @@ impl Secrets {
 pub trait SecretSource: Send + Sync {
     /// Without values if there is no item. The error is for the user.
     async fn load(&self, server: &ServerId) -> Result<Secrets, String>;
+    /// The item with the tokens of the sign-in.
+    async fn load_sign_in(&self, server: &ServerId) -> Result<Option<Redacted<String>>, String>;
+    /// `None` deletes it.
+    async fn save_sign_in(
+        &self,
+        server: &ServerId,
+        item: Option<Redacted<String>>,
+    ) -> Result<(), String>;
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// For one server.
+    #[derive(Default)]
+    pub struct Keychain {
+        pub sign_in: Mutex<Option<String>>,
+        pub is_locked: Mutex<bool>,
+    }
+
+    impl Keychain {
+        fn check(&self) -> Result<(), String> {
+            let is_locked = *self.is_locked.lock().unwrap();
+            if is_locked {
+                Err("locked".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SecretSource for Keychain {
+        async fn load(&self, _server: &ServerId) -> Result<Secrets, String> {
+            Ok(Secrets::default())
+        }
+
+        async fn load_sign_in(
+            &self,
+            _server: &ServerId,
+        ) -> Result<Option<Redacted<String>>, String> {
+            self.check()?;
+            Ok(self.sign_in.lock().unwrap().clone().map(Redacted::new))
+        }
+
+        async fn save_sign_in(
+            &self,
+            _server: &ServerId,
+            item: Option<Redacted<String>>,
+        ) -> Result<(), String> {
+            self.check()?;
+            *self.sign_in.lock().unwrap() = item.map(|item| item.expose().clone());
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

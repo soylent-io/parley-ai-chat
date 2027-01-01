@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use parley_core::Redacted;
-use parley_core::mcp::{EnvVar, McpServer, ServerId, StartPolicy, Transport};
+use parley_core::mcp::{EnvVar, McpServer, OAuthClient, ServerId, StartPolicy, Transport};
 use parley_core::os::Os;
 use parley_core::settings::Settings;
 use parley_mcp::{Secrets, check, command_line, looks_secret};
@@ -31,6 +31,11 @@ pub enum FormMessage {
     RowValue(RowIndex, Redacted<String>),
     RowSecret(RowIndex, bool),
     RemoveRow(RowIndex),
+    ClientId(String),
+    ClientSecret(Redacted<String>),
+    /// Use none.
+    RemoveClientSecret,
+    Scopes(String),
     Start(StartPolicy),
     Timeout(String),
     NewChats(bool),
@@ -103,6 +108,11 @@ pub struct Form {
     pub url: String,
     env: Vec<Row>,
     headers: Vec<Row>,
+    pub client_id: String,
+    pub client_secret: Redacted<String>,
+    /// It is used unless another one is typed.
+    pub has_client_secret: bool,
+    pub scopes: String,
     pub start: StartPolicy,
     pub timeout: String,
     pub in_new_chats: bool,
@@ -121,6 +131,10 @@ impl Form {
             url: String::new(),
             env: vec![],
             headers: vec![],
+            client_id: String::new(),
+            client_secret: Redacted::default(),
+            has_client_secret: false,
+            scopes: String::new(),
             start: StartPolicy::default(),
             timeout: McpServer::DEFAULT_TIMEOUT_S.to_string(),
             in_new_chats: true,
@@ -164,10 +178,17 @@ impl Form {
                     .collect(),
                 ..form
             },
-            Transport::Http { url, headers } => Self {
+            Transport::Http {
+                url,
+                headers,
+                client,
+            } => Self {
                 kind: Kind::Http,
                 url: url.clone(),
                 headers: headers.iter().map(|name| Row::secret(name)).collect(),
+                client_id: client.id.clone().unwrap_or_default(),
+                has_client_secret: client.has_secret,
+                scopes: client.scopes.clone().unwrap_or_default(),
                 ..form
             },
         }
@@ -231,6 +252,13 @@ impl Form {
                     row.stored_as = None;
                 }
             }
+            FormMessage::ClientId(id) => self.client_id = id,
+            FormMessage::ClientSecret(secret) => self.client_secret = secret,
+            FormMessage::RemoveClientSecret => {
+                self.client_secret = Redacted::default();
+                self.has_client_secret = false;
+            }
+            FormMessage::Scopes(scopes) => self.scopes = scopes,
             FormMessage::Save | FormMessage::Cancel => return,
         }
         self.error = None;
@@ -251,7 +279,7 @@ impl Form {
         let timeout = timeout.filter(|&s: &u32| s > 0 && u64::from(s) <= max);
         let timeout =
             timeout.ok_or_else(|| format!("Enter a time limit of 1 to {max} seconds."))?;
-        let (rows, secrets) = self.checked_rows()?;
+        let (rows, mut secrets) = self.checked_rows()?;
         let transport = match self.kind {
             Kind::Stdio => {
                 let words = command_line::split(&self.command, Os::current())?;
@@ -270,6 +298,7 @@ impl Form {
                 Transport::Http {
                     url: url.to_owned(),
                     headers: rows.into_iter().map(|row| row.name).collect(),
+                    client: self.client(&mut secrets),
                 }
             }
         };
@@ -287,6 +316,27 @@ impl Form {
             ..server
         };
         Ok((server, secrets))
+    }
+
+    /// What is entered for the sign-in; its secret joins `secrets`.
+    fn client(&self, secrets: &mut SecretChange) -> OAuthClient {
+        let given = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        let id = given(&self.client_id);
+        let name = OAuthClient::SECRET.to_owned();
+        let typed = given(self.client_secret.expose());
+        // A stored one is of no use without its ID.
+        let is_kept = typed.is_none() && self.has_client_secret && id.is_some();
+        let has_secret = typed.is_some() || is_kept;
+        if let Some(typed) = typed {
+            secrets.typed = Secrets::new([(name, typed)].into());
+        } else if is_kept {
+            secrets.kept.push((name.clone(), name));
+        }
+        OAuthClient {
+            id,
+            has_secret,
+            scopes: given(&self.scopes),
+        }
     }
 
     fn checked_rows(&self) -> Result<(Vec<EnvVar>, SecretChange), String> {

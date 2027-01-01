@@ -13,7 +13,21 @@ pub fn check(transport: &Transport) -> Result<(), String> {
             let names = env.iter().map(|var| var.name.as_str());
             check_names(names, "variable", ignores_case, is_valid)
         }
-        Transport::Http { url, headers } => {
+        Transport::Http {
+            url,
+            headers,
+            client,
+        } => {
+            if !headers.is_empty() && !client.is_default() {
+                return Err(
+                    "A server with headers has no sign-in: remove the headers or what is \
+                            entered for the sign-in."
+                        .into(),
+                );
+            }
+            if client.has_secret && client.id.is_none() {
+                return Err("The client ID for the client secret is missing.".into());
+            }
             let url = Url::parse(url).ok();
             let is_web = |url: &Url| matches!(url.scheme(), "http" | "https") && url.has_host();
             if !url.as_ref().is_some_and(is_web) {
@@ -57,7 +71,7 @@ fn is_header_char(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use parley_core::mcp::EnvVar;
+    use parley_core::mcp::{EnvVar, OAuthClient};
 
     use super::*;
 
@@ -65,6 +79,7 @@ mod tests {
         Transport::Http {
             url: url.into(),
             headers: headers.iter().map(|&name| name.into()).collect(),
+            client: OAuthClient::default(),
         }
     }
 
@@ -81,6 +96,15 @@ mod tests {
         }
     }
 
+    fn with_client(headers: &[&str], id: Option<&str>, has_secret: bool) -> Transport {
+        let mut transport = http("https://a", headers);
+        if let Transport::Http { client, .. } = &mut transport {
+            client.id = id.map(str::to_owned);
+            client.has_secret = has_secret;
+        }
+        transport
+    }
+
     #[test]
     fn names_and_addresses() {
         for (transport, expected) in [
@@ -89,6 +113,9 @@ mod tests {
             (http("file:///x", &[]), false),
             (http("https://a", &["a b"]), false),
             (http("https://a", &["X-Api", "x-api"]), false),
+            (with_client(&[], Some("a"), true), true),
+            (with_client(&[], None, true), false),
+            (with_client(&["X-Api"], Some("a"), false), false),
             (with_env(&["A", "B"]), true),
             (with_env(&["A", "A"]), false),
             (with_env(&["A=B"]), false),

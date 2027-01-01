@@ -1,0 +1,193 @@
+//! Signing in to servers with OAuth.
+//! <https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization>
+
+mod flow;
+mod store;
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use parley_core::net::is_local;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
+use rmcp::transport::auth::{
+    AuthError, AuthorizationManager, AuthorizationMetadata, OAuthClientConfig,
+    WWWAuthenticateParams,
+};
+use rmcp::transport::streamable_http_client::StreamableHttpError;
+use url::{Url, form_urlencoded};
+
+pub(crate) use flow::{DONE_PAGE, FAILED_PAGE, Flow};
+pub(crate) use store::{Handle, Item, Revocation, SignIns, Slot};
+
+use crate::connection::{Failure, root, short};
+
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A server wants the user to sign in, perhaps again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Challenge {
+    /// Its `WWW-Authenticate` header.
+    pub header: Option<String>,
+    /// The sign-in is valid, but does not allow enough.
+    pub is_step_up: bool,
+}
+
+impl Challenge {
+    /// If that is what the error is about.
+    pub fn of(error: &(dyn Error + 'static)) -> Option<Self> {
+        let chain = std::iter::successors(Some(error), |&error| error.source());
+        let mut http = chain.filter_map(|error| error.downcast_ref());
+        http.find_map(|error: &StreamableHttpError<reqwest::Error>| match error {
+            StreamableHttpError::AuthRequired(error) => Some(Self {
+                header: Some(error.www_authenticate_header.clone()),
+                is_step_up: false,
+            }),
+            StreamableHttpError::InsufficientScope(error) => {
+                let header = &error.www_authenticate_header;
+                params(header).is_insufficient_scope().then(|| Self {
+                    header: Some(header.clone()),
+                    is_step_up: true,
+                })
+            }
+            // Without the header, `rmcp` tells it only in the text.
+            StreamableHttpError::UnexpectedServerResponse(text) => {
+                text.starts_with("HTTP 401 ").then(Self::default)
+            }
+            // Servers forget registrations.
+            StreamableHttpError::Auth(AuthError::TokenRefreshFailed(text)) => {
+                let codes = ["invalid_client", "unauthorized_client"];
+                let is_forgotten = codes.iter().any(|code| text.contains(code));
+                is_forgotten.then(Self::default)
+            }
+            _ => None,
+        })
+    }
+
+    /// The scopes it asks for.
+    fn scopes(&self) -> Vec<String> {
+        let scope = self.header.as_deref().and_then(|h| params(h).scope);
+        words(scope.as_deref())
+    }
+}
+
+fn words(text: Option<&str>) -> Vec<String> {
+    let words = text.unwrap_or_default().split_whitespace();
+    words.map(str::to_owned).collect()
+}
+
+fn params(header: &str) -> WWWAuthenticateParams {
+    // Only for relative links, which are not used here.
+    let base = Url::parse("http://localhost").expect("constant URL");
+    WWWAuthenticateParams::parse(header, &base)
+}
+
+async fn manager(url: &str) -> Result<AuthorizationManager, AuthError> {
+    if is_local(url) {
+        AuthorizationManager::new_allowing_private_addresses(url).await
+    } else {
+        AuthorizationManager::new(url).await
+    }
+}
+
+/// For a connection of a user who is signed in.
+pub(crate) async fn authorized(
+    item: Item,
+    handle: Handle,
+) -> Result<AuthorizationManager, Failure> {
+    let failed = |error: AuthError| {
+        let text = short(&root(&error));
+        Failure::passing(format!("Cannot use the sign-in: {text}"))
+    };
+    let mut manager = manager(&item.url).await.map_err(failed)?;
+    let found = manager.resolve_metadata().await.map_err(failed)?;
+    let issuer = item.credentials.issuer.as_ref();
+    if !found.source.is_discovered() && issuer != Some(&found.metadata.token_endpoint) {
+        // `rmcp` would take that for another server and delete the tokens.
+        let text = "The authorization server cannot be found at the moment";
+        return Err(Failure::passing(text));
+    }
+    manager.set_metadata(found.metadata);
+    manager.set_credential_store(handle);
+    let is_signed_in = manager.initialize_from_store().await.map_err(failed)?;
+    if let Some(secret) = item.client_secret.filter(|_| is_signed_in) {
+        let client = OAuthClientConfig::new(item.credentials.client_id, item.url);
+        let configured = manager.configure_client(client.with_client_secret(secret));
+        configured.map_err(failed)?;
+    }
+    Ok(manager)
+}
+
+fn revocation(metadata: &AuthorizationMetadata) -> Option<Revocation> {
+    let field = |name: &str| metadata.additional_fields.get(name);
+    let url = field("revocation_endpoint")?.as_str()?;
+    let origin = Url::parse(url).ok()?.origin();
+    let known = [Some(&metadata.token_endpoint), metadata.issuer.as_ref()];
+    let mut known = known
+        .into_iter()
+        .flatten()
+        .filter_map(|url| Url::parse(url).ok());
+    // Nobody else gets tokens.
+    if !known.any(|known| known.origin() == origin) {
+        return None;
+    }
+    let methods = field("revocation_endpoint_auth_methods_supported")
+        .or_else(|| field("token_endpoint_auth_methods_supported"));
+    let methods = methods.and_then(|methods| methods.as_array());
+    let has = |method: &str| methods.is_some_and(|all| all.iter().any(|m| m == method));
+    Some(Revocation {
+        url: url.to_owned(),
+        secret_in_body: has("client_secret_post") && !has("client_secret_basic"),
+    })
+}
+
+/// Gives the tokens of `item` back, if the server takes them.
+pub(crate) async fn revoke(item: Item) {
+    let Some((revocation, (kind, token))) = item.revocation.as_ref().zip(item.longest_lived())
+    else {
+        return;
+    };
+    let id = &item.credentials.client_id;
+    let mut form = BTreeMap::from([("token", token.as_str()), ("token_type_hint", kind)]);
+    let mut header = None;
+    match &item.client_secret {
+        Some(secret) if !revocation.secret_in_body => {
+            let encoded =
+                |text: &str| form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
+            let basic = format!("{}:{}", encoded(id), encoded(secret));
+            header = Some(format!("Basic {}", BASE64_STANDARD.encode(basic)));
+        }
+        secret => {
+            form.insert("client_id", id);
+            form.extend(secret.as_deref().map(|secret| ("client_secret", secret)));
+        }
+    }
+    let form = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(form)
+        .finish();
+    let mut client = reqwest::Client::builder()
+        .timeout(REVOKE_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none());
+    if is_local(&revocation.url) {
+        client = client.no_proxy();
+    }
+    let Ok(client) = client.build() else {
+        return;
+    };
+    let mut request = client
+        .post(&revocation.url)
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(form);
+    if let Some(header) = header {
+        request = request.header(AUTHORIZATION, header);
+    }
+    match request.send().await {
+        Ok(answer) => tracing::info!(target: "mcp", status = %answer.status(), "tokens revoked"),
+        Err(error) => {
+            let error = root(&error);
+            tracing::info!(target: "mcp", %error, "cannot revoke the tokens");
+        }
+    }
+}

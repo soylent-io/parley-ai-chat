@@ -1,13 +1,14 @@
 //! MCP servers in a chat.
 
-use parley_core::mcp::{McpServer, Transport};
+use parley_core::mcp::{McpServer, OAuthClient, Transport};
+use parley_core::tools::ToolError;
 use parley_mcp::ServerStatus;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::servers;
 use crate::shortcut::Shortcut;
-use crate::testing::mcp_server;
+use crate::testing::{answer_sign_in, mcp_server, sign_in_server};
 
 fn capable() -> Capabilities {
     Capabilities {
@@ -40,6 +41,7 @@ fn http(name: &str, url: String) -> McpServer {
     let transport = Transport::Http {
         url,
         headers: vec![],
+        client: OAuthClient::default(),
     };
     McpServer::new(name, transport)
 }
@@ -210,4 +212,152 @@ async fn reports_of_servers_do_not_block_cards() {
     f.clock.advance(TOO_EARLY);
     f.press_button("Allow once");
     f.requested().await;
+}
+
+/// "find" is called and its server wants a sign-in.
+async fn held() -> (Fixture, wiremock::MockServer, McpServer) {
+    let server = sign_in_server(&["find"]).await;
+    let files = http("Files", format!("{}/mcp", server.uri()));
+    let mut settings = with_endpoints(&["a"]);
+    settings.mcp_servers = vec![files.clone()];
+    let secrets = Arc::new(MemorySecretStore::default());
+    let mut f = Fixture::with_registry(settings, secrets, false, async |_| {}).await;
+    *f.provider.unlisted.lock().unwrap() = capable();
+    f.new_chat().await;
+    f.tools.offer(&["find"]);
+    f.wants_sign_in(&files);
+    f.ask("Hello").await;
+    f.call("find", json!({}));
+    f.until(|f| f.finds("Allow once")).await;
+    f.clock.advance(TOO_EARLY);
+    f.press_button("Allow once");
+    f.until(|f| f.finds("Sign in to “Files”")).await;
+    assert!(f.finds("Sign-in required") && f.is_busy());
+    (f, server, files)
+}
+
+impl Fixture {
+    /// The next call of "find" does not run.
+    fn wants_sign_in(&self, server: &McpServer) {
+        let (server, name) = (server.id.clone(), server.name.clone());
+        let error = ToolError::SignInRequired { server, name };
+        self.tools.answer("find", Err(error));
+    }
+
+    /// Presses the button of the card and waits for the browser.
+    async fn sign_in(&mut self) -> String {
+        self.clock.advance(TOO_EARLY);
+        self.press_button("Sign in");
+        self.until(|f| !f.opener.opened.lock().unwrap().is_empty())
+            .await;
+        self.opener.opened.lock().unwrap().pop().unwrap()
+    }
+
+    fn sent(&self, request: usize) -> String {
+        format!("{:?}", self.request(request).messages.last().unwrap())
+    }
+}
+
+const REFUSED: &str = "Sign-in required for Files";
+
+#[tokio::test]
+async fn a_call_runs_after_the_sign_in() {
+    let (mut f, _server, files) = held().await;
+    // The card was not there yet.
+    f.press_button("Sign in");
+    f.press_button("Skip");
+    assert!(f.finds("Sign in to “Files”"));
+    let page = f.sign_in().await;
+    assert!(f.finds("Waiting for the browser…") && f.finds("Copy address"));
+    answer_sign_in(&page, true);
+    f.requested().await;
+    assert_eq!(f.tools.calls().len(), 2);
+    assert!(!f.sent(1).contains(REFUSED), "{}", f.sent(1));
+    assert!(f.app.servers().mcp().is_signed_in(&files.id));
+}
+
+/// The browser is in front then.
+#[tokio::test]
+async fn the_window_comes_back_after_the_sign_in() {
+    let (mut f, _server, files) = held().await;
+    f.sign_in().await;
+    // Whichever number it has.
+    let ended = (0..10).flat_map(|number| {
+        let ended = servers::Message::SignInEnded(files.id.clone(), number, Ok(()));
+        f.app.update(Message::Servers(ended))
+    });
+    let effects: Vec<_> = ended.collect();
+    let focus = app::Effect::FocusWindow(f.window);
+    assert!(effects.contains(&focus), "{effects:?}");
+}
+
+#[tokio::test]
+async fn skipped_declined_or_stopped() {
+    let (mut f, ..) = held().await;
+    f.clock.advance(TOO_EARLY);
+    f.press_button("Skip");
+    f.requested().await;
+    assert!(f.sent(1).contains(REFUSED), "{}", f.sent(1));
+    assert_eq!(f.tools.calls().len(), 1);
+
+    let (mut f, _server, _) = held().await;
+    let page = f.sign_in().await;
+    answer_sign_in(&page, false);
+    f.requested().await;
+    assert!(f.sent(1).contains(REFUSED), "{}", f.sent(1));
+
+    // Nothing waits for the browser then.
+    for stops in [true, false] {
+        let (mut f, _server, files) = held().await;
+        f.sign_in().await;
+        assert!(f.app.servers().is_signing_in(&files.id));
+        f.clock.advance(TOO_EARLY);
+        if stops {
+            f.act(Action::Stop);
+            assert!(!f.is_busy());
+        } else {
+            f.press_button("Cancel");
+            f.requested().await;
+            assert!(f.sent(1).contains(REFUSED), "{}", f.sent(1));
+        }
+        assert!(!f.app.servers().is_signing_in(&files.id));
+    }
+}
+
+/// One from Settings is enough; that it fails there changes nothing here.
+#[tokio::test]
+async fn a_sign_in_from_settings_runs_the_call() {
+    let (mut f, _server, files) = held().await;
+    for approves in [false, true] {
+        let sign_in = servers::Message::SignIn(files.id.clone(), servers::Place::Settings);
+        f.send(Message::Servers(sign_in));
+        f.until(|f| !f.opener.opened.lock().unwrap().is_empty())
+            .await;
+        assert!(f.finds("Sign in to “Files”"));
+        let page = f.opener.opened.lock().unwrap().pop().unwrap();
+        answer_sign_in(&page, approves);
+        f.until(|f| !f.app.servers().is_signing_in(&files.id)).await;
+        assert_eq!(f.finds("Sign in to “Files”"), !approves);
+    }
+    f.requested().await;
+    assert_eq!(f.tools.calls().len(), 2);
+}
+
+/// The model is told after two sign-ins that did not help.
+#[tokio::test]
+async fn a_server_that_never_has_enough() {
+    let (mut f, _server, files) = held().await;
+    f.wants_sign_in(&files);
+    f.wants_sign_in(&files);
+    for is_first in [true, false] {
+        let page = f.sign_in().await;
+        answer_sign_in(&page, true);
+        f.until(|f| !f.app.servers().is_signing_in(&files.id)).await;
+        if is_first {
+            f.until(|f| f.finds("Sign in to “Files”")).await;
+        }
+    }
+    f.requested().await;
+    assert!(f.sent(1).contains(REFUSED), "{}", f.sent(1));
+    assert_eq!(f.tools.calls().len(), 3);
 }

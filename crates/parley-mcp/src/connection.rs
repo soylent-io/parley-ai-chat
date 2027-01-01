@@ -22,8 +22,9 @@ use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, ClientServiceExt as _, NotificationContext, Peer,
     PeerRequestOptions, RunningService, RunningServiceCancellationToken, ServiceError,
 };
+use rmcp::transport::auth::{AuthClient, AuthorizationManager};
 use rmcp::transport::streamable_http_client::{
-    StreamableHttpClientTransportConfig, StreamableHttpError,
+    StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError,
 };
 use rmcp::transport::{IntoTransport, StreamableHttpClientTransport};
 use rmcp::{ClientHandler, RoleClient};
@@ -34,6 +35,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+use crate::oauth::{self, Challenge, Slot};
 use crate::output::Output;
 use crate::process::{Command, Process};
 use crate::secrets::Secrets;
@@ -47,7 +49,9 @@ const LISTEN_AGAIN: Duration = Duration::from_secs(30);
 const MAX_ERROR: usize = 500;
 /// For errors after which nobody knows.
 const MAY_HAVE_RUN: &str = "The tool may have run.";
-pub(crate) const AUTH_REQUIRED: &str = "Authentication required";
+/// Of a server whose headers are not accepted.
+const AUTH_REQUIRED: &str = "Authentication required";
+const SIGN_IN_REQUIRED: &str = "Sign-in required";
 
 /// Why a server does not run; the text is for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +59,8 @@ pub(crate) struct Failure {
     pub text: String,
     /// Trying again would not help.
     pub is_permanent: bool,
+    /// The user can help by signing in.
+    pub challenge: Option<Challenge>,
 }
 
 impl Failure {
@@ -62,6 +68,7 @@ impl Failure {
         Self {
             text: text.into(),
             is_permanent: true,
+            challenge: None,
         }
     }
 
@@ -69,6 +76,14 @@ impl Failure {
         Self {
             text: text.into(),
             is_permanent: false,
+            challenge: None,
+        }
+    }
+
+    fn sign_in(challenge: Challenge) -> Self {
+        Self {
+            challenge: Some(challenge),
+            ..Self::permanent(SIGN_IN_REQUIRED)
         }
     }
 }
@@ -98,7 +113,43 @@ pub(crate) trait Call: Send + Sync {
         tool: String,
         input: Value,
         limit: Duration,
-    ) -> Result<ToolOutput, ToolError>;
+    ) -> Result<ToolOutput, CallError>;
+}
+
+#[derive(Debug)]
+pub(crate) enum CallError {
+    Failed(ToolError),
+    /// The call did not run.
+    SignIn(Challenge),
+}
+
+impl From<ToolError> for CallError {
+    fn from(error: ToolError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// What errors must not show.
+#[derive(Clone)]
+struct Hidden {
+    secrets: Secrets,
+    /// If the user can sign in to the server.
+    sign_in: Option<Arc<Slot>>,
+}
+
+impl Hidden {
+    fn redact(&self, text: &str) -> String {
+        let text = self.secrets.redact(text);
+        match &self.sign_in {
+            Some(slot) => slot.redact(&text),
+            None => text,
+        }
+    }
+
+    /// If the server answered that the user has to sign in, perhaps again.
+    fn challenge(&self, error: &(dyn Error + 'static)) -> Option<Challenge> {
+        self.sign_in.as_ref().and_then(|_| Challenge::of(error))
+    }
 }
 
 /// Our side: it offers the server nothing, and hears of changed tools.
@@ -144,6 +195,7 @@ impl Connection {
     pub async fn open(
         server: &McpServer,
         secrets: Secrets,
+        sign_in: Arc<Slot>,
         path: &OsStr,
         is_older: bool,
         output: &Arc<Output>,
@@ -152,6 +204,7 @@ impl Connection {
             tools_changed: Arc::default(),
         };
         let tools_changed = client.tools_changed.clone();
+        let can_sign_in = server.sign_in_url().is_some();
         let attempt = async |mode| match &server.transport {
             Transport::Stdio {
                 command,
@@ -177,9 +230,15 @@ impl Connection {
                     }
                 }
             }
-            Transport::Http { url, headers } => {
-                let transport = http(url, headers, &secrets)?;
-                let service = serve(client.clone(), transport, mode).await;
+            Transport::Http { url, headers, .. } => {
+                let http = http(url, headers, &secrets)?;
+                let service = match signed_in(server, &sign_in).await? {
+                    Some(manager) => {
+                        let http = http.map_client(|client| AuthClient::new(client, manager));
+                        serve(client.clone(), http.transport(), mode).await
+                    }
+                    None => serve(client.clone(), http.transport(), mode).await,
+                };
                 let service = service.map_err(|error| Refused::Serving(Box::new(error)))?;
                 Ok((None, service))
             }
@@ -199,14 +258,18 @@ impl Connection {
                 result => result,
             }
         };
+        let hidden = Hidden {
+            secrets,
+            sign_in: can_sign_in.then_some(sign_in),
+        };
         let (process, service) = opened.map_err(|refused| match refused {
             Refused::Starting(failure) => failure,
-            Refused::Serving(error) if needs_sign_in(&error) => Failure::permanent(AUTH_REQUIRED),
-            Refused::Serving(error) => Failure::passing(short(&secrets.redact(&reason(&error)))),
+            Refused::Serving(error) => refusal(transport_error(&error), &hidden)
+                .unwrap_or_else(|| Failure::passing(short(&hidden.redact(&reason(&error))))),
         })?;
         let caller = Caller {
             peer: service.peer().clone(),
-            secrets,
+            hidden,
         };
         let ended = CancellationToken::new();
         let on_end = ended.clone().drop_guard();
@@ -242,11 +305,11 @@ impl Link for Connection {
         let offers_tools = info.as_ref().is_none_or(|i| i.capabilities.tools.is_some());
         let listed = if offers_tools {
             peer.list_all_tools().await.map_err(|error| {
-                if wants_sign_in(&error) {
-                    return Failure::permanent(AUTH_REQUIRED);
-                }
-                let text = short(&self.caller.secrets.redact(&root(&error)));
-                Failure::passing(format!("Could not list the tools: {text}"))
+                let hidden = &self.caller.hidden;
+                refusal(Some(&error), hidden).unwrap_or_else(|| {
+                    let text = short(&hidden.redact(&root(&error)));
+                    Failure::passing(format!("Could not list the tools: {text}"))
+                })
             })?
         } else {
             vec![]
@@ -423,13 +486,50 @@ fn find(command: &str, path: &OsStr, cwd: &Path) -> Result<PathBuf, Failure> {
     })
 }
 
-/// The transport has the header values; it follows redirects only to the same
-/// origin, so nobody else gets them.
+/// The user's sign-in, if there is one.
+async fn signed_in(
+    server: &McpServer,
+    sign_in: &Arc<Slot>,
+) -> Result<Option<AuthorizationManager>, Failure> {
+    if server.sign_in_url().is_none() {
+        return Ok(None);
+    }
+    match sign_in.open(server).await {
+        Ok((Some(item), handle)) => oauth::authorized(item, handle).await.map(Some),
+        Ok((None, _)) => Ok(None),
+        // Most servers need none.
+        Err(error) => {
+            tracing::warn!(target: "mcp", server = %server.id, %error, "cannot read the sign-in");
+            Ok(None)
+        }
+    }
+}
+
+struct Http<C> {
+    client: C,
+    config: StreamableHttpClientTransportConfig,
+}
+
+impl<C: StreamableHttpClient> Http<C> {
+    fn map_client<D>(self, map: impl FnOnce(C) -> D) -> Http<D> {
+        Http {
+            client: map(self.client),
+            config: self.config,
+        }
+    }
+
+    fn transport(self) -> StreamableHttpClientTransport<C> {
+        StreamableHttpClientTransport::with_client(self.client, self.config)
+    }
+}
+
+/// It has the header values, and follows redirects only to the same origin, so nobody
+/// else gets them or a token.
 fn http(
     url: &str,
     headers: &[String],
     secrets: &Secrets,
-) -> Result<StreamableHttpClientTransport<reqwest::Client>, Failure> {
+) -> Result<Http<reqwest::Client>, Failure> {
     let mut values = HashMap::new();
     for name in headers {
         let Some(value) = secrets.get(name) else {
@@ -469,7 +569,7 @@ fn http(
         .build()
         .map_err(|error| Failure::permanent(root(&error)))?;
     let config = StreamableHttpClientTransportConfig::with_uri(url).custom_headers(values);
-    Ok(StreamableHttpClientTransport::with_client(client, config))
+    Ok(Http { client, config })
 }
 
 /// Some providers refuse a request if the schema of a tool has one of these at its root.
@@ -541,7 +641,7 @@ fn collect_branches<'a>(
 /// Calls the tools of a server.
 struct Caller {
     peer: Peer<RoleClient>,
-    secrets: Secrets,
+    hidden: Hidden,
 }
 
 #[async_trait::async_trait]
@@ -556,7 +656,7 @@ impl Call for Caller {
         tool: String,
         input: Value,
         limit: Duration,
-    ) -> Result<ToolOutput, ToolError> {
+    ) -> Result<ToolOutput, CallError> {
         let mut params = CallToolRequestParams::new(tool);
         if let Value::Object(input) = input {
             params.arguments = Some(input);
@@ -581,14 +681,15 @@ impl Call for Caller {
             }
             Ok(ServerResult::InputRequiredResult(_)) => Err(ToolError::Failed(
                 "The tool asks for input, which Parley does not support yet.".into(),
-            )),
-            Ok(_) => Err(unknown(
-                "The server gave an answer that Parley does not understand.",
-            )),
+            )
+            .into()),
+            Ok(_) => {
+                Err(unknown("The server gave an answer that Parley does not understand.").into())
+            }
             // What the server says about the call.
             Err(ServiceError::McpError(error)) => {
-                let text = short(&self.secrets.redact(&error.message));
-                Err(ToolError::Failed(text))
+                let text = short(&self.hidden.redact(&error.message));
+                Err(ToolError::Failed(text).into())
             }
             Err(error) => Err(self.failed(server, &error)),
         }
@@ -596,9 +697,12 @@ impl Call for Caller {
 }
 
 impl Caller {
-    fn failed(&self, server: &str, error: &ServiceError) -> ToolError {
-        match error {
-            error if wants_sign_in(error) => {
+    fn failed(&self, server: &str, error: &ServiceError) -> CallError {
+        if let Some(challenge) = self.hidden.challenge(error) {
+            return CallError::SignIn(challenge);
+        }
+        let error = match error {
+            error if is_unauthorized(error) => {
                 ToolError::Failed(format!("{server}: {AUTH_REQUIRED}"))
             }
             ServiceError::Timeout { timeout } => {
@@ -608,10 +712,11 @@ impl Caller {
                 unknown(&format!("{server} stopped before it answered."))
             }
             error => {
-                let text = short(&self.secrets.redact(&root(error)));
+                let text = short(&self.hidden.redact(&root(error)));
                 unknown(&format!("{server}: {text}."))
             }
-        }
+        };
+        error.into()
     }
 }
 
@@ -664,26 +769,24 @@ fn is_closed(error: &ClientInitializeError) -> bool {
     }
 }
 
-fn needs_sign_in(error: &ClientInitializeError) -> bool {
+fn transport_error(error: &ClientInitializeError) -> Option<&(dyn Error + 'static)> {
     match error {
-        ClientInitializeError::TransportError { error, .. } => wants_sign_in(error),
-        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => needs_sign_in(fallback),
-        _ => false,
+        ClientInitializeError::TransportError { error, .. } => Some(error),
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => transport_error(fallback),
+        _ => None,
     }
 }
 
-/// Whether the server answered 401. Without a `WWW-Authenticate` header, `rmcp` tells it
-/// only in the text.
-fn wants_sign_in(error: &(dyn Error + 'static)) -> bool {
-    std::iter::successors(Some(error), |&error| error.source()).any(|error| {
-        match error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
-            Some(StreamableHttpError::AuthRequired(_)) => true,
-            Some(StreamableHttpError::UnexpectedServerResponse(text)) => {
-                text.starts_with("HTTP 401 ")
-            }
-            _ => false,
-        }
-    })
+/// The failure if the server wants to know who the user is.
+fn refusal(error: Option<&(dyn Error + 'static)>, hidden: &Hidden) -> Option<Failure> {
+    let error = error?;
+    let challenge = hidden.challenge(error).map(Failure::sign_in);
+    challenge.or_else(|| is_unauthorized(error).then(|| Failure::permanent(AUTH_REQUIRED)))
+}
+
+/// Whether the server answered 401.
+fn is_unauthorized(error: &(dyn Error + 'static)) -> bool {
+    Challenge::of(error).is_some_and(|challenge| !challenge.is_step_up)
 }
 
 /// For the user.
@@ -702,7 +805,7 @@ fn reason(error: &ClientInitializeError) -> String {
 }
 
 /// What is at the bottom of it, without the URL: that may have a key.
-fn root(error: &(dyn Error + 'static)) -> String {
+pub(crate) fn root(error: &(dyn Error + 'static)) -> String {
     let mut error = error;
     loop {
         // It does not name this one as its source.
@@ -724,7 +827,7 @@ fn root(error: &(dyn Error + 'static)) -> String {
     }
 }
 
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     shortened(text, MAX_ERROR).into_owned()
 }
 

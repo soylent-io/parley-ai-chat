@@ -45,10 +45,10 @@ Keychain account `mcp-oauth:<server-id>`: JSON with the URL, the client secret a
 
 `KeyringStore` splits items that are too long for Windows.
 
-Tokens never appear in logs or errors: `Redacted`, debug logs of `rmcp::transport::auth` are always off, and texts of servers go through a redaction that knows the tokens of this run.
+Tokens never appear in logs or errors: `Redacted`, logs of `rmcp::transport` are always off (`auth` logs codes at debug level, `worker` what the authorization server says at error level; our own `mcp` logs tell of failures), and texts of servers go through a redaction that knows the tokens of this run.
 
 ### Refresh and re-auth
-- `AuthClient` refreshes before expiry and after a 401. A rejected refresh (`invalid_grant`) clears the credentials; `invalid_client` (many servers forget registrations) also asks for a sign-in. Other failures are passing.
+- `AuthClient` refreshes before expiry and after a 401 with a challenge. After one without a challenge the user signs in. A rejected refresh (`invalid_grant`) clears the credentials; `invalid_client` (many servers forget registrations) also asks for a sign-in. Other failures are passing.
 - If no metadata is found for stored credentials, the connection fails for now and the credentials stay.
 - `ToolError::SignInRequired` for a 401 during a call → the call is held: the card shows "Sign in to <server>" with **Sign in** / **Skip**. After a successful sign-in, also one started in Settings, the call runs; Skip or a failed or cancelled sign-in returns `is_error` "Sign-in required for <server>". The held call did not run, so for Stop it is like one that waits for approval (change 17).
 - 403 `insufficient_scope` → the same prompt, requesting the union of granted and challenged scopes. At most 2 sign-ins per call, then the error result.

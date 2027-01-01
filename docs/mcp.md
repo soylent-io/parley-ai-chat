@@ -12,14 +12,15 @@
 | Local command | The command line, as in a terminal: `npx -y @modelcontextprotocol/server-filesystem ~/Documents`. No shell runs it, so `$HOME`, pipes and `&&` do not work; `~/` does |
 | Folder | Where the command runs; your home folder if empty |
 | Environment variables | Those marked **Secret** are kept in the OS keychain. Names with KEY, TOKEN, SECRET, PASSWORD or AUTH are marked by themselves |
-| HTTP | The URL of a server that speaks Streamable HTTP. The values of all headers are kept in the keychain |
+| HTTP | The URL of a server that speaks Streamable HTTP. The values of all headers are kept in the keychain. Without headers, you can [sign in](#sign-in) in the browser |
+| Client ID, Client secret, Scopes | Only for a [sign-in](#sign-in), and only if the server needs them |
 | Start | On first use, or when Parley starts |
 | Time limit of a call | 120 s by default; a call that reports progress may take longer, up to 30 minutes |
 | Enabled in chats | Chats can say otherwise in their Tools panel |
 
 **Test connection** starts the server, lists its tools and stops it again if it did not run.
 
-Not supported: servers that only speak the older HTTP+SSE transport, and servers that need a sign-in in the browser.
+Not supported: servers that only speak the older HTTP+SSE transport.
 
 ## Import
 
@@ -32,6 +33,27 @@ Claude Desktop's file is `~/Library/Application Support/Claude/claude_desktop_co
 A local server is a program that runs with your rights: it can read and change your files. Parley shows its full command line, folder and variables (without the values of secrets) before it runs for the first time, and again after the command, the folder, the names of variables or the value of `PATH` changed. **Cancel** leaves it stopped.
 
 "Always allow" for a tool also ends when one of these, or the URL or the names of headers, change.
+
+## Sign-in
+
+A remote server that wants a sign-in shows **Sign-in required**. **Sign in** opens your browser; after you approve, Parley comes back to the front and connects. If no browser opens, copy the address that is shown. Parley waits 5 minutes.
+
+The tokens are kept in the OS keychain, belong to the server's URL and client ID, and are renewed without asking. Changing one of these, removing the server or **Sign out** deletes them, and asks the service to revoke them if it can. "Always allow" stays when you sign in or out.
+
+If a sign-in is needed while a tool is called, its card says so: **Sign in** runs the call afterwards, **Skip** tells the model that it did not run. The same happens when the server wants more rights (scopes) than you gave.
+
+Servers with headers, such as an API key, have no sign-in.
+
+**Client ID.** Parley registers itself with most services. If it says that a service "does not support automatic registration", create an OAuth app there (type: native or desktop, redirect address `http://127.0.0.1/callback`) and enter its client ID, and its secret if it has one. Parley uses another port each time, so the service has to accept any port of `127.0.0.1`.
+
+**Scopes.** Separated by spaces. If empty, Parley asks for those the server names.
+
+| Problem | What to do |
+|---|---|
+| "Sign-in required" again after some days | The service ended the sign-in; sign in again |
+| The browser says that the redirect address is wrong | The client ID's app does not allow `http://127.0.0.1` with any port |
+| The browser cannot reach `127.0.0.1` | It has to run on the same computer as Parley |
+| A company's server with a public name and a private address | Parley refuses sign-in services at private addresses, unless the server's own URL has one |
 
 ## Tools
 

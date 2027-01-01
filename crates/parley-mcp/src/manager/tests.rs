@@ -8,6 +8,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use super::*;
+use crate::secrets::testing::Keychain;
 
 /// What the next start gives; without one it works.
 #[derive(Default)]
@@ -94,7 +95,7 @@ impl Call for FakeCaller {
         tool: String,
         _input: Value,
         _limit: Duration,
-    ) -> Result<ToolOutput, ToolError> {
+    ) -> Result<ToolOutput, CallError> {
         Ok(ToolOutput::text(format!("{server}: {tool}")))
     }
 }
@@ -114,10 +115,14 @@ fn cache(identity: String, tools: &[&str]) -> ToolCache {
     }
 }
 
+fn sign_ins() -> Arc<SignIns> {
+    Arc::new(SignIns::new(Arc::new(Keychain::default())))
+}
+
 fn setup() -> (Mcp, Arc<World>, mpsc::UnboundedReceiver<Event>) {
     let world = Arc::new(World::default());
     *world.tools.lock().unwrap() = vec!["a", "b"];
-    let (mcp, events) = Mcp::with_connector(Fake(world.clone()));
+    let (mcp, events) = Mcp::with_connector(Fake(world.clone()), sign_ins());
     (mcp, world, events)
 }
 

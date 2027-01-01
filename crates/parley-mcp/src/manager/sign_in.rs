@@ -1,0 +1,139 @@
+//! Signing in to servers and out.
+
+use futures::future::join_all;
+use parley_core::mcp::{McpServer, OAuthClient, ServerId};
+
+use super::{Mcp, REMOVED};
+use crate::oauth::{DONE_PAGE, FAILED_PAGE, Flow, Handle, Item, revoke};
+
+/// A sign-in that waits for the browser. Dropping it, or the future of
+/// [`Self::finish`], cancels it.
+pub struct SignIn {
+    mcp: Mcp,
+    server: McpServer,
+    flow: Flow,
+    handle: Handle,
+}
+
+impl SignIn {
+    /// The page to open in the browser.
+    pub fn url(&self) -> &str {
+        &self.flow.url
+    }
+
+    /// Waits for the user and starts the server again. The error is for the user.
+    pub async fn finish(self) -> Result<(), String> {
+        let (item, browser) = self.flow.finish().await?;
+        let result = self.mcp.signed_in(&self.server, &self.handle, item).await;
+        let page = if result.is_ok() {
+            DONE_PAGE
+        } else {
+            FAILED_PAGE
+        };
+        browser.answer(page).await;
+        result
+    }
+}
+
+impl Mcp {
+    /// The user wants to sign in to the server. The error is for the user.
+    pub async fn sign_in(&self, id: &ServerId) -> Result<SignIn, String> {
+        let (server, challenge) = {
+            let mut state = self.0.state();
+            let entry = state.entry(id).ok_or(REMOVED)?;
+            let challenge = entry.challenge.clone().unwrap_or_default();
+            (entry.server.clone(), challenge)
+        };
+        let secret = if server.secret_names().contains(&OAuthClient::SECRET) {
+            let secrets = self.0.sign_ins.source().load(id).await?;
+            let secret = secrets.get(OAuthClient::SECRET).map(str::to_owned);
+            Some(secret.ok_or("No value is stored for the client secret")?)
+        } else {
+            None
+        };
+        // Also tells now if the keychain cannot be used.
+        let (item, handle) = self.0.sign_ins.slot(id).open(&server).await?;
+        let granted = item.map_or_default(|item| item.credentials.granted_scopes);
+        let flow = Flow::start(&server, secret, &challenge, granted).await?;
+        Ok(SignIn {
+            mcp: self.clone(),
+            server,
+            flow,
+            handle,
+        })
+    }
+
+    async fn signed_in(
+        &self,
+        server: &McpServer,
+        handle: &Handle,
+        item: Item,
+    ) -> Result<(), String> {
+        let is_same = {
+            let mut state = self.0.state();
+            let entry = state.entry(&server.id).ok_or(REMOVED)?;
+            entry.server.transport == server.transport
+        };
+        if !is_same {
+            return Err("The server was changed".into());
+        }
+        handle.replace(item).await?;
+        let mut state = self.0.state();
+        if let Some(entry) = state.entry(&server.id) {
+            entry.challenge = None;
+            entry.is_signed_out = false;
+            entry.stop();
+            if entry.server.enabled {
+                self.0.start(&mut state, &server.id, None);
+            }
+        }
+        drop(state);
+        self.0.changed();
+        Ok(())
+    }
+
+    /// Stops the server, and deletes and revokes its tokens. The error is for the user.
+    pub async fn sign_out(&self, id: &ServerId) -> Result<(), String> {
+        if let Some(entry) = self.0.state().entry(id) {
+            entry.stop();
+            entry.challenge = None;
+            entry.is_signed_out = true;
+        }
+        self.forget_sign_in(id).await
+    }
+
+    /// Deletes and revokes the tokens of a server that is removed or gets another URL
+    /// or client. The error is for the user.
+    pub async fn forget_sign_in(&self, id: &ServerId) -> Result<(), String> {
+        self.0.changed();
+        let item = self.0.sign_ins.slot(id).clear().await;
+        self.0.changed();
+        if let Some(item) = item? {
+            tokio::spawn(revoke(item));
+        }
+        Ok(())
+    }
+
+    /// Finds out for [`Self::is_signed_in`].
+    pub async fn load_sign_ins(&self) {
+        let servers: Vec<McpServer> = {
+            let state = self.0.state();
+            let servers = state.entries.iter().map(|entry| &entry.server);
+            let servers = servers.filter(|server| server.sign_in_url().is_some());
+            servers.cloned().collect()
+        };
+        let loaded = servers.iter().map(async |server| {
+            let slot = self.0.sign_ins.slot(&server.id);
+            if let Err(error) = slot.open(server).await {
+                tracing::warn!(target: "mcp", server = %server.id, %error, "cannot read the sign-in");
+            }
+        });
+        join_all(loaded).await;
+        self.0.changed();
+    }
+
+    /// Whether there are tokens for the server; the server may not accept them. Cheap.
+    pub fn is_signed_in(&self, id: &ServerId) -> bool {
+        self.0.sign_ins.slot(id).is_signed_in() == Some(true)
+    }
+}

@@ -15,11 +15,16 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::connection::{Call, Connection, Failure, Link};
+use crate::connection::{Call, CallError, Connection, Failure, Link};
 use crate::names;
+use crate::oauth::{Challenge, SignIns};
 use crate::output::Output;
 use crate::path::{self, LoginShell, Shell};
 use crate::secrets::{SecretSource, Secrets};
+
+mod sign_in;
+
+pub use sign_in::SignIn;
 
 /// For one attempt, including the list of tools: `npx` may download the server.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -45,6 +50,7 @@ const LIST_PAUSE: Duration = Duration::from_millis(200);
 const OUTPUT_PAUSE: Duration = Duration::from_millis(200);
 /// Each has copies of its tools.
 const MAX_SNAPSHOTS: usize = 8;
+const REMOVED: &str = "The server was removed";
 const NOT_APPROVED: &str = "Server not approved";
 
 /// For the app.
@@ -73,6 +79,10 @@ pub enum ServerStatus {
     Starting,
     Running,
     Failed(String),
+    /// The user has to sign in, perhaps again.
+    SignInRequired,
+    /// By the user, and not used since.
+    SignedOut,
 }
 
 /// A server whose command the user has to confirm.
@@ -91,6 +101,7 @@ struct Inner {
     state: Mutex<State>,
     events: mpsc::UnboundedSender<Event>,
     connector: Box<dyn Connect>,
+    sign_ins: Arc<SignIns>,
 }
 
 #[derive(Default)]
@@ -116,6 +127,9 @@ struct Entry {
     /// The user did not confirm the command.
     is_refused: bool,
     offered: Vec<Offered>,
+    /// What the next sign-in has to achieve, if the server said that.
+    challenge: Option<Challenge>,
+    is_signed_out: bool,
 }
 
 #[derive(Clone, Default)]
@@ -127,6 +141,7 @@ enum Status {
     Failed {
         error: String,
         at: Instant,
+        needs_sign_in: bool,
     },
 }
 
@@ -160,7 +175,7 @@ pub(crate) trait Connect: Send + Sync {
 }
 
 struct Connector {
-    secrets: Arc<dyn SecretSource>,
+    sign_ins: Arc<SignIns>,
     shell: Option<Box<dyn Shell>>,
     path: OnceCell<OsString>,
     /// The identities of servers that do not know the newest protocol.
@@ -172,7 +187,7 @@ impl Connector {
         if server.secret_names().is_empty() {
             return Ok(Secrets::default());
         }
-        let loaded = self.secrets.load(&server.id).await;
+        let loaded = self.sign_ins.source().load(&server.id).await;
         loaded.map_err(Failure::permanent)
     }
 
@@ -206,7 +221,9 @@ impl Connect for Connector {
         // Found out again if it fails: the server may have been updated.
         let is_older = older().remove(&identity);
         let (secrets, path) = tokio::join!(self.secrets(server), self.path(server));
-        let connection = Connection::open(server, secrets?, path, is_older, output).await?;
+        let sign_in = self.sign_ins.slot(&server.id);
+        let connection =
+            Connection::open(server, secrets?, sign_in, path, is_older, output).await?;
         if connection.is_older {
             older().insert(identity);
         }
@@ -221,20 +238,26 @@ impl Mcp {
         path: SearchPath,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let asks_shell = cfg!(unix) && path == SearchPath::Shell;
-        Self::with_connector(Connector {
-            secrets,
+        let sign_ins = Arc::new(SignIns::new(secrets));
+        let connector = Connector {
+            sign_ins: sign_ins.clone(),
             shell: asks_shell.then(|| Box::new(LoginShell) as Box<dyn Shell>),
             path: OnceCell::new(),
             older: Mutex::default(),
-        })
+        };
+        Self::with_connector(connector, sign_ins)
     }
 
-    fn with_connector(connector: impl Connect + 'static) -> (Self, mpsc::UnboundedReceiver<Event>) {
+    fn with_connector(
+        connector: impl Connect + 'static,
+        sign_ins: Arc<SignIns>,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (events, receiver) = mpsc::unbounded_channel();
         let inner = Inner {
             state: Mutex::default(),
             events,
             connector: Box::new(connector),
+            sign_ins,
         };
         (Self(Arc::new(inner)), receiver)
     }
@@ -256,6 +279,10 @@ impl Mcp {
                     let is_turned_off = entry.server.enabled && !server.enabled;
                     if !is_same || is_turned_off {
                         entry.stop();
+                    }
+                    if !is_same {
+                        entry.challenge = None;
+                        entry.is_signed_out = false;
                     }
                     let identity = server.identity();
                     let is_other = identity != entry.identity;
@@ -348,9 +375,15 @@ impl Mcp {
             return ServerStatus::Stopped;
         };
         match &*entry.status.borrow() {
+            Status::Stopped if entry.is_signed_out => ServerStatus::SignedOut,
             Status::Stopped => ServerStatus::Stopped,
             Status::Starting => ServerStatus::Starting,
+            Status::Running(_) if entry.is_rejected() => ServerStatus::SignInRequired,
             Status::Running(_) => ServerStatus::Running,
+            Status::Failed {
+                needs_sign_in: true,
+                ..
+            } => ServerStatus::SignInRequired,
             Status::Failed { error, .. } => ServerStatus::Failed(error.clone()),
         }
     }
@@ -375,7 +408,7 @@ impl Mcp {
         self.0.confirmed(id, true, |_| Ok(())).await?;
         let result = {
             let mut state = self.0.state();
-            let entry = state.entry(id).ok_or("The server was removed")?;
+            let entry = state.entry(id).ok_or(REMOVED)?;
             if entry.is_up() {
                 None
             } else {
@@ -389,7 +422,8 @@ impl Mcp {
             let stopped = |_| Err("The server was stopped".into());
             return result.await.unwrap_or_else(stopped);
         }
-        self.0.running(id, CALL_START_LIMIT).await?;
+        let running = self.0.running(id, CALL_START_LIMIT).await;
+        running.map_err(|error| error.to_string())?;
         self.cache(id)
             .ok_or_else(|| "The server was changed".into())
     }
@@ -485,10 +519,22 @@ impl ToolRegistry for Mcp {
         let (id, tool, identity) = offered
             .ok_or_else(|| ToolError::Failed(format!("Not run: {name} was changed or removed")))?;
         let ready = self.0.ready(&id, Some(&identity), CALL_START_LIMIT).await;
-        let (caller, server) = ready.map_err(ToolError::Failed)?;
-        caller
-            .call(&server.name, tool, input, server.timeout())
-            .await
+        let (caller, server) = ready?;
+        let result = caller.call(&server.name, tool, input, server.timeout());
+        match result.await {
+            Ok(output) => {
+                self.0.accepted(&id);
+                Ok(output)
+            }
+            Err(CallError::Failed(error)) => Err(error),
+            Err(CallError::SignIn(challenge)) => {
+                self.0.challenged(&id, challenge);
+                Err(ToolError::SignInRequired {
+                    server: id,
+                    name: server.name,
+                })
+            }
+        }
     }
 
     fn set_approval(&self, name: &str, origin: &str, approval: Approval) {
@@ -592,6 +638,21 @@ impl Entry {
         matches!(&*status, Status::Starting | Status::Running(_))
     }
 
+    /// The server runs, but does not accept the sign-in any more.
+    fn is_rejected(&self) -> bool {
+        self.challenge.as_ref().is_some_and(|c| !c.is_step_up)
+    }
+
+    /// Why calls of it fail.
+    fn failed(&self, error: &str, needs_sign_in: bool) -> ToolError {
+        let name = self.server.name.clone();
+        if needs_sign_in {
+            let server = self.server.id.clone();
+            return ToolError::SignInRequired { server, name };
+        }
+        ToolError::Failed(format!("{name} does not run: {error}"))
+    }
+
     fn is_used(&self, chat: &ToolOverrides) -> bool {
         self.server.enabled && chat.uses(&self.server)
     }
@@ -644,6 +705,8 @@ impl Inner {
             waiters: vec![],
             is_refused: false,
             offered: vec![],
+            challenge: None,
+            is_signed_out: false,
         }
     }
 
@@ -661,7 +724,7 @@ impl Inner {
                 if state.is_closed {
                     return Err("Parley is quitting".into());
                 }
-                let entry = state.entry(id).ok_or("The server was removed")?;
+                let entry = state.entry(id).ok_or(REMOVED)?;
                 check(entry)?;
                 if !entry.server.needs_confirmation() {
                     return Ok(());
@@ -682,7 +745,7 @@ impl Inner {
                 // Looks again: the command may be another one by now.
                 Ok(true) => {}
                 Ok(false) => return Err(NOT_APPROVED.into()),
-                Err(_) => return Err("The server was removed".into()),
+                Err(_) => return Err(REMOVED.into()),
             }
         }
     }
@@ -693,7 +756,7 @@ impl Inner {
         id: &ServerId,
         identity: Option<&str>,
         limit: Duration,
-    ) -> Result<(Arc<dyn Call>, McpServer), String> {
+    ) -> Result<(Arc<dyn Call>, McpServer), ToolError> {
         let check = |entry: &Entry| {
             entry.is_on()?;
             if identity.is_some_and(|identity| identity != entry.identity) {
@@ -706,15 +769,18 @@ impl Inner {
             self.confirmed(id, false, check).await?;
             {
                 let mut state = self.state();
-                let entry = state.entry(id).ok_or("The server was removed")?;
+                let entry = state.entry(id).ok_or(REMOVED)?;
                 check(entry)?;
-                let name = &entry.server.name;
                 if entry.server.needs_confirmation() {
                     continue;
                 }
                 let must_start = match &*entry.status.borrow() {
-                    Status::Failed { at, error } if at.elapsed() < CALL_RETRY => {
-                        return Err(format!("{name} does not run: {error}"));
+                    Status::Failed {
+                        at,
+                        error,
+                        needs_sign_in,
+                    } if at.elapsed() < CALL_RETRY => {
+                        return Err(entry.failed(error, *needs_sign_in));
                     }
                     Status::Stopped | Status::Failed { .. } => true,
                     Status::Running(caller) if !caller.is_gone() => {
@@ -735,10 +801,10 @@ impl Inner {
     }
 
     /// Waits while the server is starting.
-    async fn running(&self, id: &ServerId, limit: Duration) -> Result<(), String> {
+    async fn running(&self, id: &ServerId, limit: Duration) -> Result<(), ToolError> {
         let (mut status, name) = {
             let mut state = self.state();
-            let entry = state.entry(id).ok_or("The server was removed")?;
+            let entry = state.entry(id).ok_or(REMOVED)?;
             (entry.status.subscribe(), entry.server.name.clone())
         };
         let started = status.wait_for(|status| match status {
@@ -747,13 +813,43 @@ impl Inner {
             Status::Running(caller) => !caller.is_gone(),
             Status::Stopped | Status::Failed { .. } => true,
         });
-        match timeout(limit, started).await {
+        let failed = match timeout(limit, started).await {
             Ok(Ok(status)) => match &*status {
-                Status::Failed { error, .. } => Err(format!("{name} does not run: {error}")),
-                _ => Ok(()),
+                Status::Failed {
+                    error,
+                    needs_sign_in,
+                    ..
+                } => (error.clone(), *needs_sign_in),
+                _ => return Ok(()),
             },
-            Ok(Err(_)) => Err(format!("{name} was removed")),
-            Err(_) => Err(format!("{name} did not start in {} s", limit.as_secs())),
+            Ok(Err(_)) => return Err(format!("{name} was removed").into()),
+            Err(_) => {
+                return Err(format!("{name} did not start in {} s", limit.as_secs()).into());
+            }
+        };
+        let mut state = self.state();
+        let entry = state.entry(id).ok_or(REMOVED)?;
+        Err(entry.failed(&failed.0, failed.1))
+    }
+
+    /// The server wants a sign-in.
+    fn challenged(&self, id: &ServerId, challenge: Challenge) {
+        if let Some(entry) = self.state().entry(id) {
+            entry.challenge = Some(challenge);
+        }
+        self.changed();
+    }
+
+    /// The server takes the user as they are signed in.
+    fn accepted(&self, id: &ServerId) {
+        let is_other = {
+            let mut state = self.state();
+            let challenge = state.entry(id).map(|entry| &mut entry.challenge);
+            // That something needs more rights is still so.
+            challenge.is_some_and(|known| known.take_if(|c| !c.is_step_up).is_some())
+        };
+        if is_other {
+            self.changed();
         }
     }
 
@@ -778,6 +874,7 @@ impl Inner {
             task.done
         });
         entry.is_refused = false;
+        entry.is_signed_out = false;
         entry.status.send_replace(Status::Starting);
         let cancel = CancellationToken::new();
         let run = Run {
@@ -838,6 +935,7 @@ impl Run {
                 Some(Err(failure)) => failure,
                 Some(Ok((link, tools))) => {
                     self.found(Arc::new(tools));
+                    self.inner.accepted(&self.server.id);
                     self.set(Status::Running(link.caller()));
                     match self.watch(link).await {
                         None => return,
@@ -853,7 +951,7 @@ impl Run {
             let error = &failure.text;
             let Some(delay) = delay.filter(|_| !failure.is_permanent) else {
                 tracing::warn!(target: "mcp", %server, %error, "server failed");
-                return self.fail(failure.text);
+                return self.fail(failure);
             };
             tracing::info!(target: "mcp", %server, %error, ?delay, "restarting the server");
             self.set(Status::Starting);
@@ -871,13 +969,15 @@ impl Run {
             Some(Ok((link, tools))) => {
                 let tools = Arc::new(tools);
                 self.found(tools.clone());
+                self.inner.accepted(&self.server.id);
                 link.stop().await;
                 self.set(Status::Stopped);
                 let _ = result.send(Ok(tools));
             }
             Some(Err(failure)) => {
-                self.fail(failure.text.clone());
-                let _ = result.send(Err(failure.text));
+                let text = failure.text.clone();
+                self.fail(failure);
+                let _ = result.send(Err(text));
             }
         }
     }
@@ -952,10 +1052,15 @@ impl Run {
         self.inner.send(Event::Tools(id, tools));
     }
 
-    fn fail(&self, error: String) {
+    fn fail(&self, failure: Failure) {
+        let needs_sign_in = failure.challenge.is_some();
+        if let Some(challenge) = failure.challenge.filter(|_| !self.cancel.is_cancelled()) {
+            self.inner.challenged(&self.server.id, challenge);
+        }
         self.set(Status::Failed {
-            error,
+            error: failure.text,
             at: Instant::now(),
+            needs_sign_in,
         });
     }
 

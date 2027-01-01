@@ -74,8 +74,121 @@ impl KeyringStore {
     }
 }
 
-fn entry(account: &str) -> Result<keyring::Entry, SecretError> {
-    Ok(keyring::Entry::new(SERVICE, account)?)
+/// Single items of the keychain.
+trait Items {
+    fn read(&self, account: &str) -> Result<Option<String>, SecretError>;
+    fn write(&self, account: &str, text: &str) -> Result<(), SecretError>;
+    /// Succeeds if there is no such item.
+    fn remove(&self, account: &str) -> Result<(), SecretError>;
+}
+
+struct Keyring;
+
+impl Keyring {
+    fn entry(account: &str) -> Result<keyring::Entry, SecretError> {
+        Ok(keyring::Entry::new(SERVICE, account)?)
+    }
+}
+
+impl Items for Keyring {
+    fn read(&self, account: &str) -> Result<Option<String>, SecretError> {
+        match Self::entry(account)?.get_password() {
+            Ok(text) => Ok(Some(text)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn write(&self, account: &str, text: &str) -> Result<(), SecretError> {
+        Ok(Self::entry(account)?.set_password(text)?)
+    }
+
+    fn remove(&self, account: &str) -> Result<(), SecretError> {
+        match Self::entry(account)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+/// Of an item in UTF-16 units: Windows keeps at most 2560 bytes, and the tokens of a
+/// sign-in are often longer.
+const MAX_ITEM: usize = if cfg!(windows) { 1280 } else { usize::MAX };
+
+/// Begins an item whose text is in this many others.
+const SPLIT: &str = "\u{1}parts:";
+
+fn part_account(account: &str, part: usize) -> String {
+    format!("{account}#{part}")
+}
+
+/// In how many parts an item with this text is.
+fn part_count(text: Option<&str>) -> usize {
+    let count = text.and_then(|text| text.strip_prefix(SPLIT)?.parse().ok());
+    count.unwrap_or(0)
+}
+
+fn read_whole(items: &impl Items, account: &str) -> Result<Option<String>, SecretError> {
+    let text = items.read(account)?;
+    let count = part_count(text.as_deref());
+    if count == 0 {
+        return Ok(text);
+    }
+    (1..=count)
+        .map(|part| items.read(&part_account(account, part)))
+        .collect()
+}
+
+fn write_whole(
+    items: &impl Items,
+    account: &str,
+    text: &str,
+    max: usize,
+) -> Result<(), SecretError> {
+    // Only an item that may have parts has to be read.
+    let old = if max == usize::MAX {
+        0
+    } else {
+        part_count(items.read(account)?.as_deref())
+    };
+    let parts = split(text, max);
+    let new = if let [_] = parts[..] {
+        items.write(account, text)?;
+        0
+    } else {
+        for (index, part) in parts.iter().enumerate() {
+            items.write(&part_account(account, index + 1), part)?;
+        }
+        items.write(account, &format!("{SPLIT}{}", parts.len()))?;
+        parts.len()
+    };
+    for part in new + 1..=old {
+        items.remove(&part_account(account, part))?;
+    }
+    Ok(())
+}
+
+fn remove_whole(items: &impl Items, account: &str, max: usize) -> Result<(), SecretError> {
+    if max != usize::MAX {
+        for part in 1..=part_count(items.read(account)?.as_deref()) {
+            items.remove(&part_account(account, part))?;
+        }
+    }
+    items.remove(account)
+}
+
+/// Into pieces of at most `max` UTF-16 units; at least one.
+fn split(text: &str, max: usize) -> Vec<&str> {
+    let (mut parts, mut start, mut units) = (vec![], 0, 0);
+    for (index, c) in text.char_indices() {
+        if units + c.len_utf16() > max {
+            parts.push(&text[start..index]);
+            (start, units) = (index, 0);
+        }
+        units += c.len_utf16();
+    }
+    parts.push(&text[start..]);
+    parts
 }
 
 impl SecretStore for KeyringStore {
@@ -84,10 +197,8 @@ impl SecretStore for KeyringStore {
         if let Some(secret) = cache.get(account) {
             return Ok(Some(secret.clone()));
         }
-        let secret = match entry(account)?.get_password() {
-            Ok(secret) => Redacted::new(secret),
-            Err(keyring::Error::NoEntry) => return Ok(None),
-            Err(e) => return Err(e.into()),
+        let Some(secret) = read_whole(&Keyring, account)?.map(Redacted::new) else {
+            return Ok(None);
         };
         cache.insert(account.to_owned(), secret.clone());
         Ok(Some(secret))
@@ -95,7 +206,7 @@ impl SecretStore for KeyringStore {
 
     fn set(&self, account: &str, secret: &Redacted<String>) -> Result<(), SecretError> {
         let mut cache = self.cache();
-        entry(account)?.set_password(secret.expose())?;
+        write_whole(&Keyring, account, secret.expose(), MAX_ITEM)?;
         cache.insert(account.to_owned(), secret.clone());
         Ok(())
     }
@@ -103,10 +214,7 @@ impl SecretStore for KeyringStore {
     fn delete(&self, account: &str) -> Result<(), SecretError> {
         let mut cache = self.cache();
         cache.remove(account);
-        match entry(account)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        remove_whole(&Keyring, account, MAX_ITEM)
     }
 }
 
@@ -165,6 +273,49 @@ mod tests {
         store.delete("a").unwrap();
         store.delete("a").unwrap();
         assert_eq!(store.get("a"), Ok(None));
+    }
+
+    #[derive(Default)]
+    struct FakeItems(Mutex<HashMap<String, String>>);
+
+    impl Items for FakeItems {
+        fn read(&self, account: &str) -> Result<Option<String>, SecretError> {
+            Ok(self.0.lock().unwrap().get(account).cloned())
+        }
+
+        fn write(&self, account: &str, text: &str) -> Result<(), SecretError> {
+            assert!(text.encode_utf16().count() <= 10, "{text}");
+            self.0.lock().unwrap().insert(account.into(), text.into());
+            Ok(())
+        }
+
+        fn remove(&self, account: &str) -> Result<(), SecretError> {
+            self.0.lock().unwrap().remove(account);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn long_items_are_split() {
+        let items = FakeItems::default();
+        assert_eq!(read_whole(&items, "a"), Ok(None));
+        for (text, count) in [
+            ("0123456789", 1),
+            ("0123456789abcdefghijklmno", 4),
+            // Each of these is two units.
+            ("012345678😀😀", 3),
+            ("", 1),
+        ] {
+            write_whole(&items, "a", text, 10).unwrap();
+            assert_eq!(read_whole(&items, "a"), Ok(Some(text.to_owned())));
+            assert_eq!(items.0.lock().unwrap().len(), count, "{text}");
+        }
+        write_whole(&items, "a", "0123456789abc", 10).unwrap();
+        // A part is missing: as if nothing was stored.
+        items.remove("a#2").unwrap();
+        assert_eq!(read_whole(&items, "a"), Ok(None));
+        remove_whole(&items, "a", 10).unwrap();
+        assert!(items.0.lock().unwrap().is_empty());
     }
 
     #[test]

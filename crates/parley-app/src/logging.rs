@@ -4,7 +4,6 @@ use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
-use parley_providers::UNSAFE_LOG_TARGET;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{Builder, Rotation};
 use tracing_subscriber::EnvFilter;
@@ -33,7 +32,7 @@ pub fn init(log_dir: &Path) -> io::Result<()> {
     tracing_subscriber::registry()
         .with(filter)
         // Not part of the filter above, where `RUST_LOG` could turn it on.
-        .with(filter_fn(|m| !m.target().starts_with(UNSAFE_LOG_TARGET)))
+        .with(filter_fn(|m| is_safe(m.target())))
         .with(
             tracing_subscriber::fmt::layer()
                 .with_writer(writer)
@@ -47,9 +46,32 @@ pub fn init(log_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether the logs of this target have no secrets.
+fn is_safe(target: &str) -> bool {
+    let unsafe_ones = [
+        parley_mcp::UNSAFE_LOG_TARGET,
+        parley_providers::UNSAFE_LOG_TARGET,
+    ];
+    !unsafe_ones.iter().any(|other| target.starts_with(other))
+}
+
 /// Writes buffered log lines. Later lines are dropped.
 pub fn flush() {
     if let Ok(mut slot) = GUARD.lock() {
         drop(slot.take());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logs_that_may_have_secrets_are_dropped() {
+        for target in ["rmcp::transport::worker", "rmcp::transport::auth"] {
+            assert!(!is_safe(target), "{target}");
+        }
+        assert!(!is_safe(parley_providers::UNSAFE_LOG_TARGET));
+        assert!(is_safe("mcp") && is_safe("rmcp::service") && is_safe("parley_app"));
     }
 }

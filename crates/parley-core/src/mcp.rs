@@ -32,6 +32,11 @@ impl ServerId {
     pub fn account(&self) -> String {
         format!("mcp:{self}")
     }
+
+    /// Of the item with the tokens of its sign-in.
+    pub fn sign_in_account(&self) -> String {
+        format!("mcp-oauth:{self}")
+    }
 }
 
 impl From<&str> for ServerId {
@@ -126,7 +131,37 @@ pub enum Transport {
         /// Names; the values are secrets.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         headers: Vec<String>,
+        /// For the sign-in; only without headers.
+        #[serde(
+            default,
+            deserialize_with = "lenient",
+            skip_serializing_if = "OAuthClient::is_default"
+        )]
+        client: OAuthClient,
     },
+}
+
+/// What the user entered for signing in with OAuth. Most servers need none of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OAuthClient {
+    /// Of a client registered by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// It is kept with the secrets, as [`Self::SECRET`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_secret: bool,
+    /// To ask for instead of those the server names; separated by spaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<String>,
+}
+
+impl OAuthClient {
+    pub const SECRET: &str = "client_secret";
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,7 +225,7 @@ impl McpServer {
     }
 
     /// Changes with everything that decides which program answers, but not with the
-    /// values of headers and of variables other than `PATH`.
+    /// values of headers and of variables other than `PATH`, nor with the sign-in.
     pub fn identity(&self) -> String {
         let parts = match &self.transport {
             Transport::Stdio {
@@ -209,7 +244,9 @@ impl McpServer {
                     None => var.name.clone(),
                 })),
             ]),
-            Transport::Http { url, headers } => serde_json::json!(["http", url, sorted(headers),]),
+            Transport::Http { url, headers, .. } => {
+                serde_json::json!(["http", url, sorted(headers)])
+            }
         };
         hex(&parts.to_string())
     }
@@ -263,7 +300,20 @@ impl McpServer {
                 let secret = env.iter().filter(|var| var.value.is_none());
                 secret.map(|var| var.name.as_str()).collect()
             }
-            Transport::Http { headers, .. } => headers.iter().map(String::as_str).collect(),
+            Transport::Http {
+                headers, client, ..
+            } => {
+                let secret = client.has_secret.then_some(OAuthClient::SECRET);
+                headers.iter().map(String::as_str).chain(secret).collect()
+            }
+        }
+    }
+
+    /// Where the user can sign in to it: its URL.
+    pub fn sign_in_url(&self) -> Option<&str> {
+        match &self.transport {
+            Transport::Http { url, headers, .. } => headers.is_empty().then_some(url),
+            Transport::Stdio { .. } => None,
         }
     }
 }
@@ -408,8 +458,32 @@ mod tests {
         let transport = Transport::Http {
             url: url.into(),
             headers: headers.iter().map(|&name| name.into()).collect(),
+            client: OAuthClient::default(),
         };
         McpServer::new("Remote", transport)
+    }
+
+    fn with_client(url: &str) -> McpServer {
+        let transport = Transport::Http {
+            url: url.into(),
+            headers: vec![],
+            client: OAuthClient {
+                id: Some("parley-1".into()),
+                has_secret: true,
+                scopes: Some("read write".into()),
+            },
+        };
+        McpServer::new("Remote", transport)
+    }
+
+    #[test]
+    fn the_sign_in_is_not_part_of_the_identity() {
+        let (plain, client) = (http("https://a", &[]), with_client("https://a"));
+        assert_eq!(plain.identity(), client.identity());
+        assert_eq!(client.secret_names(), [OAuthClient::SECRET]);
+        assert_eq!(client.sign_in_url(), Some("https://a"));
+        assert_eq!(http("https://a", &["X"]).sign_in_url(), None);
+        assert_eq!(stdio("npx", &[]).sign_in_url(), None);
     }
 
     #[test]
@@ -508,7 +582,11 @@ mod tests {
         server.set_approval("read.file", Approval::AlwaysAllow);
         assert_eq!(server.secret_names(), ["TOKEN"]);
         let settings = Settings {
-            mcp_servers: vec![server, http("https://a/mcp", &["Authorization"])],
+            mcp_servers: vec![
+                server,
+                http("https://a/mcp", &["Authorization"]),
+                with_client("https://b/mcp"),
+            ],
             ..Settings::default()
         };
         let text = toml::to_string_pretty(&settings).unwrap();

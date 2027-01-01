@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use parley_core::mcp::{EnvVar, McpServer, Transport};
+use parley_core::mcp::{EnvVar, McpServer, OAuthClient, Transport};
 use serde_json::Value;
 
 use crate::Secrets;
@@ -110,6 +110,7 @@ fn parse_server(entry: &Value) -> Result<(Transport, Secrets), String> {
     let transport = Transport::Http {
         url: url.to_owned(),
         headers: headers.keys().cloned().collect(),
+        client: OAuthClient::default(),
     };
     check(&transport)?;
     Ok((transport, Secrets::new(headers)))
@@ -201,6 +202,7 @@ mod tests {
         let expected = Transport::Http {
             url: "https://a.b/mcp".into(),
             headers: vec!["X-Api".into()],
+            client: OAuthClient::default(),
         };
         assert_eq!(server.transport, expected);
         assert_eq!(secrets.get("X-Api"), Some("k"));
