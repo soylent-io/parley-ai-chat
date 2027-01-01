@@ -1,0 +1,342 @@
+//! With real servers: processes and HTTP.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parley_core::domain::SessionId;
+use parley_core::mcp::{EnvVar, McpServer, ServerId, ToolOverrides, Transport};
+use parley_core::tools::{ToolContent, ToolError, ToolOutput, ToolRegistry as _};
+use parley_mcp::{Event, Mcp, SecretSource, Secrets, ServerStatus};
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::timeout;
+use wiremock::matchers::any;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+mod common;
+
+const LIMIT: Duration = Duration::from_secs(30);
+
+struct Kept(Secrets);
+
+#[async_trait::async_trait]
+impl SecretSource for Kept {
+    async fn load(&self, _server: &ServerId) -> Result<Secrets, String> {
+        Ok(self.0.clone())
+    }
+}
+
+fn mcp(server: &McpServer, secrets: &[(&str, &str)]) -> (Mcp, UnboundedReceiver<Event>) {
+    let own = |(name, value): &(&str, &str)| ((*name).into(), (*value).into());
+    let secrets: BTreeMap<String, String> = secrets.iter().map(own).collect();
+    let (mcp, events) = Mcp::without_shell(Arc::new(Kept(Secrets::new(secrets))));
+    mcp.configure(std::slice::from_ref(server));
+    (mcp, events)
+}
+
+/// Built with the tests.
+fn program() -> PathBuf {
+    let test = std::env::current_exe().unwrap();
+    let name = format!("examples/echo_server{}", std::env::consts::EXE_SUFFIX);
+    // How deep the test is depends on the version of Cargo.
+    let mut programs = test.ancestors().map(|folder| folder.join(&name));
+    let built = programs.find(|program| program.is_file());
+    built.expect("echo_server, which `cargo test` builds")
+}
+
+fn stdio(args: &[&str]) -> McpServer {
+    let transport = Transport::Stdio {
+        command: program().display().to_string(),
+        args: args.iter().map(|&arg| arg.to_owned()).collect(),
+        cwd: None,
+        env: vec![],
+    };
+    approved(McpServer::new("Echo", transport))
+}
+
+fn approved(mut server: McpServer) -> McpServer {
+    server.approved_command = Some(server.identity());
+    server
+}
+
+async fn call(mcp: &Mcp, tool: &str, input: Value) -> Result<ToolOutput, ToolError> {
+    let name = format!("echo__{tool}");
+    let call = mcp.call(SessionId::generate(), &name, input);
+    timeout(LIMIT, call).await.expect("the call ends")
+}
+
+fn failed(text: &str) -> Result<ToolOutput, ToolError> {
+    Err(ToolError::Failed(text.into()))
+}
+
+fn text(output: Result<ToolOutput, ToolError>) -> String {
+    match &output.unwrap().content[..] {
+        [ToolContent::Text(text)] => text.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn names(mcp: &Mcp) -> Vec<String> {
+    let tools = mcp.tools(&ToolOverrides::default());
+    tools.iter().map(|tool| tool.spec.name.clone()).collect()
+}
+
+async fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(start.elapsed() < LIMIT, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// What every server has to do, however it is connected.
+async fn check_tools(mcp: &Mcp, server: &McpServer) {
+    mcp.prepare(&ToolOverrides::default()).await;
+    assert_eq!(mcp.status(&server.id), ServerStatus::Running);
+    assert_eq!(names(mcp).len(), 10, "{:?}", names(mcp));
+    let tools = mcp.tools(&ToolOverrides::default());
+    let schema = json!({"type": "object", "properties": {}});
+    assert_eq!(tools[0].spec.input_schema, schema);
+
+    assert_eq!(text(call(mcp, "echo", json!({"text": "hi"})).await), "hi");
+    let output = call(mcp, "fail", json!({})).await.unwrap();
+    assert!(output.is_error);
+    assert_eq!(
+        call(mcp, "refuse", json!({})).await,
+        failed("bad arguments")
+    );
+    let image = call(mcp, "image", json!({})).await.unwrap();
+    assert!(matches!(&image.content[..], [ToolContent::Image { bytes, .. }] if bytes.len() == 4));
+
+    // Progress makes the limit of 1 s start again.
+    let slow = call(mcp, "progress", json!({"steps": 4, "ms": 400})).await;
+    assert_eq!(text(slow), "done");
+    let late = call(mcp, "sleep", json!({"ms": 20_000})).await;
+    let expected = "Tool timed out after 1 s. The tool may have run.";
+    assert_eq!(late, failed(expected));
+
+    assert_eq!(text(call(mcp, "grow", json!({})).await), "grown");
+    until("the new tool", || names(mcp).contains(&"echo__new".into())).await;
+}
+
+fn quick(server: McpServer) -> McpServer {
+    McpServer {
+        timeout_s: 1,
+        ..server
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn processes_of_each_protocol() {
+    for args in [
+        &[][..],
+        &["--old"],
+        &["--old", "--discover"],
+        &["--exit-on-unknown"],
+    ] {
+        let server = quick(stdio(args));
+        let (mcp, _events) = mcp(&server, &[]);
+        check_tools(&mcp, &server).await;
+        let output = || mcp.output(&server.id);
+        until("the cancelled call", || {
+            output().contains(&"cancelled".into())
+        })
+        .await;
+        mcp.shutdown().await;
+        assert_eq!(mcp.status(&server.id), ServerStatus::Stopped, "{args:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_of_each_protocol() {
+    for (is_old, can_discover) in [(false, true), (true, false), (true, true)] {
+        let echo = common::Echo {
+            is_old,
+            can_discover,
+            ..Default::default()
+        };
+        let service = StreamableHttpService::new(
+            move || Ok(echo.clone()),
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let router = axum::Router::new().nest_service("/mcp", service);
+        let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let transport = Transport::Http {
+            url,
+            headers: vec![],
+        };
+        let server = quick(McpServer::new("Echo", transport));
+        let (mcp, _events) = mcp(&server, &[]);
+        check_tools(&mcp, &server).await;
+        mcp.shutdown().await;
+        serving.abort();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_sends_headers_and_wants_a_sign_in() {
+    let web = MockServer::start().await;
+    let refused = ResponseTemplate::new(401).insert_header("www-authenticate", "Bearer");
+    Mock::given(any()).respond_with(refused).mount(&web).await;
+    let transport = Transport::Http {
+        url: web.uri(),
+        headers: vec!["Authorization".into()],
+    };
+    let server = McpServer::new("Echo", transport);
+    let (mcp, _events) = mcp(&server, &[("Authorization", "Bearer abc")]);
+    let result = timeout(LIMIT, mcp.test(&server.id)).await.unwrap();
+    assert_eq!(result, Err("Authentication required".into()));
+    let requests = web.received_requests().await.unwrap();
+    assert!(!requests.is_empty());
+    for request in requests {
+        assert_eq!(request.headers["authorization"], "Bearer abc");
+    }
+}
+
+/// Header values must not reach another server.
+#[tokio::test(flavor = "multi_thread")]
+async fn http_does_not_follow_to_other_servers() {
+    let (web, other) = (MockServer::start().await, MockServer::start().await);
+    let moved = ResponseTemplate::new(307).insert_header("location", other.uri());
+    Mock::given(any()).respond_with(moved).mount(&web).await;
+    let transport = Transport::Http {
+        url: web.uri(),
+        headers: vec!["X-Key".into()],
+    };
+    let server = McpServer::new("Echo", transport);
+    let (mcp, _events) = mcp(&server, &[("X-Key", "abc")]);
+    let result = timeout(LIMIT, mcp.test(&server.id)).await.unwrap();
+    assert!(result.is_err(), "{result:?}");
+    assert!(other.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_call_is_cancelled() {
+    let server = stdio(&[]);
+    let (mcp, _events) = mcp(&server, &[]);
+    mcp.prepare(&ToolOverrides::default()).await;
+    let sleeping = call(&mcp, "sleep", json!({"ms": 20_000}));
+    assert!(timeout(Duration::from_millis(500), sleeping).await.is_err());
+    let output = || mcp.output(&server.id);
+    until("the cancelled call", || output() == ["cancelled"]).await;
+    mcp.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_dies_is_started_again() {
+    let server = stdio(&[]);
+    let (mcp, _events) = mcp(&server, &[]);
+    mcp.prepare(&ToolOverrides::default()).await;
+    let gone = "Echo stopped before it answered. The tool may have run.";
+    assert_eq!(call(&mcp, "exit", json!({})).await, failed(gone));
+    assert_eq!(
+        text(call(&mcp, "echo", json!({"text": "again"})).await),
+        "again"
+    );
+    assert_eq!(mcp.output(&server.id), ["goodbye"]);
+    mcp.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn testing_a_server_lists_its_tools_and_stops_it() {
+    let server = stdio(&[]);
+    let (mcp, mut events) = mcp(&server, &[]);
+    let found = timeout(LIMIT, mcp.test(&server.id)).await.unwrap().unwrap();
+    assert_eq!(
+        (found.server_name.as_str(), found.tools.len()),
+        ("echo", 10)
+    );
+    assert_eq!(found.server_version, "1.2");
+    assert_eq!(found.tools[0].read_only, Some(true));
+    assert_eq!(mcp.status(&server.id), ServerStatus::Stopped);
+    let mut is_told = false;
+    while let Ok(event) = events.try_recv() {
+        is_told |= event == Event::Tools(server.id.clone(), found.clone());
+    }
+    assert!(is_told);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn errors_name_the_problem() {
+    let crash = stdio(&["--crash"]);
+    let (first, _events) = mcp(&crash, &[]);
+    let result = timeout(LIMIT, first.test(&crash.id)).await.unwrap();
+    assert_eq!(
+        result,
+        Err("The server stopped while it was starting".into())
+    );
+    assert!(first.output(&crash.id).contains(&"cannot start".into()));
+
+    let mut missing = stdio(&[]);
+    if let Transport::Stdio { command, .. } = &mut missing.transport {
+        *command = "no-such-command".into();
+    }
+    let missing = approved(missing);
+    let (second, _events) = mcp(&missing, &[]);
+    let error = timeout(LIMIT, second.test(&missing.id)).await.unwrap();
+    let error = error.unwrap_err();
+    assert!(error.starts_with("Command not found: no-such-command\nSearched in "));
+    assert!(error.len() > 60, "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secrets_reach_the_server_but_not_the_log() {
+    let mut server = stdio(&[]);
+    if let Transport::Stdio { env, .. } = &mut server.transport {
+        *env = vec![EnvVar {
+            name: "ECHO_TOKEN".into(),
+            value: None,
+        }];
+    }
+    let server = approved(server);
+    let (mcp, _events) = mcp(&server, &[("ECHO_TOKEN", "sk-123")]);
+    mcp.prepare(&ToolOverrides::default()).await;
+    let value = call(&mcp, "env", json!({"name": "ECHO_TOKEN"})).await;
+    assert_eq!(text(value), "sk-123");
+    until("output", || mcp.output(&server.id) == ["started with ***"]).await;
+    mcp.shutdown().await;
+}
+
+#[cfg(unix)]
+fn is_alive(pid: &str) -> bool {
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output();
+    let state = String::from_utf8(ps.unwrap().stdout).unwrap();
+    !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
+#[cfg(windows)]
+fn is_alive(pid: &str) -> bool {
+    let filter = format!("PID eq {pid}");
+    let list = std::process::Command::new("tasklist")
+        .args(["/FI", &filter, "/NH"])
+        .output();
+    String::from_utf8_lossy(&list.unwrap().stdout).contains(pid)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_left_after_quit() {
+    for args in [&[][..], &["--ignore-end"]] {
+        let server = stdio(args);
+        let (mcp, _events) = mcp(&server, &[]);
+        mcp.prepare(&ToolOverrides::default()).await;
+        let child = text(call(&mcp, "child", json!({})).await);
+        assert!(is_alive(&child));
+        let start = Instant::now();
+        mcp.shutdown().await;
+        // Less than Quit waits.
+        assert!(start.elapsed() < Duration::from_millis(4900), "{args:?}");
+        until("the child to end", || !is_alive(&child)).await;
+        let error = call(&mcp, "echo", json!({})).await;
+        assert_eq!(error, failed("Parley is quitting"));
+    }
+}
