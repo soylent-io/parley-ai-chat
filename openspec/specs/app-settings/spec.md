@@ -39,7 +39,7 @@ Settings writes SHALL be atomic so an interrupted write never leaves a partially
 - **THEN** the settings file contains either the previous or the new complete content
 
 ### Requirement: Font settings
-The application SHALL ship an interface font (Inter) and a code font (JetBrains Mono NL) and use them by default. Controls (buttons, menus, input fields other than the message field, Settings) SHALL always use the interface font. The user SHALL be able to choose another installed font for the chat list, messages and message field, and one for code, where only fixed-width fonts SHALL be offered. A change SHALL apply immediately to open windows. A chosen font that is no longer installed SHALL be replaced by the default one. PDF export has its own fonts.
+The application SHALL ship an interface font (Inter) and a code font (JetBrains Mono NL) and use them by default. Controls (buttons, menus, input fields other than the message field, Settings) SHALL always use the interface font. The user SHALL be able to choose another installed font for the chat list, messages and message field, and one for code, where only fixed-width fonts SHALL be offered. A change SHALL apply immediately to open windows. A chosen font that is no longer installed SHALL be replaced by the default one. Characters that a chosen font lacks SHALL be shown in another font. PDF export has its own fonts.
 
 #### Scenario: Choose a font
 - **WHEN** the user picks a chat font under Appearance

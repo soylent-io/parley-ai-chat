@@ -15,6 +15,8 @@ use iced::advanced::graphics::text::cosmic_text::fontdb::{
 };
 use iced::advanced::graphics::text::font_system;
 use iced::font::Family;
+use iced::widget::Text;
+use iced::widget::text::Shaping;
 use parley_core::settings::FontSettings;
 
 use super::icons;
@@ -24,6 +26,12 @@ pub const CHAT: Font = Font {
     family: Family::Serif,
     ..Font::DEFAULT
 };
+
+/// Text in the chat font. The user may choose one without Latin letters, and iced
+/// looks for those in other fonts only with advanced shaping.
+pub fn chat(text: Text<'_>) -> Text<'_> {
+    text.font(CHAT).shaping(Shaping::Advanced)
+}
 
 const INTERFACE: &str = "Inter";
 /// The variant without ligatures: code looks as it is typed.

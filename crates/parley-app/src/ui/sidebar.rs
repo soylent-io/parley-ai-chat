@@ -228,7 +228,7 @@ fn scrolled<'a>(
 
 /// What there is to say instead of rows.
 fn note<'a>(content: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    container(body(content).font(fonts::CHAT))
+    container(fonts::chat(body(content)))
         .padding(iced::Padding::from([STYLE.spacing, 0.0]).right(PADDING))
         .boxed()
 }
@@ -271,8 +271,7 @@ fn result_row<'a>(
             .wrapping(text::Wrapping::None)
             .boxed()
     } else {
-        text(title(&hit.session))
-            .font(fonts::CHAT)
+        fonts::chat(text(title(&hit.session)))
             .size(STYLE.text_size)
             .wrapping(text::Wrapping::None)
             .boxed()
@@ -285,7 +284,7 @@ fn result_row<'a>(
     let first = row![
         container(title).width(Length::Fill).clip(true),
         archived,
-        small(date).font(fonts::CHAT).wrapping(text::Wrapping::None),
+        fonts::chat(small(date)).wrapping(text::Wrapping::None),
     ]
     .spacing(6.0)
     .align_y(Alignment::Center);
@@ -351,8 +350,7 @@ fn items(sidebar: &Sidebar) -> Element<'_, Message> {
 
 fn header<'a>(group: Group) -> Element<'a, Message> {
     container(
-        text(group.title())
-            .font(fonts::CHAT)
+        fonts::chat(text(group.title()))
             .size(STYLE.small_text_size)
             .style(text::secondary),
     )
@@ -380,8 +378,7 @@ fn session_row<'a>(sidebar: &'a Sidebar, session: &'a SessionSummary) -> Element
     let is_selected = sidebar.is_selected(id);
     let menu_open = sidebar.is_menu_open(id);
     let label = container(
-        text(title(session))
-            .font(fonts::CHAT)
+        fonts::chat(text(title(session)))
             .size(STYLE.text_size)
             .wrapping(text::Wrapping::None),
     )
