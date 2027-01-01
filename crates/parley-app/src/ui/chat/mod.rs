@@ -62,7 +62,7 @@ pub fn view<'a>(
         centered(bottom),
     ];
     let sheet = open.sheet.as_ref();
-    let sheet = sheet.map(|sheet| sheet::view(chat, open, sheet, settings));
+    let sheet = sheet.map(|sheet| sheet::view(chat, open, sheet, requests));
     let preview = open.preview.as_ref().map(attachments::preview);
     let drop_target = chat.is_drop_target.then(attachments::drop_target);
     // Always a stack, so the widgets below keep their state.

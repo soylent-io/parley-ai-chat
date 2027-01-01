@@ -3,6 +3,7 @@
 //! `update` returns [`Effect`]s instead of iced tasks so lifecycle decisions are
 //! unit-testable; [`App::perform`] turns them into tasks.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +30,7 @@ use parley_update::install::AfterQuit;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::background::{InFlight, ShutdownHooks};
-use crate::chat::{self, Chat, MathWorker};
+use crate::chat::{self, Chat, Errand, MathWorker};
 use crate::downloads::{self, Downloads};
 use crate::models::{self, Models, Pick, Place};
 use crate::new_chats;
@@ -152,7 +153,7 @@ impl Message {
         }
         !matches!(
             self,
-            Self::Chat(chat::Action::DecideCall(..))
+            Self::Chat(chat::Action::DecideCall(..) | chat::Action::OpenLinkOfCard(_))
                 | Self::Core(_)
                 // The first one of a save is handled with the others.
                 | Self::Downloads(downloads::Message::Progress(..))
@@ -488,6 +489,8 @@ pub struct App {
     tray: TrayState,
     /// Not tied to a window: replies keep streaming while none is open.
     in_flight: InFlight,
+    /// Dropping one cancels it.
+    errands: HashMap<Errand, iced::task::Handle>,
     shutdown_hooks: ShutdownHooks,
     sidebar: Sidebar,
     /// The sidebar's edge is being dragged.
@@ -543,6 +546,7 @@ impl App {
             instance: deps.instance,
             tray: TrayState::Pending(deps.tray),
             in_flight: InFlight::default(),
+            errands: HashMap::new(),
             shutdown_hooks: deps.shutdown_hooks,
             chat: Chat::new(
                 deps.clock.clone(),
@@ -645,6 +649,8 @@ impl App {
         let banner = self.updates.layout();
         let requests = self.requests_layout();
         let mut effects = self.handle(message);
+        self.errands
+            .retain(|errand, _| self.chat.waits_for(*errand));
         effects.extend(self.proceed_with_update());
         if self.updates.layout() != banner {
             self.chat.cards_moved();
@@ -1059,7 +1065,9 @@ impl App {
     }
 
     fn on_sidebar_action(&mut self, action: &sidebar::Action) -> Vec<Effect> {
-        if self.has_dialog() {
+        // The search is cleared with Escape.
+        let is_escape = matches!(action, sidebar::Action::ClearSearch);
+        if self.has_dialog() || (is_escape && !self.chat.takes_escape()) {
             return vec![];
         }
         let effects = self.sidebar.act(action);
@@ -1084,14 +1092,22 @@ impl App {
         } else {
             chat::Action::DragOver(false)
         };
-        self.handle(Message::Chat(action))
+        // Also below a dialog, or the hint stays.
+        self.on_chat_action(action)
     }
 
     fn on_chat_action(&mut self, action: chat::Action) -> Vec<Effect> {
         use chat::Action;
-        if matches!(action, Action::StopByKey | Action::CancelEditByKey)
-            && !self.chat.takes_escape()
-        {
+        let is_escape = matches!(
+            action,
+            Action::StopByKey
+                | Action::CancelEditByKey
+                | Action::Sheet(chat::SheetAction::CloseMenu)
+        );
+        if matches!(action, Action::OpenLinkOfCard(_)) && self.chat.has_new_cards() {
+            return vec![];
+        }
+        if is_escape && !self.chat.takes_escape() {
             return vec![];
         }
         let shows_models = match &action {
@@ -1686,6 +1702,7 @@ impl App {
         self.lifecycle = Lifecycle::Quitting(Pending { core: true, hooks });
         let unsaved = self.chat.quit();
         self.in_flight.abort_all();
+        self.errands.clear();
         self.providers.stop();
         self.servers.stop();
         self.requests.stop();
@@ -1948,7 +1965,16 @@ impl App {
                 Some(id) => chat::pick_files(session, id, &self.services),
                 None => Task::none(),
             },
-            effect => chat::perform(effect, store, &self.services, &self.models),
+            effect => {
+                let errand = Errand::of(&effect);
+                let task = chat::perform(effect, store, &self.services, &self.models);
+                let Some(errand) = errand else {
+                    return task;
+                };
+                let (task, handle) = task.abortable();
+                self.errands.insert(errand, handle.abort_on_drop());
+                task
+            }
         }
     }
 

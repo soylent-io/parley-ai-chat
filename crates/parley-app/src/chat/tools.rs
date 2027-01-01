@@ -265,6 +265,11 @@ impl Chat {
         is_meant
     }
 
+    /// Nobody can have seen yet what is where.
+    pub fn has_new_cards(&self) -> bool {
+        is_too_early(self.clock.now(), self.moved)
+    }
+
     pub fn moved_at(&self) -> UnixMillis {
         self.moved
     }

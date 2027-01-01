@@ -438,6 +438,22 @@ async fn requests_without_a_chat_cover_the_window() {
     assert!(!f.finds(SHEET));
 }
 
+#[tokio::test]
+async fn a_prompt_given_up_asks_for_nothing() {
+    let server = asking_server(form()).await;
+    let mut f = Fixture::with_servers(vec![http("Asker", server.uri())]).await;
+    f.type_text("/");
+    f.press_button("Start Asker to load prompts");
+    f.until(|f| f.finds("asker:ask")).await;
+    f.press_button("asker:ask");
+    f.until(|f| f.finds(SHEET)).await;
+    // A dialog covers the sheet; the chat goes away meanwhile.
+    let session = f.open().id;
+    f.send(Message::SidebarEvent(sidebar::Event::Deleted(session)));
+    f.until(|f| !f.finds(SHEET)).await;
+    assert_eq!(f.answers(), []);
+}
+
 /// As for a read or the run of a prompt, which have no chat.
 #[tokio::test]
 async fn what_is_below_a_request_stays() {
@@ -455,6 +471,16 @@ async fn what_is_below_a_request_stays() {
     f.clock.advance(TOO_EARLY);
     f.send(escape);
     assert!(f.open().sheet.is_none());
+}
+
+#[tokio::test]
+async fn a_dragged_file_leaves_during_a_request() {
+    let mut f = without_chat().await;
+    f.send(Message::Drag(f.window, Action::DragOver(true)));
+    assert!(f.app.chat().is_drop_target);
+    f.asks_for(1, form_kind());
+    f.send(Message::Drag(f.window, Action::DragOver(false)));
+    assert!(!f.app.chat().is_drop_target);
 }
 
 #[tokio::test]

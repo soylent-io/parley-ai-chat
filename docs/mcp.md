@@ -67,8 +67,6 @@ A prompt may ask for values first. Then Parley shows what the server wrote; noth
 
 Read it before you insert it: the text comes from the server and counts as your own words. A prompt can have at most 100 messages and 250 KB of text.
 
-Not supported yet: resources and prompts for which the server asks you something in between.
-
 ## Starting, stopping and failures
 
 - Servers keep running when the window is closed and end when Parley quits.
@@ -93,7 +91,7 @@ The card shows all that the server wants to send, and you can edit it: the syste
 
 The card of the call shows what was used: `Sampling · model · 1.2k in · 300 out`.
 
-Parley proposes the model set for the server, else the first one the server names that your providers have, else that of the chat, else your default one.
+Parley proposes the model set for the server, else the first one the server names that your providers have, else that of the chat (of the open one if no call of a chat made the server ask), else your default one.
 
 In the server's settings:
 

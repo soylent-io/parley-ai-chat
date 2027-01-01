@@ -28,16 +28,19 @@ pub fn editor_without_shortcuts<'a, Message: 'a>(
 }
 
 fn without_command_text(event: &Event, _: Modifiers) -> Option<Cow<'_, Event>> {
-    // Held, Escape must not also answer what gets the focus after the first press.
-    let is_held_escape = matches!(
+    (!types_with_command(event)).then_some(Cow::Borrowed(event))
+}
+
+/// It must not also answer what gets the focus after the first press.
+fn is_held_escape(event: &Event) -> bool {
+    matches!(
         event,
         Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Escape),
             repeat: true,
             ..
         })
-    );
-    (!is_held_escape && !types_with_command(event)).then_some(Cow::Borrowed(event))
+    )
 }
 
 /// Also without undo: iced no longer crashes after it or reports a change when there
@@ -234,6 +237,9 @@ impl<Message> Widget<Message, Theme, Renderer> for MapEvents<'_, Message> {
         };
         let message = pressed.and_then(|key| (self.keys)(key));
         let is_escape = self.uses_escape && pressed == Some(Named::Escape);
+        if is_held_escape(event) {
+            return;
+        }
         if (message.is_some() || is_escape) && self.has_focus(content, layout, viewport, renderer) {
             shell.capture_event();
             shell.request_redraw();

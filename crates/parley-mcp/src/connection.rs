@@ -336,9 +336,13 @@ impl Desk {
         self.hung_up.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn is_over(&self) -> bool {
+        self.closing.is_cancelled() || self.ended.is_cancelled() || self.hung_up().is_cancelled()
+    }
+
     /// We end the connection, unless it is over already.
     fn close(&self) {
-        if !self.ended.is_cancelled() && !self.hung_up().is_cancelled() {
+        if !self.is_over() {
             self.closing.cancel();
         }
     }
@@ -351,15 +355,6 @@ impl Desk {
             () = self.closing.cancelled() => false,
             () = hung_up.cancelled() => true,
             () = self.ended.cancelled() => true,
-        }
-    }
-
-    /// The call an older server works on. It does not say so itself, thus only if there
-    /// is just one.
-    fn only_scope(&self) -> Option<Arc<Scope>> {
-        match &self.scopes()[..] {
-            [scope] => Some(scope.clone()),
-            _ => None,
         }
     }
 
@@ -376,7 +371,9 @@ impl Desk {
             ErrorData::internal_error("Invalid request or answer", None)
         };
         let params = serde_json::to_value(params).map_err(internal)?;
-        let scope = self.only_scope();
+        // One of these made it ask.
+        let scopes = self.scopes().clone();
+        let scope = only(&scopes);
         self.waiting.send_modify(|waiting| *waiting += 1);
         let _waiting = OnDrop(|| self.waiting.send_modify(|waiting| *waiting -= 1));
         let gone = async {
@@ -387,12 +384,13 @@ impl Desk {
             }
         };
         let request = (method, &params);
-        let scope = scope.as_deref();
         let asked = self.broker.ask(&self.server, scope, request, false, gone);
         let call_ended = async {
-            match scope {
-                Some(scope) => scope.ended.cancelled().await,
-                None => std::future::pending().await,
+            if scopes.is_empty() {
+                std::future::pending::<()>().await;
+            }
+            for scope in &scopes {
+                scope.ended.cancelled().await;
             }
         };
         let answer = tokio::select! {
@@ -402,6 +400,15 @@ impl Desk {
         };
         let answer = answer.map_err(|error| ErrorData::new(REFUSED_BY_USER, error, None))?;
         serde_json::from_value(answer).map_err(internal)
+    }
+}
+
+/// The call an older server works on. It does not say so itself, thus only if there is
+/// just one.
+fn only(scopes: &[Arc<Scope>]) -> Option<&Scope> {
+    match scopes {
+        [scope] => Some(scope),
+        _ => None,
     }
 }
 
@@ -1140,8 +1147,7 @@ impl Caller {
                 return Err(Trouble::Input(text.into()));
             }
             rounds += 1;
-            let answers = self.answers(&scope, &asked["inputRequests"]).await;
-            let answers = answers.map_err(|error| Trouble::Input(short(&error)))?;
+            let answers = self.answers(&scope, &asked["inputRequests"]).await?;
             if answers.is_empty() {
                 tokio::time::sleep(ROUND_PAUSE).await;
             }
@@ -1157,7 +1163,7 @@ impl Caller {
         &self,
         scope: &Scope,
         requests: &Value,
-    ) -> Result<BTreeMap<String, Value>, String> {
+    ) -> Result<BTreeMap<String, Value>, Trouble> {
         let requests = requests.as_object().into_iter().flatten();
         let asked = requests.map(async |(key, request)| {
             let method = request["method"].as_str().unwrap_or_default();
@@ -1167,7 +1173,15 @@ impl Caller {
             let asked = desk
                 .broker
                 .ask(&desk.server, Some(scope), request, true, gone);
-            asked.await.map(|answer| (key.clone(), answer))
+            let answer = asked.await.map_err(|error| {
+                // The user may have turned the server off.
+                if desk.is_over() {
+                    Trouble::Service(ServiceError::TransportClosed)
+                } else {
+                    Trouble::Input(short(&error))
+                }
+            });
+            answer.map(|answer| (key.clone(), answer))
         });
         let answers = try_join_all(asked).await?;
         Ok(answers.into_iter().collect())
@@ -1571,12 +1585,15 @@ mod tests {
         let (events, _) = tokio::sync::mpsc::unbounded_channel();
         let desk = Desk::new("a".into(), Broker::new(events));
         let scope = || Arc::new(Scope::new(Some(SessionId::generate())));
-        assert!(desk.only_scope().is_none());
+        assert!(only(&desk.scopes()).is_none());
         let first = scope();
         desk.scopes().push(first.clone());
-        assert!(Arc::ptr_eq(&desk.only_scope().unwrap(), &first));
+        assert!(std::ptr::eq(
+            only(&desk.scopes()).unwrap(),
+            &raw const *first
+        ));
         desk.scopes().push(scope());
-        assert!(desk.only_scope().is_none());
+        assert!(only(&desk.scopes()).is_none());
     }
 
     #[tokio::test]

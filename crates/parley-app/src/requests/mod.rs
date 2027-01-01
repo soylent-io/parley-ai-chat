@@ -332,6 +332,12 @@ impl Requests {
         self.items.iter().any(Item::is_open)
     }
 
+    /// This one does.
+    pub fn is_asked_by(&self, server: &ServerId) -> bool {
+        let mut items = self.items.iter();
+        items.any(|item| item.server == *server && item.is_open())
+    }
+
     /// The sheet is elsewhere or no longer covered.
     pub fn sheet_moved(&mut self) {
         self.moved = self.clock.now();

@@ -225,7 +225,8 @@ fn part(part: SamplingPart) -> Part {
     }
 }
 
-/// The model to begin with; see [`select_model`]. `chat`: where the server was called.
+/// The model to begin with; see [`select_model`]. `chat`: where the server was
+/// called; else the open one counts.
 pub fn propose(
     request: &SamplingRequest,
     server: &McpServer,
@@ -250,7 +251,13 @@ pub fn propose(
             }
         })
         .collect();
-    let of_chat = chat.and_then(|chat| context.chat.replying(chat));
+    let of_chat = if let Some(chat) = chat {
+        context.chat.replying(chat)
+    } else {
+        let open = context.chat.open_chat();
+        let target = open.and_then(|open| open.target(settings));
+        target.and_then(|target| Some((target.endpoint, target.model?)))
+    };
     let of_chat = of_chat.map(|(endpoint, model)| Choice {
         endpoint: endpoint.id.clone(),
         model: model.to_owned(),

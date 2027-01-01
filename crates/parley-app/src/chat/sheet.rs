@@ -449,6 +449,10 @@ impl OpenChat {
         }
     }
 
+    pub(super) fn runs_prompt(&self, number: u64) -> bool {
+        matches!(&self.sheet, Some(Sheet::Prompt(prompt)) if prompt.running == Some(number))
+    }
+
     /// The messages in it are being stored: that cannot be undone.
     fn is_storing(&self) -> bool {
         matches!(&self.sheet, Some(Sheet::Review(review)) if review.is_storing())

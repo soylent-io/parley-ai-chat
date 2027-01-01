@@ -120,6 +120,9 @@ pub enum Action {
     ToggleThinking(MessageId),
     Copy(String),
     OpenLink(String),
+    /// On a card: a server must not move it below the pointer. See
+    /// [`Chat::has_new_cards`].
+    OpenLinkOfCard(String),
     JumpToLatest,
     /// Choose files to attach.
     PickFiles,
@@ -984,6 +987,22 @@ impl Chat {
         Some(vec![self.focus()])
     }
 
+    /// The user has not given it up, and it is not done.
+    pub fn waits_for(&self, errand: Errand) -> bool {
+        let open = self.open.as_ref();
+        match errand {
+            Errand::Attach(id) => {
+                let drafts = self.drafts.values().map(|draft| &draft.unsent.chips);
+                let mut chips = drafts.chain(open.map(|open| &open.chips)).flatten();
+                chips.any(|chip| chip.id == id && chip.stored.is_none())
+            }
+            Errand::Read(number) => open
+                .and_then(|open| open.preview.as_ref())
+                .is_some_and(|preview| preview.number == number && preview.is_loading()),
+            Errand::Prompt(number) => open.is_some_and(|open| open.runs_prompt(number)),
+        }
+    }
+
     /// Something covers the messages and the composer.
     pub fn is_covered(&self) -> bool {
         self.open
@@ -1099,8 +1118,10 @@ impl Chat {
                 vec![Effect::ScrollTo(open.scroll.hold())]
             }
             Action::Copy(text) => vec![Effect::Copy(text)],
-            Action::OpenLink(url) if is_allowed_link(&url) => vec![Effect::OpenLink(id, url)],
-            Action::OpenLink(_) => vec![],
+            Action::OpenLink(url) | Action::OpenLinkOfCard(url) if is_allowed_link(&url) => {
+                vec![Effect::OpenLink(id, url)]
+            }
+            Action::OpenLink(_) | Action::OpenLinkOfCard(_) => vec![],
             Action::JumpToLatest => open.follow(),
             Action::TogglePanel(panel) => {
                 self.panel = (self.panel != Some(panel)).then_some(panel);
@@ -1979,6 +2000,28 @@ pub fn perform(
         | Effect::EndStream(_)
         | Effect::AskResend { .. }
         | Effect::PickFiles(_) => Task::none(),
+    }
+}
+
+/// What an MCP server works on for the user. They may give it up; then the server must
+/// not ask them for anything, nor for a reply of a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Errand {
+    /// For the chip with this number.
+    Attach(u64),
+    /// For the preview or the prompt with the number of its request.
+    Read(u64),
+    Prompt(u64),
+}
+
+impl Errand {
+    pub fn of(effect: &Effect) -> Option<Self> {
+        Some(match effect {
+            Effect::Attach(_, chip, Source::Resource { .. }) => Self::Attach(*chip),
+            Effect::ReadResource(_, number, _) => Self::Read(*number),
+            Effect::Request(_, number, Request::Prompt(..)) => Self::Prompt(*number),
+            _ => return None,
+        })
     }
 }
 

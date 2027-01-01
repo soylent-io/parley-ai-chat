@@ -85,8 +85,8 @@ pub async fn mcp_server_with(
     server
 }
 
-/// An MCP server of the 2026-07-28 protocol with the tool "ask", which asks for this
-/// first. It answers with what it got.
+/// An MCP server of the 2026-07-28 protocol with the tool and the prompt "ask", which ask
+/// for this first. The tool answers with what it got.
 pub async fn asking_server(asked: Value) -> MockServer {
     let server = MockServer::start().await;
     let answer = move |request: &Request| {
@@ -97,7 +97,7 @@ pub async fn asking_server(asked: Value) -> MockServer {
             "server/discover" => json!({
                 "resultType": "complete",
                 "supportedVersions": ["2026-07-28"],
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {}, "prompts": {}},
                 "serverInfo": {"name": "fake", "version": "1"},
                 "ttlMs": 0,
                 "cacheScope": "private",
@@ -108,7 +108,13 @@ pub async fn asking_server(asked: Value) -> MockServer {
                 "ttlMs": 0,
                 "cacheScope": "private",
             }),
-            "tools/call" => match &request["params"]["inputResponses"] {
+            "prompts/list" => json!({
+                "resultType": "complete",
+                "prompts": [{"name": "ask"}],
+                "ttlMs": 0,
+                "cacheScope": "private",
+            }),
+            "tools/call" | "prompts/get" => match &request["params"]["inputResponses"] {
                 Value::Null => json!({
                     "resultType": "input_required",
                     "inputRequests": {"it": asked},

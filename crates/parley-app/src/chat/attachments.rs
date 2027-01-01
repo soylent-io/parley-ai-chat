@@ -117,7 +117,7 @@ fn embedded_text<'a>(of: &ResourceRef, text: &'a str) -> &'a str {
 /// What "Open" does with what a tool gave or refers to. Only web pages leave Parley.
 pub fn opened(of: &ResourceRef, embedded: Option<&ResultContent>) -> Action {
     if is_web_link(&of.uri) {
-        return Action::OpenLink(of.uri.clone());
+        return Action::OpenLinkOfCard(of.uri.clone());
     }
     match embedded {
         Some(ResultContent::Text { text }) => {
@@ -430,6 +430,10 @@ pub enum Shown {
 }
 
 impl Preview {
+    pub(super) fn is_loading(&self) -> bool {
+        matches!(self.shown, Shown::Loading)
+    }
+
     pub(super) fn is_of(&self, id: AttachmentId) -> bool {
         self.file.as_ref().is_some_and(|file| file.id == id)
     }
@@ -557,8 +561,12 @@ mod tests {
         };
         let image = ResultContent::Attachment { id };
         for (uri, embedded, expected) in [
-            ("https://a.b/", Some(&text), "OpenLink(\"https://a.b/\")"),
-            ("HTTP://a.b/", None, "OpenLink(\"HTTP://a.b/\")"),
+            (
+                "https://a.b/",
+                Some(&text),
+                "OpenLinkOfCard(\"https://a.b/\")",
+            ),
+            ("HTTP://a.b/", None, "OpenLinkOfCard(\"HTTP://a.b/\")"),
             ("file:///a", Some(&text), "ShowText(\"n\", \"in\")"),
             ("file:///a", None, "OpenResource("),
             ("mailto:a@b.c", None, "OpenResource("),
