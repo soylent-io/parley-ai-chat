@@ -371,6 +371,24 @@ impl StoreInner {
         Ok(())
     }
 
+    pub fn save_tool_results(&mut self, message: &Message) -> Result<()> {
+        let tx = self.transaction()?;
+        let changed = tx
+            .prepare_cached("UPDATE messages SET parts = ?2 WHERE id = ?1")?
+            .execute(params![message.id, Parts(message.parts.as_slice())])?;
+        if changed == 0 {
+            insert(&tx, message)?;
+        } else {
+            tx.execute(
+                "DELETE FROM message_attachments WHERE message_id = ?1",
+                [message.id],
+            )?;
+        }
+        link_attachments(&tx, message.id, &message.attachments)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_messages(&self, session_id: SessionId) -> Result<Vec<Message>> {
         let mut attachments: HashMap<MessageId, Vec<AttachmentId>> = HashMap::new();
         let mut links = self.conn.prepare_cached(
@@ -567,8 +585,15 @@ fn insert_message(
         usage: Usage::default(),
         model: new.model,
     };
+    insert(tx, &message)?;
+    link_attachments(tx, message.id, &message.attachments)?;
+    Ok(message)
+}
+
+/// At the end of its session, without the attachments.
+fn insert(tx: &Transaction, message: &Message) -> Result<()> {
     let (status, error) = status_columns(&message.status);
-    touch_session(tx, session_id, now)?;
+    touch_session(tx, message.session_id, message.created_at)?;
     tx.prepare_cached(
         "INSERT INTO messages
              (id, session_id, seq, role, parts, status, error, model, created_at)
@@ -578,16 +603,15 @@ fn insert_message(
     )?
     .execute(params![
         message.id,
-        session_id,
+        message.session_id,
         message.role,
         Parts(message.parts.as_slice()),
         status,
         error,
         message.model,
-        now,
+        message.created_at,
     ])?;
-    link_attachments(tx, message.id, &message.attachments)?;
-    Ok(message)
+    Ok(())
 }
 
 fn link_attachments(

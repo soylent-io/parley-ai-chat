@@ -274,13 +274,14 @@ impl Connection {
                 let sink = note.clone();
                 options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
             }
+            let has_tools = request.tools.as_ref().is_some_and(|tools| !tools.is_empty());
             let genai = &self.shared.clients(&self.endpoint.base_url).genai;
             let response = genai.exec_chat_stream(target, request, Some(&options)).await;
             let failure = match response {
                 Err(error) => classify(&error, preset, SystemTime::now()),
                 Ok(response) => {
                     let mut events = response.stream;
-                    let mut mapper = EventMapper::new(preset);
+                    let mut mapper = EventMapper::new(preset, has_tools);
                     loop {
                         match events.next().await {
                             Some(Ok(event)) => match mapper.map(event) {

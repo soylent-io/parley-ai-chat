@@ -5,7 +5,7 @@
 #[cfg(test)]
 macro_rules! fixture {
     ($name:literal) => {
-        include_str!(concat!("../tests/fixtures/", $name))
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/", $name))
     };
 }
 
@@ -17,6 +17,7 @@ pub mod openrouter_auth;
 mod options;
 pub mod preset;
 mod protocol;
+mod tools;
 #[cfg(test)]
 mod wire_tests;
 

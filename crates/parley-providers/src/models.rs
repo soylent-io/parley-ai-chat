@@ -208,6 +208,7 @@ fn openrouter_model(entry: &Value) -> Option<ModelInfo> {
             images: contains(entry, "/architecture/input_modalities", "image"),
             pdf: contains(entry, "/architecture/input_modalities", "file"),
             temperature: supports("temperature"),
+            tools: supports("tools"),
             thinking_output: supports("reasoning")
                 || entry.get("reasoning").is_some_and(Value::is_object),
             reasoning,
@@ -343,6 +344,7 @@ fn ollama_model(id: &str, details: Option<&Value>) -> Option<ModelInfo> {
         let mut capabilities = Capabilities {
             images: can("vision"),
             thinking_output: can("thinking"),
+            tools: can("tools"),
             ..Capabilities::default()
         };
         if can("thinking") {

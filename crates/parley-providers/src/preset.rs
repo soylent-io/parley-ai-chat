@@ -201,6 +201,7 @@ pub(crate) fn known_capabilities(preset: PresetId, model: &str) -> Capabilities 
             // Such servers do not say what a model accepts; they reject what it
             // does not.
             images: preset == PresetId::Custom,
+            tools: preset != PresetId::Groq || !groq_lacks_tools(model),
             ..Capabilities::default()
         };
     };
@@ -210,6 +211,11 @@ pub(crate) fn known_capabilities(preset: PresetId, model: &str) -> Capabilities 
         thinking_output: true,
         ..Capabilities::default()
     }
+}
+
+/// Systems with tools of their own, and small Arabic models.
+fn groq_lacks_tools(model: &str) -> bool {
+    model.starts_with("groq/compound") || model.starts_with("allam-")
 }
 
 /// See [`KnownModel::think_tags`].
@@ -231,6 +237,8 @@ pub(crate) fn gemini_capabilities(model: &str, thinking: bool) -> Capabilities {
             [].into()
         },
         thinking_output: thinking,
+        // Gemma 3 and older cannot call functions.
+        tools: (gemini && !has_other_use(model)) || model.starts_with("gemma-4"),
         ..Capabilities::default()
     }
 }
@@ -264,9 +272,13 @@ fn gemini_reasoning(model: &str) -> &'static [ReasoningEffort] {
 
 /// Whether a chat model of this id thinks; the models list is authoritative.
 fn gemini_thinks(model: &str) -> bool {
+    gemini_version(model).is_some_and(|v| v >= (2, 5)) && !has_other_use(model)
+}
+
+/// Not for chats with text.
+fn has_other_use(model: &str) -> bool {
     const OTHER_USES: [&str; 5] = ["image", "tts", "live", "audio", "embedding"];
-    gemini_version(model).is_some_and(|v| v >= (2, 5))
-        && !OTHER_USES.iter().any(|word| model.contains(word))
+    OTHER_USES.iter().any(|word| model.contains(word))
 }
 
 #[cfg(test)]
@@ -379,6 +391,28 @@ mod tests {
             known_capabilities(PresetId::Ollama, "anything"),
             Capabilities::default()
         );
+    }
+
+    #[test]
+    fn known_tool_support() {
+        use PresetId::{Custom, Gemini, Groq, Ollama, OpenRouter};
+        for (preset, model, expected) in [
+            (Gemini, "gemini-3.8-flash", true),
+            (Gemini, "gemini-flash-latest", true),
+            (Gemini, "gemini-2.5-flash-image", false),
+            (Gemini, "gemma-4-31b-it", true),
+            (Gemini, "gemma-3-27b-it", false),
+            (Groq, "openai/gpt-oss-120b", true),
+            (Groq, "llama-3.3-70b-versatile", true),
+            (Groq, "groq/compound-mini", false),
+            (Groq, "allam-2-7b", false),
+            (Custom, "unknown", true),
+            (Ollama, "unknown", true),
+            (OpenRouter, "unknown", true),
+        ] {
+            let known = known_capabilities(preset, model);
+            assert_eq!(known.tools, expected, "{model}");
+        }
     }
 
     #[test]

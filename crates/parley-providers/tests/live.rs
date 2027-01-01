@@ -6,10 +6,13 @@ use futures::StreamExt;
 use parley_core::Redacted;
 use parley_core::endpoint::{Endpoint, PresetId};
 use parley_core::llm::{
-    ChatEvent, ChatMessage, ChatProtocol, ChatRequest, Params, Part, ReasoningEffort, Role,
+    ChatEvent, ChatMessage, ChatProtocol, ChatRequest, ModelInfo, Params, Part, ReasoningEffort,
+    Role,
 };
 use parley_core::require_env;
+use parley_core::tools::ToolSpec;
 use parley_providers::{Shared, default_model, preset, protocol_for};
+use serde_json::json;
 use std::sync::Arc;
 
 struct Reply {
@@ -36,7 +39,76 @@ fn question(model: &str, reasoning: Option<ReasoningEffort>) -> ChatRequest {
             reasoning,
             ..Params::default()
         },
+        ..ChatRequest::default()
     }
+}
+
+/// Lets the model call a tool and answer with its result.
+async fn check_tools(protocol: &dyn ChatProtocol, model: &str) {
+    if !protocol.capabilities(model).tools {
+        eprintln!("skipped: {model} has no tools");
+        return;
+    }
+    let echo = ToolSpec {
+        name: "secret_word".into(),
+        description: "Returns the secret word. Call it once.".into(),
+        input_schema: json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {"language": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+            "additionalProperties": false,
+        }),
+    };
+    let ask = "Use the tool to get the secret word, then say it.";
+    let mut request = ChatRequest {
+        messages: vec![ChatMessage::text(Role::User, ask)],
+        tools: vec![echo],
+        ..question(model, None)
+    };
+    request.system = None;
+    for step in 0..3 {
+        let (mut text, mut calls, mut results) = (String::new(), vec![], vec![]);
+        let mut stream = protocol.stream(request.clone());
+        while let Some(event) = stream.next().await {
+            match event.expect("reply failed") {
+                ChatEvent::TextDelta(delta) => text.push_str(&delta),
+                ChatEvent::ToolCall {
+                    id,
+                    name,
+                    input,
+                    signatures,
+                    ..
+                } => {
+                    eprintln!("{model}: call with {} signatures", signatures.len());
+                    results.push(Part::ToolResult {
+                        tool_use_id: id.clone(),
+                        name: name.clone(),
+                        content: vec![Part::Text("marzipan".into())],
+                        is_error: false,
+                    });
+                    calls.push(Part::ToolUse {
+                        id,
+                        name,
+                        input,
+                        signatures,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if calls.is_empty() {
+            assert!(step > 0, "no call: {text}");
+            assert!(text.to_lowercase().contains("marzipan"), "{text}");
+            return;
+        }
+        if !text.is_empty() {
+            calls.insert(0, Part::Text(text));
+        }
+        for (role, parts) in [(Role::Assistant, calls), (Role::Tool, results)] {
+            request.messages.push(ChatMessage { role, parts });
+        }
+    }
+    panic!("no answer");
 }
 
 /// Collects a reply and checks the order of its last events.
@@ -113,6 +185,7 @@ async fn gemini() {
         ..question(model, None)
     };
     ask(&*protocol, again).await;
+    check_tools(&*protocol, model).await;
 }
 
 #[tokio::test]
@@ -125,6 +198,7 @@ async fn groq() {
         eprintln!("{}: {:?}", model.id, model.capabilities);
     }
     check(&*protocol, "openai/gpt-oss-20b").await;
+    check_tools(&*protocol, "openai/gpt-oss-20b").await;
 }
 
 #[tokio::test]
@@ -137,6 +211,11 @@ async fn openrouter() {
     assert!(models.iter().any(|m| m.id.ends_with(":free") && m.free));
     // Routes to a free model that is available.
     check(&*protocol, "openrouter/free").await;
+    let has_tools = |m: &&ModelInfo| m.free && m.capabilities.as_ref().is_some_and(|c| c.tools);
+    match models.iter().find(has_tools) {
+        Some(model) => check_tools(&*protocol, &model.id).await,
+        None => eprintln!("skipped: no free model with tools"),
+    }
 }
 
 #[tokio::test]
@@ -155,4 +234,5 @@ async fn ollama() {
         return;
     };
     check(&*protocol, model).await;
+    check_tools(&*protocol, model).await;
 }

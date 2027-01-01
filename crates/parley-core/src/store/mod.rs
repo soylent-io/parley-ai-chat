@@ -433,6 +433,12 @@ impl Store {
         self.run(move |s| s.update_message(id, &update))
     }
 
+    /// Adds or replaces the results of a reply's tool calls, which are the last
+    /// message of the session, and its attachments.
+    pub fn save_tool_results(&self, message: Message) -> Reply<()> {
+        self.run(move |s| s.save_tool_results(&message))
+    }
+
     /// Adds the user's message, if any, and an empty reply, with the changes that
     /// belong to them. After an error nothing has changed.
     pub fn begin_turn(&self, session: SessionId, turn: NewTurn) -> Reply<BegunTurn> {

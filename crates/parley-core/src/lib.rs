@@ -22,6 +22,7 @@ pub mod settings;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_env;
+pub mod tools;
 pub mod worker;
 
 pub use redacted::Redacted;
