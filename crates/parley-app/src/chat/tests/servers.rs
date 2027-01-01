@@ -17,7 +17,7 @@ fn capable() -> Capabilities {
 }
 
 impl Fixture {
-    async fn with_servers(servers: Vec<McpServer>) -> Self {
+    pub async fn with_servers(servers: Vec<McpServer>) -> Self {
         let mut settings = with_endpoints(&["a"]);
         settings.mcp_servers = servers;
         let secrets = Arc::new(MemorySecretStore::default());
@@ -31,12 +31,12 @@ impl Fixture {
         self.answer_calls(&[(name, input)]);
     }
 
-    fn asks(&self) -> bool {
+    pub fn asks(&self) -> bool {
         self.finds("Run the command of “Local”?")
     }
 }
 
-fn http(name: &str, url: String) -> McpServer {
+pub fn http(name: &str, url: String) -> McpServer {
     let transport = Transport::Http {
         url,
         headers: vec![],
@@ -44,7 +44,7 @@ fn http(name: &str, url: String) -> McpServer {
     McpServer::new(name, transport)
 }
 
-fn local() -> McpServer {
+pub fn local() -> McpServer {
     let transport = Transport::Stdio {
         command: "parley-no-such-command".into(),
         args: vec![],

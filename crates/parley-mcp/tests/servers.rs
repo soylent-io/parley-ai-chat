@@ -5,10 +5,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use parley_core::domain::SessionId;
+use parley_core::attachment::{Data, Item};
+use parley_core::domain::{McpSource, Role, SessionId};
 use parley_core::mcp::{EnvVar, McpServer, ServerId, ToolOverrides, Transport};
 use parley_core::tools::{ToolContent, ToolError, ToolOutput, ToolRegistry as _};
-use parley_mcp::{Event, Mcp, SearchPath, SecretSource, Secrets, ServerStatus};
+use parley_mcp::{
+    ChatServer, Completed, Completion, Event, Mcp, PromptContent, PromptMessage, SearchPath,
+    SecretSource, Secrets, ServerStatus,
+};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::{Value, json};
@@ -100,7 +104,7 @@ async fn until(what: &str, mut is_so: impl FnMut() -> bool) {
 async fn check_tools(mcp: &Mcp, server: &McpServer) {
     mcp.prepare(&ToolOverrides::default()).await;
     assert_eq!(mcp.status(&server.id), ServerStatus::Running);
-    assert_eq!(names(mcp).len(), 10, "{:?}", names(mcp));
+    assert_eq!(names(mcp).len(), 11, "{:?}", names(mcp));
     let tools = mcp.tools(&ToolOverrides::default());
     let schema = json!({"type": "object", "properties": {}});
     assert_eq!(tools[0].spec.input_schema, schema);
@@ -122,8 +126,143 @@ async fn check_tools(mcp: &Mcp, server: &McpServer) {
     let expected = "Tool timed out after 1 s. The tool may have run.";
     assert_eq!(late, failed(expected));
 
+    let resources = mcp.resources(&server.id).await.unwrap();
+    let uris: Vec<_> = resources.resources.items.iter().map(|r| &*r.uri).collect();
+    let known = ["file:///notes.md", "file:///logo.png", "file:///locked"];
+    assert_eq!(uris, known);
+    assert!(!resources.resources.is_cut);
+    assert_eq!(resources.templates.items[0].uri, "memo://{topic}/{page}");
+    let again = mcp.resources(&server.id).await.unwrap();
+    assert!(Arc::ptr_eq(&resources, &again), "not asked again");
+    let prompts = mcp.prompts(&server.id).await.unwrap();
+    assert_eq!(prompts.items.len(), 5);
+    assert!(prompts.items[0].arguments[0].is_required);
+
     assert_eq!(text(call(mcp, "grow", json!({})).await), "grown");
     until("the new tool", || names(mcp).contains(&"echo__new".into())).await;
+    let start = Instant::now();
+    loop {
+        let resources = mcp.resources(&server.id).await.unwrap();
+        let prompts = mcp.prompts(&server.id).await.unwrap();
+        if resources.resources.items.len() == 4 && prompts.items.len() == 6 {
+            break;
+        }
+        assert!(start.elapsed() < LIMIT, "the new resource and prompt");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn bytes(item: &Item) -> usize {
+    match &item.data {
+        Data::Bytes(bytes) => bytes.len(),
+        Data::Text(text) => panic!("{text}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resources_and_prompts_are_read() {
+    let server = stdio(&[]);
+    let id = &server.id;
+    let (mcp, _events) = mcp(&server, &[]);
+    let servers = mcp.servers(&ToolOverrides::default());
+    assert_eq!(
+        servers,
+        [ChatServer {
+            id: id.clone(),
+            name: "Echo".into(),
+            slug: "echo".into(),
+            status: ServerStatus::Stopped,
+            has_resources: true,
+            has_prompts: true,
+        }]
+    );
+    // Starts the server.
+    let items = mcp.read(id, "file:///notes.md".into(), "notes").await;
+    let items: Vec<_> = items.unwrap().into_iter().map(Result::unwrap).collect();
+    let names: Vec<_> = items.iter().map(|item| &*item.file_name).collect();
+    assert_eq!(names, ["notes.md", "more.txt"]);
+    assert_eq!(items[0].data, Data::Text("# Notes".into()));
+    let source = McpSource::McpResource {
+        server_id: id.clone(),
+        uri: "file:///notes.md".into(),
+        mime_type: Some("text/markdown".into()),
+    };
+    assert_eq!(items[0].source, Some(source));
+    let logo = mcp.read(id, "file:///logo.png".into(), "logo").await;
+    assert!(bytes(logo.unwrap()[0].as_ref().unwrap()) > 60);
+    let missing = mcp.read(id, "file:///x".into(), "x").await;
+    assert_eq!(missing, Err("Echo: no such resource".into()));
+
+    let arguments = vec![("name".into(), "Ann".into())];
+    let greeting = mcp.prompt(id, "greet".into(), arguments).await.unwrap();
+    let expected = PromptMessage {
+        role: Role::User,
+        content: PromptContent::Text(r#"Greet {"name":"Ann"}"#.into()),
+    };
+    assert_eq!(greeting, [expected]);
+    let talk = mcp.prompt(id, "talk".into(), vec![]).await.unwrap();
+    let roles: Vec<_> = talk.iter().map(|message| message.role).collect();
+    assert_eq!(roles, [Role::User, Role::Assistant, Role::User]);
+
+    let needs_input = Err("Echo: This server needs input Parley cannot provide yet".into());
+    let locked = mcp.read(id, "file:///locked".into(), "locked").await;
+    assert_eq!(locked, needs_input);
+    let locked = mcp.prompt(id, "locked".into(), vec![]).await;
+    assert_eq!(locked.map(|_| vec![]), needs_input);
+
+    let page = Completion {
+        of: Completed::Template("memo://{topic}/{page}".into()),
+        argument: "page".into(),
+        value: "4".into(),
+        earlier: vec![("topic".into(), "rust".into())],
+    };
+    let values = mcp.complete(id, page).await.unwrap();
+    assert_eq!(values, ["41", "ref/resource:page topic=rust"]);
+    let name = Completion {
+        of: Completed::Prompt("greet".into()),
+        argument: "name".into(),
+        value: String::new(),
+        earlier: vec![],
+    };
+    let values = mcp.complete(id, name).await.unwrap();
+    assert_eq!(values, ["1", "ref/prompt:name"]);
+
+    // Known only while it runs.
+    let before = mcp.resources(id).await.unwrap();
+    mcp.stop(id);
+    let after = mcp.resources(id).await.unwrap();
+    assert!(!Arc::ptr_eq(&before, &after));
+    let mut unused = ToolOverrides::default();
+    unused.set_server(&server, false);
+    assert_eq!(mcp.servers(&unused), []);
+    mcp.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_outdated_is_used() {
+    let server = stdio(&["--silent"]);
+    let id = &server.id;
+    let (mcp, _events) = mcp(&server, &[]);
+    for (count, has_grown) in [(3, "false"), (4, "true")] {
+        let resources = mcp.resources(id).await.unwrap();
+        assert_eq!(resources.resources.items.len(), count);
+        assert_eq!(mcp.prompts(id).await.unwrap().items.len(), count + 2);
+        let read = mcp.read(id, "memo://grown".into(), "grown").await.unwrap();
+        let expected = Data::Text(has_grown.into());
+        assert_eq!(read[0].as_ref().unwrap().data, expected);
+        assert_eq!(text(call(&mcp, "grow", json!({})).await), "grown");
+    }
+    mcp.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn endless_lists_are_cut() {
+    let server = stdio(&["--endless"]);
+    let (mcp, _events) = mcp(&server, &[]);
+    let resources = mcp.resources(&server.id).await.unwrap();
+    assert_eq!(resources.resources.items.len(), 30);
+    assert!(resources.resources.is_cut);
+    mcp.shutdown().await;
 }
 
 fn quick(server: McpServer) -> McpServer {
@@ -300,7 +439,7 @@ async fn testing_a_server_lists_its_tools_and_stops_it() {
     let found = timeout(LIMIT, mcp.test(&server.id)).await.unwrap().unwrap();
     assert_eq!(
         (found.server_name.as_str(), found.tools.len()),
-        ("echo", 10)
+        ("echo", 11)
     );
     assert_eq!(found.server_version, "1.2");
     assert_eq!(found.tools[0].read_only, Some(true));

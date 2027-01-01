@@ -83,7 +83,7 @@ impl Fixture {
     }
 
     /// Presses a button of the waiting card, which is there for a while.
-    fn answer_card(&mut self, button: &str) {
+    pub fn answer_card(&mut self, button: &str) {
         self.clock.advance(TOO_EARLY);
         self.press_button(button);
     }
@@ -382,11 +382,13 @@ async fn late_results_are_dropped() {
         media_type: "image/png".into(),
         byte_size: 1,
         kind: parley_core::domain::AttachmentKind::Image,
+        source: None,
     };
     let id = file.id;
     let result = ToolResult {
         content: vec![],
         files: vec![file],
+        resources: vec![],
         is_error: false,
     };
     let done = Event::ToolDone(session, reply, "1".into(), Box::new(result));
@@ -513,6 +515,7 @@ async fn images_are_stored_with_the_result() {
         "draw",
         Ok(ToolOutput {
             content: vec![ToolContent::Text("Here:".into()), image, broken],
+            resources: vec![],
             is_error: false,
         }),
     );

@@ -1,6 +1,6 @@
 # MCP servers
 
-[MCP](https://modelcontextprotocol.io) servers give models tools, for example to read files or to use a service. Add them in Settings → MCP servers. How calls and approvals work in a chat: [tools.md](tools.md).
+[MCP](https://modelcontextprotocol.io) servers give models tools, for example to read files or to use a service. They can also have resources to add to a message, and prompts. Add them in Settings → MCP servers. How calls and approvals work in a chat: [tools.md](tools.md).
 
 ## Add a server
 
@@ -42,6 +42,31 @@ A local server is a program that runs with your rights: it can read and change y
 - "Says it only reads" and "says it may delete or overwrite" come from the server. Parley does not check them.
 
 In a chat, **Tools** in the chat's menu opens a panel to turn servers and tools on and off for this chat. A change applies from the model's next step. More than 64 tools make requests large, and many models choose worse among them.
+
+## Resources
+
+**Add context** below the message field lists the resources of the servers this chat uses. Choose a server (one that is stopped is started, after the question above if its command is new), then a resource:
+
+- It is read at once and appears above the message field like an [attachment](attachments.md), with its server and URI. The same limits apply, and a text can have at most 1 MB. Click a text or an image to see what will be sent.
+- It is a snapshot: later changes on the server do not reach the chat. Attach it again to get them.
+- **Templates** are resources with blanks in their URI. Fill them in; some servers suggest values. Those of a query, such as `{?page}`, can stay empty.
+
+Of long lists Parley reads the first 10 pages.
+
+Results of tools can also have resources or links to them. They are on the tool's card: **Attach** adds one to your next message, **Open** shows it. Only `http` and `https` addresses open in the browser.
+
+## Prompts
+
+Type `/` in an empty message field to choose a prompt of the servers this chat uses. More letters narrow the list, the arrow keys and Enter choose, Esc closes it and keeps the text. Prompts of a stopped server are listed once you start it there.
+
+A prompt may ask for values first. Then Parley shows what the server wrote; nothing is sent yet:
+
+- **Insert** puts a single message into the message field, where you can change it.
+- **Insert messages** adds a whole conversation to the chat. The model answers if the last message is yours.
+
+Read it before you insert it: the text comes from the server and counts as your own words. A prompt can have at most 100 messages and 250 KB of text.
+
+Not supported yet: resources and prompts for which the server asks you something in between.
 
 ## Starting, stopping and failures
 

@@ -46,8 +46,8 @@ pub async fn add_image_chat(store: &Store) -> std::result::Result<SessionId, Att
             .write_to(&mut jpeg, ImageFormat::Jpeg)
             .expect("written to memory");
         let name = format!("photo-{i}.jpg");
-        let pending = ingest_bytes(store, jpeg.into_inner(), name, None).await?;
-        let message = NewMessage::from_user(&format!("Photo {i}"), vec![pending.attachment.id]);
+        let photo = ingest_bytes(store, jpeg.into_inner(), name, None).await?;
+        let message = NewMessage::from_user(&format!("Photo {i}"), vec![photo.id]);
         store.append_message(session, message).await?;
     }
     Ok(session)

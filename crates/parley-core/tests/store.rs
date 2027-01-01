@@ -6,9 +6,7 @@ use parley_core::store::{NewMessage, Store};
 fn numbered(number: usize) -> NewMessage {
     NewMessage {
         role: Role::User,
-        parts: vec![MessagePart::Text {
-            text: number.to_string(),
-        }],
+        parts: vec![MessagePart::text(number.to_string())],
         attachments: vec![],
         status: MessageStatus::Complete,
         model: None,

@@ -10,14 +10,15 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
 
+use image::RgbaImage;
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
 
-use crate::domain::{Attachment, AttachmentKind};
+use crate::domain::{Attachment, AttachmentKind, McpSource};
 use crate::store::{AttachmentInfo, AttachmentSource, Store, StoreError};
 
 pub use images::{MAX_EDGE, load_scaled};
-pub use request::{Resolved, load, refusals};
+pub use request::{Resolved, load, refusals, wrapped_resource};
 
 use classify::{Class, SNIFFED, classify};
 
@@ -31,12 +32,32 @@ pub const MAX_TOTAL: u64 = 30 * MB;
 /// Decoded images are large, so only a few are handled at a time.
 static WORKERS: Semaphore = Semaphore::const_new(2);
 
-/// An attachment of a message not sent yet.
+/// Something to attach that is not in a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingAttachment {
-    pub attachment: Attachment,
-    /// Where it is from if that is not a file, e.g. a URI.
-    pub source: Option<String>,
+pub struct Item {
+    pub file_name: String,
+    /// As given with the contents.
+    pub media_type: Option<String>,
+    pub data: Data,
+    pub source: Option<McpSource>,
+}
+
+/// In `Debug` output only the size is shown.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Data {
+    /// What they are is found out.
+    Bytes(Vec<u8>),
+    /// Is text, whatever it looks like.
+    Text(String),
+}
+
+impl fmt::Debug for Data {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bytes(bytes) => write!(f, "Bytes({})", bytes.len()),
+            Self::Text(text) => write!(f, "Text({})", text.len()),
+        }
+    }
 }
 
 /// Why something cannot be attached. The text is for the user.
@@ -45,6 +66,8 @@ pub enum AttachError {
     Unsupported,
     Empty,
     TooLarge(AttachmentKind),
+    /// With its size in bytes.
+    LongText(u64),
     TooManyPixels,
     BrokenImage,
     Unreadable(io::Error),
@@ -63,6 +86,13 @@ impl fmt::Display for AttachError {
                     AttachmentKind::Text | AttachmentKind::Other => "Text files",
                 };
                 write!(f, "{what} can have at most {} MB.", max_size(*kind) / MB)
+            }
+            Self::LongText(size) => {
+                // Rounded up: it must not look like the limit.
+                let size = size.div_ceil(MB / 10);
+                let (whole, tenth) = (size / 10, size % 10);
+                let max = max_size(AttachmentKind::Text) / MB;
+                write!(f, "The text has {whole}.{tenth} MB; the limit is {max} MB.")
             }
             Self::TooManyPixels => write!(
                 f,
@@ -138,8 +168,30 @@ fn prepare(
         file_name,
         media_type: media_type.to_owned(),
         kind: class.kind(),
+        source: None,
     };
     Ok((bytes, info))
+}
+
+fn prepare_text(
+    text: String,
+    file_name: String,
+    declared: Option<String>,
+) -> Result<(Vec<u8>, AttachmentInfo), AttachError> {
+    if text.is_empty() {
+        return Err(AttachError::Empty);
+    }
+    let size = text.len() as u64;
+    if size > max_size(AttachmentKind::Text) {
+        return Err(AttachError::LongText(size));
+    }
+    let info = AttachmentInfo {
+        file_name,
+        media_type: declared.unwrap_or_else(|| "text/plain".into()),
+        kind: AttachmentKind::Text,
+        source: None,
+    };
+    Ok((text.into_bytes(), info))
 }
 
 /// Reads a file no further than needed to reject it.
@@ -169,12 +221,13 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// Stores a file for a message to be sent.
-pub async fn ingest_file(store: &Store, path: &Path) -> Result<PendingAttachment, AttachError> {
+pub async fn ingest_file(store: &Store, path: &Path) -> Result<Attachment, AttachError> {
     let path = path.to_owned();
-    ingest(store, file_name(&path), None, move |name| {
-        read_file(&path, name)
-    })
-    .await
+    let prepare = move || {
+        let name = file_name(&path);
+        prepare(read_file(&path, &name)?, name, None)
+    };
+    ingest(store, None, prepare).await
 }
 
 /// Stores contents that are not in a file for a message to be sent.
@@ -183,27 +236,65 @@ pub async fn ingest_bytes(
     bytes: Vec<u8>,
     file_name: String,
     media_type: Option<String>,
-) -> Result<PendingAttachment, AttachError> {
-    ingest(store, file_name, media_type, move |_| Ok(bytes)).await
+) -> Result<Attachment, AttachError> {
+    let item = Item {
+        file_name,
+        media_type,
+        data: Data::Bytes(bytes),
+        source: None,
+    };
+    ingest_item(store, item).await
+}
+
+/// Like [`ingest_bytes`].
+pub async fn ingest_item(store: &Store, mut item: Item) -> Result<Attachment, AttachError> {
+    let source = item.source.take();
+    ingest(store, source, move || prepare_item(item)).await
+}
+
+fn prepare_item(item: Item) -> Result<(Vec<u8>, AttachmentInfo), AttachError> {
+    match item.data {
+        Data::Bytes(bytes) => prepare(bytes, item.file_name, item.media_type.as_deref()),
+        Data::Text(text) => prepare_text(text, item.file_name, item.media_type),
+    }
+}
+
+/// What the screen shows of an item.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Content {
+    Image(RgbaImage),
+    Text(String),
+}
+
+/// Checks an item without storing it. `None` if it is of a kind that is not shown.
+pub async fn content(item: Item) -> Result<Option<Content>, AttachError> {
+    let _worker = WORKERS.acquire().await;
+    let read = move || {
+        let (bytes, info) = prepare_item(item)?;
+        Ok(match info.kind {
+            AttachmentKind::Image => {
+                let image = images::scaled(&bytes, MAX_EDGE).ok_or(AttachError::BrokenImage)?;
+                Some(Content::Image(image))
+            }
+            AttachmentKind::Text => {
+                Some(Content::Text(String::from_utf8_lossy(&bytes).into_owned()))
+            }
+            AttachmentKind::Pdf | AttachmentKind::Other => None,
+        })
+    };
+    spawn_blocking(read).await.map_err(io::Error::from)?
 }
 
 async fn ingest(
     store: &Store,
-    file_name: String,
-    declared: Option<String>,
-    read: impl FnOnce(&str) -> Result<Vec<u8>, AttachError> + Send + 'static,
-) -> Result<PendingAttachment, AttachError> {
+    source: Option<McpSource>,
+    prepare: impl FnOnce() -> Result<(Vec<u8>, AttachmentInfo), AttachError> + Send + 'static,
+) -> Result<Attachment, AttachError> {
     let _worker = WORKERS.acquire().await;
-    let prepare = move || {
-        let bytes = read(&file_name)?;
-        prepare(bytes, file_name, declared.as_deref())
-    };
     let (bytes, info) = spawn_blocking(prepare).await.map_err(io::Error::from)??;
+    let info = AttachmentInfo { source, ..info };
     let stored = store.add_attachment(AttachmentSource::Bytes(bytes), info);
-    Ok(PendingAttachment {
-        attachment: stored.await?,
-        source: None,
-    })
+    Ok(stored.await?)
 }
 
 #[cfg(test)]

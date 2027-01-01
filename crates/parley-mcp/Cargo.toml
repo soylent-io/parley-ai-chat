@@ -11,7 +11,9 @@ license.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 futures.workspace = true
+iri-string = { version = "0.7", default-features = false, features = ["std"] }
 parley-core.workspace = true
+percent-encoding.workspace = true
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "creation-flags", "job-object", "kill-on-drop", "process-group", "process-session"] }
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest", "reqwest"] }
