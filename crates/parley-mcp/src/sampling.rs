@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use crate::content;
 
 /// The user has to read it.
-const MAX_MESSAGES: usize = 100;
+const MAX_PARTS: usize = 100;
+const MAX_HINTS: usize = 20;
 /// Of all texts together, in bytes.
 const MAX_TEXT: usize = 200 * 1024;
 const UNSUPPORTED: &str = "Unsupported content";
@@ -75,7 +76,8 @@ impl SamplingRequest {
             return Err(invalid());
         }
         let too_large = || Err("The sampling request is too large".to_owned());
-        if asked.len() > MAX_MESSAGES {
+        let count = |message: &Value| message["content"].as_array().map_or(1, Vec::len);
+        if asked.len() > MAX_PARTS || asked.iter().map(count).sum::<usize>() > MAX_PARTS {
             return too_large();
         }
         let system = params["systemPrompt"].as_str();
@@ -134,6 +136,7 @@ impl SamplingRequest {
             temperature: number(&params["temperature"]),
             hints: hints
                 .filter(|hint| !hint.is_empty())
+                .take(MAX_HINTS)
                 .map(str::to_owned)
                 .collect(),
             priorities: Priorities {
@@ -306,6 +309,22 @@ mod tests {
 
     fn text(text: &str) -> Value {
         json!({"type": "text", "text": text})
+    }
+
+    #[test]
+    fn long_requests_are_refused() {
+        let request = |messages: usize, parts: usize, hints: usize| {
+            let message = json!({"role": "user", "content": vec![text(""); parts]});
+            SamplingRequest::from_params(&json!({
+                "messages": vec![message; messages],
+                "maxTokens": 1,
+                "modelPreferences": {"hints": vec![json!({"name": "a"}); hints]},
+            }))
+        };
+        assert_eq!(request(100, 1, 1000).unwrap().hints.len(), MAX_HINTS);
+        for (messages, parts) in [(101, 1), (1, 101), (2, 51)] {
+            assert!(request(messages, parts, 0).is_err(), "{messages} {parts}");
+        }
     }
 
     #[test]

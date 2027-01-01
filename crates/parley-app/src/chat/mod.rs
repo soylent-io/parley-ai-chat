@@ -87,6 +87,8 @@ pub enum Action {
     Edit(text_editor::Action),
     Send,
     Stop,
+    /// With Escape in the field. See [`Chat::stops_by_key`].
+    StopByKey,
     /// Replace the reply at the end, failed or not.
     Retry,
     /// Go on after the tool calls at the end.
@@ -624,6 +626,8 @@ pub struct Chat {
     open: Option<OpenChat>,
     /// At most one per session.
     replies: HashMap<SessionId, ActiveReply>,
+    /// See [`Self::escaped`].
+    escaped: UnixMillis,
     /// When something last covered or moved the cards.
     moved: UnixMillis,
     /// Of the other sessions.
@@ -654,6 +658,7 @@ impl Chat {
             tools,
             open: None,
             replies: HashMap::new(),
+            escaped: 0,
             moved: 0,
             drafts: HashMap::new(),
             editors: HashMap::new(),
@@ -952,7 +957,7 @@ impl Chat {
             }
             Action::SaveEdit => self.save_edit(settings, None),
             Action::ConfirmEdit(message) => self.save_edit(settings, Some(message)),
-            Action::Stop => {
+            Action::Stop | Action::StopByKey => {
                 let mut effects = self.stop(id);
                 // The button took the focus.
                 effects.push(Effect::FocusComposer);

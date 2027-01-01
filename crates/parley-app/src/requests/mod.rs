@@ -62,6 +62,10 @@ impl Message {
         }
     }
 
+    pub fn is_escape(&self) -> bool {
+        matches!(self, Self::Act(_, Action::Escape))
+    }
+
     /// The user pressed a button or Escape.
     pub fn is_press(&self) -> bool {
         matches!(self, Self::Act(_, action) if !action.is_edit())
@@ -289,6 +293,8 @@ pub struct Requests {
     items: Vec<Item>,
     /// When something last moved or covered the sheet.
     moved: UnixMillis,
+    /// The app quits: nothing starts any more.
+    is_over: bool,
 }
 
 impl Requests {
@@ -297,6 +303,7 @@ impl Requests {
             clock,
             items: vec![],
             moved: 0,
+            is_over: false,
         }
     }
 
@@ -342,6 +349,7 @@ impl Requests {
     /// Quit: ends what runs.
     pub fn stop(&mut self) {
         self.items.clear();
+        self.is_over = true;
     }
 
     pub fn update(&mut self, message: Message, context: &Context<'_>) -> Vec<Effect> {
@@ -400,7 +408,8 @@ impl Requests {
             session,
             kind,
         } = request;
-        let Some(asking) = context.settings.mcp_server(&server) else {
+        let asking = context.settings.mcp_server(&server);
+        let Some(asking) = asking.filter(|_| !self.is_over) else {
             return vec![Effect::Answer(id, InputAnswer::Cancelled)];
         };
         let mut is_allowed = false;
@@ -418,13 +427,18 @@ impl Requests {
                 step: VisitStep::Asking,
                 has_failed: false,
             }),
-            InputKind::UnsupportedForm => match session {
-                Some(session) => return vec![Effect::Note(session, ToolInput::UnsupportedForm)],
-                None => State::Notice(UNSUPPORTED_FORM.into()),
-            },
+            InputKind::UnsupportedForm => {
+                // Before the answer: the call may end with it.
+                let told = match session {
+                    Some(session) => vec![Effect::Note(session, ToolInput::UnsupportedForm)],
+                    None => self.tell(id, server, asking.name.clone(), UNSUPPORTED_FORM),
+                };
+                let answer = Effect::Answer(id, InputAnswer::Declined);
+                return told.into_iter().chain([answer]).collect();
+            }
         };
         let now = self.clock.now();
-        self.add(Item {
+        self.items.push(Item {
             id,
             server,
             server_name: asking.name.clone(),
@@ -438,15 +452,29 @@ impl Requests {
         self.show(id)
     }
 
-    fn add(&mut self, item: Item) {
-        // The same notice again tells nothing new.
-        if let State::Notice(text) = &item.state {
-            self.items.retain(|other| {
-                let is_same = matches!(&other.state, State::Notice(old) if old == text);
-                !is_same || other.server != item.server
-            });
+    /// A notice in the sheet. The same again tells nothing new and must not move it.
+    fn tell(
+        &mut self,
+        id: InputId,
+        server: ServerId,
+        server_name: String,
+        text: &str,
+    ) -> Vec<Effect> {
+        let is_told = self.items.iter().any(|item| {
+            item.server == server && matches!(&item.state, State::Notice(old) if old == text)
+        });
+        if is_told {
+            return vec![];
         }
-        self.items.push(item);
+        self.items.push(Item {
+            id,
+            server,
+            server_name,
+            session: None,
+            state: State::Notice(text.to_owned()),
+            since: self.clock.now(),
+        });
+        vec![Effect::Attention]
     }
 
     /// The user has to look at it.
@@ -463,7 +491,7 @@ impl Requests {
     }
 
     fn closed(&mut self, id: InputId, by_server: bool) -> Vec<Effect> {
-        let Some(mut item) = self.remove(id) else {
+        let Some(item) = self.remove(id) else {
             return vec![];
         };
         if !by_server || item.is_silent() {
@@ -472,9 +500,7 @@ impl Requests {
         if let Some(session) = item.session {
             return vec![Effect::Note(session, ToolInput::CancelledByServer)];
         }
-        item.state = State::Notice(CANCELLED_BY_SERVER.into());
-        item.since = self.clock.now();
-        self.add(item);
+        self.tell(id, item.server, item.server_name, CANCELLED_BY_SERVER);
         vec![]
     }
 

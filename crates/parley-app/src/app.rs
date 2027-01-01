@@ -1083,6 +1083,9 @@ impl App {
 
     fn on_chat_action(&mut self, action: chat::Action) -> Vec<Effect> {
         use chat::Action;
+        if matches!(action, Action::StopByKey) && !self.chat.stops_by_key() {
+            return vec![];
+        }
         let shows_models = match &action {
             Action::Pick(pick) => self.picked(Place::Chat, pick),
             Action::TogglePanel(chat::Panel::Params) => {
@@ -1311,6 +1314,9 @@ impl App {
     }
 
     fn update_requests(&mut self, message: requests::Message) -> Vec<Effect> {
+        if message.is_escape() {
+            self.chat.escaped();
+        }
         let is_press = message.is_press();
         let layout = self.requests_layout();
         let context = requests::Context {

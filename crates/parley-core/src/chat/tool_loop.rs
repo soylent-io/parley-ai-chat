@@ -90,13 +90,15 @@ impl ToolLoop {
         self.first(true)
     }
 
-    /// The running call asked for this; it is kept with the result.
-    pub fn asked(&mut self, input: ToolInput) {
+    /// The running call asked for this; it is kept with the result. `false`: it is not new.
+    pub fn asked(&mut self, input: ToolInput) -> bool {
         // What costs nothing is told once, however often the server repeats it.
-        let is_new = matches!(input, ToolInput::Sampling { .. }) || !self.inputs.contains(&input);
-        if is_new && self.running().is_some() {
+        let is_new = self.running().is_some()
+            && (matches!(input, ToolInput::Sampling { .. }) || !self.inputs.contains(&input));
+        if is_new {
             self.inputs.push(input);
         }
+        is_new
     }
 
     /// Of the running call.

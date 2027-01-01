@@ -366,8 +366,16 @@ async fn escape_cancels_a_form() {
     f.until(|f| f.finds("Decline")).await;
     f.clock.advance(TOO_EARLY);
     f.send(Message::Shortcut(f.window, Shortcut::Escape));
+    // The key is held.
+    for _ in 0..3 {
+        f.clock.advance(TOO_EARLY - 1);
+        f.act(Action::StopByKey);
+    }
     f.until(|f| f.requests() == 2).await;
     assert_eq!(f.outcome().0, r#"{"action":"cancel"}"#);
+    f.clock.advance(TOO_EARLY);
+    f.act(Action::StopByKey);
+    assert!(!f.is_busy());
 }
 
 #[tokio::test]
@@ -500,10 +508,13 @@ async fn a_server_gives_up() {
     f.press_late("Dismiss");
     assert!(!f.finds(SHEET));
     f.asks_for(3, InputKind::UnsupportedForm);
+    // Nor does it move what is there.
+    f.clock.advance(TOO_EARLY);
     f.asks_for(4, InputKind::UnsupportedForm);
-    f.press_late("Dismiss");
+    f.press_button("Dismiss");
     assert!(!f.finds(SHEET));
-    assert_eq!(f.answers(), []);
+    let declined = |id| (id, InputAnswer::Declined);
+    assert_eq!(f.answers(), [declined(3), declined(4)]);
 }
 
 #[tokio::test]

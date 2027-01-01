@@ -245,16 +245,38 @@ impl Chat {
         self.moved = self.clock.now();
     }
 
+    /// Escape answered a server. Held or pressed twice, it does not also stop the reply.
+    pub fn escaped(&mut self) {
+        self.escaped = self.clock.now();
+    }
+
+    /// Whether Escape stops the reply now.
+    pub fn stops_by_key(&mut self) -> bool {
+        let now = self.clock.now();
+        let is_stopped = !is_too_early(now, self.escaped);
+        if !is_stopped {
+            self.escaped = now;
+        }
+        is_stopped
+    }
+
     pub fn moved_at(&self) -> UnixMillis {
         self.moved
     }
 
     /// The server of the chat's running call asked for this.
     pub fn note_input(&mut self, session: SessionId, input: ToolInput) -> Vec<Effect> {
-        if let Some(active) = self.replies.get_mut(&session) {
-            active.calls.asked(input);
+        let active = self.replies.get_mut(&session);
+        if !active.is_some_and(|active| active.calls.asked(input)) {
+            return vec![];
         }
-        self.open_as(session).map_or_default(|open| open.grown())
+        let Some(open) = self.open_as(session) else {
+            return vec![];
+        };
+        let effects = open.grown();
+        // The line is above what the server still asks for.
+        self.cards_moved();
+        effects
     }
 
     /// Something was added to a card of the open chat.

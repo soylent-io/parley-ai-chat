@@ -288,9 +288,13 @@ impl Form {
             timeout.ok_or_else(|| format!("Enter a time limit of 1 to {max} seconds."))?;
         let tokens = self.max_tokens.trim().parse().ok();
         let tokens = tokens.filter(|tokens| *tokens > 0);
+        // The fields are hidden then.
+        let is_off = self.sampling == SamplingPolicy::Off;
+        let tokens = tokens.or(is_off.then_some(McpServer::DEFAULT_SAMPLING_MAX_TOKENS));
         let tokens = tokens.ok_or("Enter how many tokens a model may write for the server.")?;
         let sampling_model = match &self.sampling_endpoint {
             None => SamplingModel::Auto,
+            Some(_) if is_off && self.sampling_model.trim().is_empty() => SamplingModel::Auto,
             Some(endpoint) => {
                 let model = self.sampling_model.trim();
                 if model.is_empty() {

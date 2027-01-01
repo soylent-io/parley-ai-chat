@@ -524,7 +524,12 @@ async fn unknown_requests_of_a_call() {
     let server = McpServer::new("Echo", transport);
     let (mcp, mut events) = mcp(&server, &[]);
     mcp.prepare(&ToolOverrides::default()).await;
-    let (result, request) = tokio::join!(call(&mcp, "form", json!({})), asked(&mut events));
+    let declining = async {
+        let request = asked(&mut events).await;
+        mcp.answer_input(request.id, InputAnswer::Declined);
+        request
+    };
+    let (result, request) = tokio::join!(call(&mcp, "form", json!({})), declining);
     assert_eq!(text(result), r#"{"a":{"action":"decline"}}"#);
     assert!(matches!(request.kind, InputKind::UnsupportedForm));
     let result = call(&mcp, "roots", json!({})).await;

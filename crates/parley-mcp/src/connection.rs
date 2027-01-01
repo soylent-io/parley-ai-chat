@@ -3,8 +3,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsStr;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::future::try_join_all;
@@ -35,6 +38,7 @@ use rmcp::{ClientHandler, ErrorData, RoleClient};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -186,6 +190,11 @@ struct Desk {
     broker: Arc<Broker>,
     /// The connection is over: nobody wants the answers.
     ended: CancellationToken,
+    /// As above, by us.
+    closing: CancellationToken,
+    /// The process closed its output. `rmcp` ends the connection later: it waits for
+    /// the answers.
+    hung_up: Mutex<CancellationToken>,
     /// The calls that run.
     scopes: Mutex<Vec<Arc<Scope>>>,
     /// Requests of an older server that wait for an answer. Meanwhile the server
@@ -200,6 +209,8 @@ impl Desk {
             server,
             broker,
             ended: CancellationToken::new(),
+            closing: CancellationToken::new(),
+            hung_up: Mutex::default(),
             scopes: Mutex::default(),
             waiting: watch::Sender::default(),
             progress: Mutex::default(),
@@ -212,6 +223,21 @@ impl Desk {
 
     fn progress(&self) -> MutexGuard<'_, HashMap<ProgressToken, Arc<Notify>>> {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hung_up(&self) -> MutexGuard<'_, CancellationToken> {
+        self.hung_up.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for the end of the connection. Whether the server ended it.
+    async fn gone(&self) -> bool {
+        let hung_up = self.hung_up().clone();
+        tokio::select! {
+            biased;
+            () = self.closing.cancelled() => false,
+            () = hung_up.cancelled() => true,
+            () = self.ended.cancelled() => true,
+        }
     }
 
     /// The call an older server works on. It does not say so itself, thus only if there
@@ -241,8 +267,9 @@ impl Desk {
         let _waiting = OnDrop(|| self.waiting.send_modify(|waiting| *waiting -= 1));
         let gone = async {
             tokio::select! {
-                () = context.ct.cancelled() => {}
-                () = self.ended.cancelled() => {}
+                biased;
+                by_server = self.gone() => by_server,
+                () = context.ct.cancelled() => true,
             }
         };
         let request = (method, &params);
@@ -261,6 +288,32 @@ impl Desk {
         };
         let answer = answer.map_err(|error| ErrorData::new(REFUSED_BY_USER, error, None))?;
         serde_json::from_value(answer).map_err(internal)
+    }
+}
+
+/// Tells when nothing more can be read.
+struct Watched<R> {
+    inner: R,
+    ended: CancellationToken,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Watched<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let (before, room) = (buffer.filled().len(), buffer.remaining());
+        let read = Pin::new(&mut self.inner).poll_read(context, buffer);
+        let is_over = match &read {
+            Poll::Ready(Ok(())) => room > 0 && buffer.filled().len() == before,
+            Poll::Ready(Err(_)) => true,
+            Poll::Pending => false,
+        };
+        if is_over {
+            self.ended.cancel();
+        }
+        read
     }
 }
 
@@ -326,7 +379,14 @@ impl Connection {
                 let (output, id, secrets) = (output.clone(), server.id.clone(), secrets.clone());
                 let stderr = pipes.stderr;
                 tokio::spawn(async move { output.read(&id, stderr, &secrets).await });
-                let transport = (pipes.stdout, pipes.stdin);
+                // Of this attempt.
+                let hung_up = CancellationToken::new();
+                *desk.hung_up() = hung_up.clone();
+                let stdout = Watched {
+                    inner: pipes.stdout,
+                    ended: hung_up,
+                };
+                let transport = (stdout, pipes.stdin);
                 match serve(client.clone(), transport, mode).await {
                     Ok(service) => Ok((Some(process), service)),
                     Err(error) => {
@@ -444,6 +504,7 @@ impl Link for Connection {
     }
 
     async fn stop(mut self: Box<Self>) {
+        self.caller.desk.closing.cancel();
         if let Some(close) = self.close.take() {
             close.cancel();
         }
@@ -462,6 +523,7 @@ impl Link for Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         self.listener.abort();
+        self.caller.desk.closing.cancel();
         if let Some(close) = self.close.take() {
             close.cancel();
         }
@@ -707,7 +769,7 @@ struct Caller {
 #[async_trait::async_trait]
 impl Call for Caller {
     fn is_gone(&self) -> bool {
-        self.peer.is_transport_closed()
+        self.peer.is_transport_closed() || self.desk.hung_up().is_cancelled()
     }
 
     async fn call(
@@ -787,7 +849,7 @@ impl Caller {
             let method = request["method"].as_str().unwrap_or_default();
             let request = (method, &request["params"]);
             let desk = &self.desk;
-            let gone = desk.ended.cancelled();
+            let gone = desk.gone();
             let asked = desk
                 .broker
                 .ask(&desk.server, Some(scope), request, true, gone);
@@ -1082,6 +1144,35 @@ mod tests {
             let left = result.map(|()| left.as_secs());
             assert_eq!(left, expected, "{steps:?} {answers_after}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_output_is_noticed() {
+        use tokio::io::AsyncReadExt as _;
+        let ended = CancellationToken::new();
+        let mut output = Watched {
+            inner: &b"ab"[..],
+            ended: ended.clone(),
+        };
+        assert_eq!(output.read(&mut [0; 8]).await.unwrap(), 2);
+        assert!(!ended.is_cancelled());
+        assert_eq!(output.read(&mut [0; 8]).await.unwrap(), 0);
+        assert!(ended.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn who_ended_the_connection() {
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        let desk = Desk::new("a".into(), Broker::new(events));
+        assert!(
+            timeout(Duration::from_millis(1), desk.gone())
+                .await
+                .is_err()
+        );
+        desk.hung_up().cancel();
+        assert!(desk.gone().await);
+        desk.closing.cancel();
+        assert!(!desk.gone().await);
     }
 
     #[test]

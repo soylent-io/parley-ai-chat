@@ -56,7 +56,7 @@ In a chat, **Tools** in the chat's menu opens a panel to turn servers and tools 
 
 While it works, a server can ask for something. The request is shown on the card of the running call, otherwise in **Server requests** over the window, always with the server's name. Nothing is sent or opened before you agree. **Stop** ends the requests of a reply.
 
-If the window is closed, the request waits until you open it; on macOS the Dock icon bounces.
+A server can ask at most 30 times per minute. If the window is closed, the request waits until you open it; on macOS the Dock icon bounces.
 
 ### The reply of a model (sampling)
 

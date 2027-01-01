@@ -46,7 +46,7 @@ pub fn view<'a>(
         Readiness::Loading | Readiness::Ready => None,
     };
     let enabled = problem.is_none();
-    let escape = is_replying.then_some(Action::Stop);
+    let escape = is_replying.then_some(Action::StopByKey);
     let keys = Keys {
         enter: Action::Send,
         escape,

@@ -59,7 +59,9 @@ where
 fn has_content(metadata: &tracing::Metadata<'_>) -> bool {
     let target = metadata.target();
     // `rmcp` logs whole messages for debugging: forms, prompts and results of tools.
-    let is_message = target.starts_with("rmcp") && *metadata.level() > tracing::Level::INFO;
+    // Its errors may quote what an HTTP server answered, perhaps with what it was sent.
+    let is_message = target.starts_with("rmcp")
+        && (*metadata.level() > tracing::Level::INFO || metadata.fields().field("error").is_some());
     is_message || target.starts_with(UNSAFE_LOG_TARGET)
 }
 

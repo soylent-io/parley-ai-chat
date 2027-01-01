@@ -741,6 +741,9 @@ async fn what_a_server_may_ask_for() {
     assert!(h.finds("The server uses the model without asking, and you pay for it."));
     h.form(FormMessage::Sampling(SamplingPolicy::Off));
     assert!(!h.finds("Max tokens of a reply"));
+    // Nobody sees what is wrong here.
+    h.form(FormMessage::MaxTokens(String::new()));
+    h.form(FormMessage::SamplingModel(String::new()));
     h.save().await;
     assert_eq!(h.server(0).sampling, SamplingPolicy::Off);
 }

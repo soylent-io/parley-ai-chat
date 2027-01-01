@@ -25,9 +25,11 @@ pub(crate) const SAMPLING: &str = "sampling/createMessage";
 pub(crate) const ELICITATION: &str = "elicitation/create";
 /// Of one server.
 const MAX_SAMPLED: usize = 10;
-const SAMPLED_WINDOW: Duration = Duration::from_mins(1);
+const WINDOW: Duration = Duration::from_mins(1);
 /// Of one tool call.
 const MAX_SAMPLED_IN_CALL: usize = 5;
+/// Of each server in [`WINDOW`], of any kind.
+const MAX_ASKED: usize = 30;
 /// Of one server: the user has to answer them.
 const MAX_OPEN: usize = 10;
 const MAX_MESSAGE: usize = 20 * 1024;
@@ -170,7 +172,9 @@ struct State {
     last: u64,
     servers: HashMap<ServerId, Offers>,
     open: HashMap<InputId, Open>,
-    /// When each server asked for a model lately.
+    /// When each server asked for anything lately.
+    asked: HashMap<ServerId, VecDeque<Instant>>,
+    /// As above, for a model.
     sampled: HashMap<ServerId, VecDeque<Instant>>,
 }
 
@@ -190,14 +194,21 @@ impl State {
         if open.count() >= MAX_OPEN {
             return Err("Too many open requests".into());
         }
+        let limited = || Err("Rate limit exceeded".into());
+        let recent = |times: &mut VecDeque<Instant>| {
+            times.retain(|at| at.elapsed() < WINDOW);
+            times.len()
+        };
+        if recent(self.asked.entry(server.clone()).or_default()) >= MAX_ASKED {
+            return limited();
+        }
         if !is_sampling {
             return Ok(());
         }
-        let sampled = self.sampled.entry(server.clone()).or_default();
-        sampled.retain(|at| at.elapsed() < SAMPLED_WINDOW);
+        let sampled = recent(self.sampled.entry(server.clone()).or_default());
         let in_call = scope.map_or(0, |scope| scope.sampled.load(Ordering::Relaxed));
-        if sampled.len() >= MAX_SAMPLED || in_call >= MAX_SAMPLED_IN_CALL {
-            return Err("Rate limit exceeded".into());
+        if sampled >= MAX_SAMPLED || in_call >= MAX_SAMPLED_IN_CALL {
+            return limited();
         }
         Ok(())
     }
@@ -227,9 +238,14 @@ impl Broker {
         let mut state = self.state();
         state.servers = offers.collect();
         let State {
-            servers, sampled, ..
+            servers,
+            asked,
+            sampled,
+            ..
         } = &mut *state;
-        sampled.retain(|id, _| servers.contains_key(id));
+        for times in [asked, sampled] {
+            times.retain(|id, _| servers.contains_key(id));
+        }
     }
 
     /// Nothing happens if nobody waits for it any more.
@@ -241,8 +257,8 @@ impl Broker {
     }
 
     /// Asks the user. `scope`: the call the server works on. `is_retried`: the server
-    /// gets the answer with the call when it is made again. `gone`: the server does not
-    /// want the answer any more. Dropping the future takes the request back.
+    /// gets the answer with the call when it is made again. `gone`: nobody wants the
+    /// answer any more; whether the server decided so. Dropping the future takes the request back.
     ///
     /// The error is for the server; it is shown to the user too.
     pub async fn ask(
@@ -251,7 +267,7 @@ impl Broker {
         scope: Option<&Scope>,
         (method, params): (&str, &Value),
         is_retried: bool,
-        gone: impl Future<Output = ()> + Send,
+        gone: impl Future<Output = bool> + Send,
     ) -> Result<Value, String> {
         let is_sampling = method == SAMPLING;
         {
@@ -275,7 +291,6 @@ impl Broker {
         } else {
             elicitation(params, is_retried)?
         };
-        let is_declined = matches!(kind, InputKind::UnsupportedForm);
         let (request, answer) = self.register(server, scope, kind)?;
         let id = request.id;
         let mut guard = Guard {
@@ -286,17 +301,14 @@ impl Broker {
         // Counts only, never the content.
         tracing::info!(target: "mcp", %server, method, id = id.0, "a server asks for input");
         self.send(Event::Input(Box::new(request)));
-        if is_declined {
-            self.answer(id, InputAnswer::Declined);
-        }
         tokio::select! {
             biased;
             answer = answer => match answer {
                 Ok(answer) => answer.to_result(is_sampling),
                 Err(_) => Err("Cancelled".into()),
             },
-            () = gone => {
-                guard.by_server = true;
+            by_server = gone => {
+                guard.by_server = by_server;
                 Err(CANCELLED_BY_SERVER.into())
             }
         }
@@ -312,6 +324,8 @@ impl Broker {
         let mut state = self.state();
         let is_sampling = matches!(kind, InputKind::Sampling(_));
         state.check_limits(server, scope, is_sampling)?;
+        let asked = state.asked.entry(server.clone()).or_default();
+        asked.push_back(Instant::now());
         if is_sampling {
             let sampled = state.sampled.entry(server.clone()).or_default();
             sampled.push_back(Instant::now());
@@ -526,14 +540,18 @@ mod tests {
         let schema = json!({"type": "object", "properties": {"a": {"type": "object"}}});
         let params = json!({"message": "m", "requestedSchema": schema});
         let request = (ELICITATION, &params);
-        let result = broker
-            .ask(&"s".into(), None, request, false, pending())
-            .await;
-        assert_eq!(result, Ok(json!({"action": "decline"})));
-        let Some(Event::Input(request)) = events.recv().await else {
-            panic!("no notice");
+        let server = "s".into();
+        let asking = broker.ask(&server, None, request, false, pending());
+        // The app tells the user first.
+        let declining = async {
+            let Some(Event::Input(request)) = events.recv().await else {
+                panic!("no notice");
+            };
+            assert!(request.kind == InputKind::UnsupportedForm);
+            broker.answer(request.id, InputAnswer::Declined);
         };
-        assert!(request.kind == InputKind::UnsupportedForm);
+        let (result, ()) = tokio::join!(asking, declining);
+        assert_eq!(result, Ok(json!({"action": "decline"})));
         assert!(events.try_recv().is_err());
     }
 
@@ -568,6 +586,14 @@ mod tests {
         tokio::time::advance(Duration::from_secs(30)).await;
         let result = answered(&broker, &mut events, None, request, refused()).await;
         assert_eq!(result, Err("no".into()));
+        // Nor can forms follow each other without end.
+        tokio::time::advance(WINDOW).await;
+        for is_allowed in (0..=MAX_ASKED).map(|index| index < MAX_ASKED) {
+            let asking = broker
+                .ask(&"s".into(), None, form, false, async { false })
+                .await;
+            assert_eq!(asking == limited, !is_allowed);
+        }
     }
 
     #[tokio::test]
@@ -577,6 +603,7 @@ mod tests {
         let request = (ELICITATION, &params);
         let by_server = broker.ask(&id, None, request, false, async {
             tokio::task::yield_now().await;
+            true
         });
         assert_eq!(by_server.await, Err(CANCELLED_BY_SERVER.into()));
         let asking = broker.ask(&id, None, request, false, pending());
