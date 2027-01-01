@@ -10,7 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::thread;
 
 /// Deeply nested input recurses in the parsers and in the layout.
-const STACK_SIZE: usize = 64 * 1024 * 1024;
+pub const STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// Runs a job that converts formulas or compiles, on a thread with enough stack,
 /// and frees what Typst remembers of it. `None` if it panicked.

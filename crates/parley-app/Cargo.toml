@@ -22,6 +22,7 @@ parley-core.workspace = true
 parley-pdf.workspace = true
 parley-platform.workspace = true
 parley-providers.workspace = true
+parley-typst.workspace = true
 async-stream.workspace = true
 dark-light.workspace = true
 futures.workspace = true

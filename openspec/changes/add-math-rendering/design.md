@@ -68,7 +68,7 @@ No model text becomes Typst source except the checked formula through `eval`, as
 - **Display math** becomes `![formula](parley-math:<n>)` alone in its paragraph, with the prefix of the quotes and list items it is in. Inside a heading, a table or emphasis it is treated as inline math.
 - **Inline math** becomes its Unicode approximation, escaped and in italics, or its source as inline code.
 - **Hold-back**: text from an unresolved opener on is not emitted. For a display formula it is shown below the reply as a muted source preview. For an inline one it is held until the line ends or 64 bytes came, so prices do not stall the text.
-- Property test: for texts without an inline formula longer than that, every prefix gives Markdown that the longer text's Markdown starts with.
+- Property test: for texts without an inline formula longer than that or one in emphasis, every prefix gives Markdown that the longer text's Markdown starts with.
 - The raw text is unchanged: Copy, Save as Markdown and the exports keep the LaTeX.
 
 ### Inline approximation (`parley-core::math::unicode::approximate(src) -> Option<String>`, pure)

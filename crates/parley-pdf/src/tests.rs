@@ -281,8 +281,9 @@ fn text_is_not_code() {
     for role in [Role::User, Role::Assistant] {
         let mut message = message(role, nasty);
         if role == Role::Assistant {
-            // Markdown for the same text.
-            let is_special = |c: char| c.is_ascii_punctuation();
+            // Markdown for the same text. An escaped bracket would start a formula.
+            let is_special =
+                |c: char| c.is_ascii_punctuation() && !matches!(c, '(' | ')' | '[' | ']');
             let escape = |c: char| {
                 if is_special(c) {
                     format!("\\{c}")
