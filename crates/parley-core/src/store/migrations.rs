@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_init.sql"),
     include_str!("migrations/0002_model_selection.sql"),
     include_str!("migrations/0003_search.sql"),
+    include_str!("migrations/0004_mcp.sql"),
 ];
 
 /// Refuses a database with a newer schema, which stays unchanged.
@@ -98,6 +99,14 @@ mod tests {
             "SELECT count(*) = 1 FROM search_index JOIN search_texts t ON t.id = search_index.rowid
              WHERE search_index MATCH 'ind' AND t.message_id = 'm3'",
         ),
+        (
+            "INSERT INTO sessions VALUES
+                 ('s4', NULL, 1, 2, NULL, NULL, NULL, NULL, NULL, '{\"servers\":{\"a\":false}}');
+             INSERT INTO mcp_tool_cache VALUES ('a', 7, '{}');",
+            "SELECT count(*) = 1 FROM sessions s JOIN mcp_tool_cache c ON c.server_id = 'a'
+             WHERE s.id = 's4' AND s.tools ->> '$.servers.a' = 0 AND c.fetched_at = 7
+                 AND (SELECT count(*) FROM sessions WHERE id <> 's4' AND tools IS NOT NULL) = 0",
+        ),
     ];
 
     fn schema(conn: &Connection) -> Vec<(String, String)> {
@@ -131,6 +140,7 @@ mod tests {
             "message_attachments",
             "message_attachments_attachment",
             "model_cache",
+            "mcp_tool_cache",
             "search_index",
             "search_rows",
         ] {

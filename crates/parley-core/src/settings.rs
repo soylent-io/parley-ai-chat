@@ -10,8 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::endpoint::{self, Endpoint, EndpointId};
+use crate::endpoint::{Endpoint, EndpointId};
 use crate::llm::Params;
+use crate::mcp::McpServer;
 
 /// Non-secret user settings. Missing keys take their default; unknown keys are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,10 +54,15 @@ pub struct Settings {
     )]
     pub tools: ToolSettings,
     #[serde(
-        deserialize_with = "endpoint::lenient_list",
+        deserialize_with = "lenient_list",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub endpoints: Vec<Endpoint>,
+    #[serde(
+        deserialize_with = "lenient_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub mcp_servers: Vec<McpServer>,
 }
 
 impl Default for Settings {
@@ -72,6 +78,7 @@ impl Default for Settings {
             downloads: DownloadSettings::default(),
             tools: ToolSettings::default(),
             endpoints: Vec::new(),
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -207,8 +214,49 @@ where
 }
 
 /// [`lenient`] for a switch that is on by default.
-fn lenient_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+pub(crate) fn lenient_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(lenient::<_, Option<bool>>(d)?.unwrap_or(true))
+}
+
+/// Skips entries that cannot be read instead of failing the file.
+fn lenient_list<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let entries: Vec<toml::Value> = lenient(d)?;
+    let usable = entries
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let usable = entry.try_into().ok();
+            if usable.is_none() {
+                // Not the error: it quotes values, perhaps a misplaced key.
+                tracing::warn!(
+                    index,
+                    kind = std::any::type_name::<T>(),
+                    "ignoring an unusable entry"
+                );
+            }
+            usable
+        });
+    Ok(usable.collect())
+}
+
+/// Entries of this list that [`lenient_list`] skips, e.g. of a newer version, unless
+/// one with the same id is saved.
+fn unusable<T: serde::de::DeserializeOwned>(
+    file: &toml::Table,
+    list: &str,
+    is_saved: impl Fn(&str) -> bool,
+) -> Vec<toml::Value> {
+    let entries = file.get(list).and_then(toml::Value::as_array);
+    let unusable = |entry: &&toml::Value| {
+        let id = entry.get("id").and_then(toml::Value::as_str);
+        !id.is_some_and(&is_saved) && (*entry).clone().try_into::<T>().is_err()
+    };
+    let entries = entries.into_iter().flatten();
+    entries.filter(unusable).cloned().collect()
 }
 
 fn lenient_calls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -259,6 +307,10 @@ fn set_number(table: &mut dyn toml_edit::TableLike, key: &str, number: Option<f3
         }
     }
 }
+
+const ENDPOINTS: &str = "endpoints";
+const MCP_SERVERS: &str = "mcp_servers";
+const LISTS: [&str; 2] = [ENDPOINTS, MCP_SERVERS];
 
 /// Loads and saves [`Settings`] at a fixed path.
 #[derive(Debug, Clone)]
@@ -330,31 +382,46 @@ impl SettingsStore {
     }
 
     /// Replaces the file with the settings. A file that was unusable when loaded,
-    /// or is broken now, is set aside first. Endpoints that cannot be used stay.
+    /// or is broken now, is set aside first. Endpoints and MCP servers that cannot be
+    /// used stay.
     pub fn save(&self, settings: &Settings) -> io::Result<()> {
         let current = self.read_document();
         let set_aside = match &current {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => true,
             _ if self.set_aside_pending.load(Ordering::Relaxed) => true,
-            // It may have endpoints that must stay.
+            // It may have entries that must stay.
             Err(_) => return current.map(drop),
             // `[endpoints]` instead of `[[endpoints]]`.
-            Ok(file) => file
-                .get("endpoints")
-                .is_some_and(|e| !e.is_array_of_tables() && !e.is_array()),
+            Ok(file) => LISTS.iter().any(|list| {
+                file.get(list)
+                    .is_some_and(|e| !e.is_array_of_tables() && !e.is_array())
+            }),
         };
         let current: Option<toml::Table> = current.ok().and_then(|f| f.to_string().parse().ok());
-        let unusable = current.map(|file| endpoint::unusable(&file, &settings.endpoints));
-        let text = match unusable.filter(|endpoints| !endpoints.is_empty()) {
-            None => toml::to_string_pretty(settings),
-            Some(unusable) => toml::Table::try_from(settings).and_then(|mut file| {
-                let usable = file.remove("endpoints");
-                let usable = usable.and_then(|list| list.try_into().ok());
-                let mut endpoints: Vec<toml::Value> = usable.unwrap_or_default();
-                endpoints.extend(unusable);
-                file.insert("endpoints".to_owned(), endpoints.into());
+        let unusable = current.map_or_default(|file| {
+            let endpoints = unusable::<Endpoint>(&file, ENDPOINTS, |id| {
+                settings.endpoints.iter().any(|e| e.id.as_str() == id)
+            });
+            let servers = unusable::<McpServer>(&file, MCP_SERVERS, |id| {
+                settings.mcp_servers.iter().any(|s| s.id.as_str() == id)
+            });
+            vec![(ENDPOINTS, endpoints), (MCP_SERVERS, servers)]
+        });
+        let text = if unusable.iter().all(|(_, entries)| entries.is_empty()) {
+            toml::to_string_pretty(settings)
+        } else {
+            toml::Table::try_from(settings).and_then(|mut file| {
+                for (list, unusable) in unusable {
+                    let usable = file.remove(list);
+                    let usable = usable.and_then(|list| list.try_into().ok());
+                    let mut entries: Vec<toml::Value> = usable.unwrap_or_default();
+                    entries.extend(unusable);
+                    if !entries.is_empty() {
+                        file.insert(list.to_owned(), entries.into());
+                    }
+                }
                 toml::to_string_pretty(&file)
-            }),
+            })
         };
         let text = text.map_err(io::Error::other)?;
         self.write(&text, set_aside)?;
@@ -741,8 +808,8 @@ mod tests {
             settings.save_endpoint(Endpoint {
                 id: id.into(),
                 name: "Groq".into(),
-                protocol: endpoint::Protocol::OpenAiCompatible,
-                preset: endpoint::PresetId::Groq,
+                protocol: crate::endpoint::Protocol::OpenAiCompatible,
+                preset: crate::endpoint::PresetId::Groq,
                 base_url: "https://api.groq.com/openai/v1/".into(),
                 default_model: None,
                 needs_key: true,
@@ -808,6 +875,33 @@ mod tests {
         store.save(&settings).unwrap();
         settings.downloads.folder = None;
         assert_eq!(store.load(), settings);
+    }
+
+    #[test]
+    fn unusable_mcp_server_is_skipped_and_kept() {
+        let (_dir, store) = store();
+        let server = |id, kind| {
+            format!(
+                "[[mcp_servers]]\nid = \"{id}\"\nname = \"S\"\n\
+                 transport = {{ type = \"{kind}\", url = \"https://a\" }}\n"
+            )
+        };
+        write_raw(&store, &(server("a", "http") + &server("b", "future")));
+        let mut settings = store.load();
+        assert_eq!(settings.mcp_servers.len(), 1);
+        settings.mcp_servers.clear();
+        for _ in 0..2 {
+            store.save(&settings).unwrap();
+            let text = std::fs::read_to_string(store.path()).unwrap();
+            assert_eq!(text.matches("mcp_servers").count(), 2, "{text}");
+            assert!(text.contains("future") && !text.contains("endpoints"));
+        }
+
+        write_raw(&store, "[mcp_servers]\nid = \"a\"\n");
+        assert_eq!(store.load(), Settings::default());
+        store.save(&Settings::default()).unwrap();
+        let dir = store.path().parent().unwrap();
+        assert!(files(dir).iter().any(|name| name.contains(".corrupt-")));
     }
 
     #[test]

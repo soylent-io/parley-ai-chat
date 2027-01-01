@@ -12,6 +12,7 @@ pub mod launch;
 pub mod llm;
 pub mod markdown;
 pub mod math;
+pub mod mcp;
 pub mod model_list;
 pub mod os;
 mod redacted;

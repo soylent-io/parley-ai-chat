@@ -7,6 +7,7 @@ use super::*;
 use crate::clock::FakeClock;
 use crate::domain::{AttachmentKind, MessagePart};
 use crate::llm::{Capabilities, ModelInfo, Params, ReasoningEffort};
+use crate::mcp::{McpServer, McpTool, Transport};
 use crate::store::AttachmentSource;
 
 struct Fixture {
@@ -143,6 +144,7 @@ fn restart_keeps_chats() {
             max_tokens: Some(100),
             reasoning: Some(ReasoningEffort::High),
         },
+        ..SessionSettings::default()
     };
     let session = f.store.create_session(settings.clone()).unwrap();
     assert_eq!(f.store.session(session.id).unwrap(), session);
@@ -237,6 +239,59 @@ fn model_lists_are_cached_per_endpoint() {
     f.store.delete_model_list(&a).unwrap();
     f.store.delete_model_list(&a).unwrap();
     assert_eq!(f.store.model_lists().unwrap(), []);
+}
+
+#[test]
+fn tool_caches_are_kept_per_server() {
+    let f = Fixture::new();
+    let cache = |tool: &str| ToolCache {
+        identity: "i".into(),
+        server_name: "files".into(),
+        server_version: "1".into(),
+        tools: vec![McpTool {
+            name: tool.into(),
+            description: String::new(),
+            input_schema: serde_json::json!({"type": "object"}),
+            read_only: Some(true),
+            destructive: None,
+        }],
+    };
+    let (a, b) = (ServerId::from("a"), ServerId::from("b"));
+    f.store.save_tool_cache(&a, &cache("old")).unwrap();
+    f.store.save_tool_cache(&a, &cache("new")).unwrap();
+    f.store.save_tool_cache(&b, &cache("other")).unwrap();
+    let f = f.reopen();
+    let expected = [(a.clone(), cache("new")), (b.clone(), cache("other"))];
+    assert_eq!(f.store.tool_caches().unwrap(), expected);
+
+    let broken = "UPDATE mcp_tool_cache SET tools = '[1]' WHERE server_id = 'b'";
+    f.store.conn.execute(broken, []).unwrap();
+    f.store.delete_tool_cache(&a).unwrap();
+    assert_eq!(f.store.tool_caches().unwrap(), []);
+}
+
+#[test]
+fn a_session_keeps_its_choice_of_tools() {
+    let f = Fixture::new();
+    let server = McpServer::new(
+        "Files",
+        Transport::Http {
+            url: "http://localhost".into(),
+            headers: vec![],
+        },
+    );
+    let mut settings = SessionSettings::default();
+    settings.tools.set_server(&server, false);
+    let created = f.store.create_session(settings.clone()).unwrap().id;
+    assert_eq!(f.store.session(created).unwrap().settings, settings);
+    settings.tools.set_tool(&server, "read", false);
+    f.store.update_session_settings(created, &settings).unwrap();
+    assert_eq!(f.store.session(created).unwrap().settings, settings);
+
+    let broken = "UPDATE sessions SET tools = '[1]'";
+    f.store.conn.execute(broken, []).unwrap();
+    let defaults = SessionSettings::default();
+    assert_eq!(f.store.session(created).unwrap().settings, defaults);
 }
 
 #[test]

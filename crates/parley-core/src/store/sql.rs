@@ -10,6 +10,7 @@ use crate::domain::{
     AttachmentId, AttachmentKind, MessageId, MessagePart, MessageStatus, Role, SessionId,
 };
 use crate::llm::Params;
+use crate::mcp::ToolOverrides;
 
 fn invalid(what: impl Into<String>) -> FromSqlError {
     FromSqlError::Other(what.into().into())
@@ -102,6 +103,18 @@ pub(super) fn params_column(params: &Params) -> rusqlite::Result<Option<String>>
 
 /// Unreadable parameters are unset: the chat matters more.
 pub(super) fn params_from(column: Option<String>) -> Params {
+    column
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+/// The `tools` column of a session; `NULL` if it uses the defaults.
+pub(super) fn tools_column(tools: &ToolOverrides) -> rusqlite::Result<Option<String>> {
+    (!tools.is_empty()).then(|| to_json(tools)).transpose()
+}
+
+/// Unreadable ones are as the defaults.
+pub(super) fn tools_from(column: Option<String>) -> ToolOverrides {
     column
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default()
