@@ -15,9 +15,9 @@
 
 ## 3. UI
 
-- [ ] 3.1 Add the "Add context" picker (servers, resources with filter, templates form with debounced completion, start of stopped servers via command confirmation, chips with server and URI and preview); verify `update()` tests per scenario in `specs/mcp-resources-prompts/spec.md` and `iced_test` views for list and template form
-- [ ] 3.2 Show resource chips in history with source and "(removed)" for deleted servers; verify `iced_test` tests
-- [ ] 3.3 Add Attach and Open for resources on tool cards (read for links, stored content for embedded, `Opener` for http/https, preview otherwise); verify `update()` tests with a fake `Opener`
-- [ ] 3.4 Add the `/` prompt menu (first character of empty composer, filter, stopped-server rows, Esc) and the argument form with completion; verify `update()` and `iced_test` tests
-- [ ] 3.5 Add the prompt review sheet with Insert (composer + chips) and Insert messages (stored with `source`, reply only when the last is a user message); verify `update()` tests with a fake protocol for all three result shapes
-- [ ] 3.6 Document resources, templates, prompts and the snapshot rule in `docs/mcp.md`; verify against the running app with the test server
+- [x] 3.1 Add the "Add context" picker (servers, resources with filter, templates form with debounced completion, start of stopped servers via command confirmation, chips with server and URI and preview); verify `update()` tests per scenario in `specs/mcp-resources-prompts/spec.md` and `iced_test` views for list and template form
+- [x] 3.2 Show resource chips in history with source and "(removed)" for deleted servers; verify `iced_test` tests
+- [x] 3.3 Add Attach and Open for resources on tool cards (read for links, stored content for embedded, `Opener` for http/https, preview otherwise); verify `update()` tests with a fake `Opener`
+- [x] 3.4 Add the `/` prompt menu (first character of empty composer, filter, stopped-server rows, Esc) and the argument form with completion; verify `update()` and `iced_test` tests
+- [x] 3.5 Add the prompt review sheet with Insert (composer + chips) and Insert messages (stored with `source`, reply only when the last is a user message); verify `update()` tests with a fake protocol for all three result shapes
+- [ ] 3.6 Document resources, templates, prompts and the snapshot rule in `docs/mcp.md`; verify against the running app with the test server (written; the views were checked as rendered images in tests, the check in the running app is open)

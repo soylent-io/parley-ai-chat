@@ -118,7 +118,11 @@ fn message_list<'a>(
             .on_press(Message::Chat(Action::JumpToLatest))
     });
     let menu = chat.menu(open).map(prompt_menu::view);
-    let menu = menu.map(|menu| container(menu).width(Length::Fill.max(MAX_WIDTH)));
+    // As wide as the composer.
+    let menu = menu.map(|menu| {
+        container(container(menu).width(Length::Fill.max(MAX_WIDTH)))
+            .padding(iced::Padding::default().horizontal(STYLE.padding - STYLE.spacing))
+    });
     let over_list = (jump.is_some() || notices.is_some() || menu.is_some()).then(|| {
         at_bottom(
             column![jump, notices, menu]
