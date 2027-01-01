@@ -591,6 +591,7 @@ impl Mcp {
             tasks
         };
         join_all(tasks).await;
+        self.0.sign_ins.renewed().await;
     }
 }
 

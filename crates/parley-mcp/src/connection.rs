@@ -59,12 +59,13 @@ const MAX_PAGES: usize = 10;
 /// Until Parley can ask the user for it.
 const NEEDS_INPUT: &str = "This server needs input Parley cannot provide yet";
 /// For errors after which nobody knows.
-type HttpError = StreamableHttpError<reqwest::Error>;
-
 const MAY_HAVE_RUN: &str = "The tool may have run.";
 /// Of a server whose headers are not accepted.
 const AUTH_REQUIRED: &str = "Authentication required";
 const SIGN_IN_REQUIRED: &str = "Sign-in required";
+
+type HttpError = StreamableHttpError<reqwest::Error>;
+type Auth = Arc<tokio::sync::Mutex<AuthorizationManager>>;
 
 /// Why a server does not run; the text is for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,22 +369,10 @@ impl Connection {
                 }
             }
             Transport::Http { url, headers, .. } => {
-                let (http, config) = http(url, headers, &secrets)?;
-                let manager = match &sign_in {
-                    Some(slot) => signed_in(server, slot).await?,
-                    None => None,
-                };
-                let (service, auth) = if let Some(manager) = manager {
-                    let http = AuthClient::new(http, manager);
-                    let auth = http.auth_manager.clone();
-                    let transport = StreamableHttpClientTransport::with_client(http, config);
-                    (serve(client.clone(), transport, mode).await, Some(auth))
-                } else {
-                    let transport = StreamableHttpClientTransport::with_client(http, config);
-                    (serve(client.clone(), transport, mode).await, None)
-                };
-                let service = service.map_err(|error| Refused::Serving(Box::new(error)))?;
-                Ok((None, service, auth))
+                let http = http(url, headers, &secrets)?;
+                let sign_in = sign_in.as_ref();
+                let opened = serve_http(client.clone(), server, http, sign_in, mode).await?;
+                Ok((None, opened.0, opened.1))
             }
         };
         let is_local = matches!(server.transport, Transport::Stdio { .. });
@@ -409,24 +398,26 @@ impl Connection {
                 refused.unwrap_or_else(|| Failure::passing(short(&hidden.redact(&reason(&error)))))
             }
         })?;
-        let caller = Caller {
+        let caller = Arc::new(Caller {
             peer: service.peer().clone(),
             hidden,
             auth,
             server: server.id.clone(),
             lists: client.lists.clone(),
             was_closed: AtomicBool::new(false),
-        };
+        });
         // Its old answers would look like the current ones.
-        let uncached = ClientCacheConfig::disabled();
-        caller.peer.set_response_cache_config(uncached).await;
+        let cache = caller
+            .peer
+            .set_response_cache_config(ClientCacheConfig::disabled());
+        cache.await;
         let ended = CancellationToken::new();
         let on_end = ended.clone().drop_guard();
         let info = caller.peer.peer_info();
         let is_older = info.is_some_and(|info| info.protocol_version.has_initialize());
-        let listener = tokio::spawn(listen(caller.peer.clone(), client.clone()));
+        let listener = tokio::spawn(listen(caller.clone(), client.clone()));
         Ok(Self {
-            caller: Arc::new(caller),
+            caller,
             identity: server.identity(),
             tools_changed: client.tools_changed,
             close: Some(service.cancellation_token()),
@@ -453,6 +444,8 @@ impl Link for Connection {
         let info = peer.peer_info();
         let offers_tools = info.as_ref().is_none_or(|i| i.capabilities.tools.is_some());
         let listed = if offers_tools {
+            // If that fails, so does the request.
+            let _ = self.caller.renewed().await;
             peer.list_all_tools().await.map_err(|error| {
                 let hidden = &self.caller.hidden;
                 hidden.refused(&error).unwrap_or_else(|| {
@@ -522,7 +515,8 @@ impl Drop for Connection {
 }
 
 /// Newer servers tell of changed lists only if asked.
-async fn listen(peer: Peer<RoleClient>, client: Client) {
+async fn listen(caller: Arc<Caller>, client: Client) {
+    let peer = &caller.peer;
     let Some(info) = peer
         .peer_info()
         .filter(|i| !i.protocol_version.has_initialize())
@@ -539,6 +533,8 @@ async fn listen(peer: Peer<RoleClient>, client: Client) {
         return;
     }
     loop {
+        // If that fails, so does the request.
+        let _ = caller.renewed().await;
         match peer.listen(filter.clone()).await {
             Ok(mut changes) => {
                 // What changed before is not told.
@@ -594,6 +590,31 @@ where
     E: Error + Send + Sync + 'static,
 {
     client.serve_with_lifecycle(transport, mode).await
+}
+
+/// With what renews the tokens, if the user is signed in.
+async fn serve_http(
+    client: Client,
+    server: &McpServer,
+    (http, config): (reqwest::Client, StreamableHttpClientTransportConfig),
+    sign_in: Option<&Arc<Slot>>,
+    mode: ClientLifecycleMode,
+) -> Result<(Service, Option<Auth>), Refused> {
+    let manager = match sign_in {
+        Some(slot) => signed_in(server, slot).await?,
+        None => None,
+    };
+    let (service, auth) = if let Some(manager) = manager {
+        let http = AuthClient::new(http, manager);
+        let auth = http.auth_manager.clone();
+        let transport = StreamableHttpClientTransport::with_client(http, config);
+        (serve(client, transport, mode).await, Some(auth))
+    } else {
+        let transport = StreamableHttpClientTransport::with_client(http, config);
+        (serve(client, transport, mode).await, None)
+    };
+    let service = service.map_err(|error| Refused::Serving(Box::new(error)))?;
+    Ok((service, auth))
 }
 
 /// The command as it is to be run.
@@ -795,7 +816,7 @@ struct Caller {
     peer: Peer<RoleClient>,
     hidden: Hidden,
     /// If the user is signed in.
-    auth: Option<Arc<tokio::sync::Mutex<AuthorizationManager>>>,
+    auth: Option<Auth>,
     server: ServerId,
     lists: Arc<Lists>,
     /// A call found out. The peer may say so only a moment later.
@@ -1064,11 +1085,13 @@ impl Caller {
     /// Renews the tokens if it is time. Before the request, which may be cancelled:
     /// then the new ones would be lost, and the old ones are void.
     async fn renewed(&self) -> Result<(), HttpError> {
-        let Some(auth) = self.auth.clone() else {
+        let Some((auth, slot)) = self.auth.as_ref().zip(self.hidden.sign_in.as_ref()) else {
             return Ok(());
         };
-        let renewed = async move { auth.lock().await.get_access_token().await };
-        match tokio::spawn(renewed).await {
+        // Who gives up while waiting for another renewal leaves nothing behind.
+        let auth = auth.clone().lock_owned().await;
+        let renewed = async move { auth.get_access_token().await };
+        match slot.renewals.spawn(renewed).await {
             // The server says then what it wants.
             Ok(Ok(_) | Err(AuthError::AuthorizationRequired)) | Err(_) => Ok(()),
             Ok(Err(error)) => Err(HttpError::Auth(error)),

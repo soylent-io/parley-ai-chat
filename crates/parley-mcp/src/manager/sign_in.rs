@@ -120,8 +120,10 @@ impl Mcp {
 
     /// Stops the server, and deletes and revokes its tokens. The error is for the user.
     pub async fn sign_out(&self, id: &ServerId) -> Result<(), String> {
+        let mut transport = None;
         if let Some(entry) = self.0.state().entry(id) {
             entry.stop();
+            transport = Some(entry.server.transport.clone());
             let challenge = entry.challenge.take();
             let pointer = challenge.and_then(|challenge| challenge.pointer());
             entry.pointer = pointer.or(entry.pointer.take());
@@ -131,6 +133,7 @@ impl Mcp {
         let (pointer, deleted) = self.forget(id).await?;
         if let Some(entry) = self.0.state().entry(id)
             && entry.pointer.is_none()
+            && Some(&entry.server.transport) == transport.as_ref()
         {
             entry.pointer = pointer;
         }

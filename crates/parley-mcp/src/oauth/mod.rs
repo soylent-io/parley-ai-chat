@@ -59,9 +59,7 @@ impl Challenge {
             }
             // Servers forget registrations.
             StreamableHttpError::Auth(AuthError::TokenRefreshFailed(text)) => {
-                // GitHub refuses with status 200, which is then not understood.
-                let github = "Failed to parse server response";
-                let codes = ["invalid_client", "unauthorized_client", github];
+                let codes = ["invalid_client", "unauthorized_client"];
                 let is_forgotten = codes.iter().any(|code| text.contains(code));
                 is_forgotten.then(Self::default)
             }

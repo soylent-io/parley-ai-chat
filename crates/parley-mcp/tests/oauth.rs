@@ -246,10 +246,7 @@ impl Servers {
             if let Some(error) = rules.refusal.filter(|_| refresh.is_some()) {
                 let text = format!("no {}", refresh.unwrap());
                 let body = json!({"error": error, "error_description": text});
-                // As GitHub does.
-                let is_odd = error == "bad_refresh_token";
-                let status = if is_odd { 200 } else { 400 };
-                return ResponseTemplate::new(status).set_body_json(body);
+                return ResponseTemplate::new(400).set_body_json(body);
             }
             rules.issued += 1;
             let access = format!("access-{}", rules.issued);
@@ -645,22 +642,17 @@ async fn stopping_a_call_does_not_lose_new_tokens() {
     servers.rules().refresh_time = Duration::from_millis(400);
     let stopped = timeout(Duration::from_millis(200), echo(&mcp)).await;
     assert!(stopped.is_err());
+    // Quit waits for them.
+    mcp.shutdown().await;
     let issued = servers.rules().issued;
-    until("stored", || {
-        let item = keychain.item().unwrap();
-        item.contains(&format!("refresh-{issued}"))
-    })
-    .await;
+    let item = keychain.item().unwrap();
+    assert!(item.contains(&format!("refresh-{issued}")));
     assert_eq!(servers.requests("/token").await.len(), before + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_that_ended_is_asked_for_again() {
-    for (refusal, is_kept) in [
-        ("invalid_grant", false),
-        ("invalid_client", true),
-        ("bad_refresh_token", true),
-    ] {
+    for (refusal, is_kept) in [("invalid_grant", false), ("invalid_client", true)] {
         let servers = Servers::start(json!({})).await;
         let (server, keychain) = (servers.server(), Arc::<Keychain>::default());
         let mcp = signed_in(&servers, &server, &keychain).await;
@@ -689,8 +681,14 @@ async fn passing_trouble_keeps_the_sign_in() {
     let mcp = signed_in(&servers, &server, &keychain).await;
     let item = keychain.item();
     servers.web.reset().await;
+    Mock::given(path("/token"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("<html>Busy</html>"))
+        .mount(&servers.web)
+        .await;
     servers.rules().valid.clear();
-    let error = format!("{:?}", echo(&mcp).await.unwrap_err());
+    let error = echo(&mcp).await;
+    assert_ne!(error, sign_in_required(&server));
+    let error = format!("{:?}", error.unwrap_err());
     assert!(!error.contains("may have run"), "{error}");
     mcp.shutdown().await;
     let mcp = start(&server, &keychain);

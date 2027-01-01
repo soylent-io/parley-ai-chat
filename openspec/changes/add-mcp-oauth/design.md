@@ -48,7 +48,7 @@ Keychain account `mcp-oauth:<server-id>`: JSON with the URL, the client secret, 
 Tokens never appear in logs or errors: `Redacted`, logs of `rmcp::transport` are always off (`auth` logs codes at debug level, `worker` what the authorization server says at error level; our own `mcp` logs tell of failures), and texts of servers go through a redaction that knows the tokens of this run.
 
 ### Refresh and re-auth
-- `AuthClient` refreshes before expiry and after a 401 with a challenge. After one without a challenge the user signs in. A rejected refresh (`invalid_grant`) clears the credentials; `invalid_client` (many servers forget registrations) also asks for a sign-in. Other failures are passing.
+- `AuthClient` refreshes before expiry and after a 401 with a challenge. After one without a challenge the user signs in. A rejected refresh (`invalid_grant`) clears the credentials; `invalid_client` (many servers forget registrations) also asks for a sign-in. Other failures are passing. That includes GitHub's refusal with status 200 (`bad_refresh_token`): `rmcp` reports it like an error page of a server in trouble, so the user has to sign out and in.
 - If no metadata is found for stored credentials, the connection fails for now and the credentials stay.
 - `ToolError::SignInRequired` for a 401 during a call → the call is held: the card shows "Sign in to <server>" with **Sign in** / **Skip**. After a successful sign-in, also one started in Settings, the call runs; Skip or a failed or cancelled sign-in returns `is_error` "Sign-in required for <server>", with the reason if it failed. The held call did not run, so for Stop it is like one that waits for approval (change 17).
 - 403 `insufficient_scope` → the same prompt, requesting the union of granted and challenged scopes. At most 2 sign-ins per call, then the error result.
@@ -77,7 +77,7 @@ Disconnects the server, clears the keychain item and revokes the refresh token w
 - [Random port plus CIMD exact redirect matching] → the CIMD document lists `http://127.0.0.1/callback`; RFC 8252 port flexibility is required of the AS; to be checked with real servers once a document is hosted.
 - [`chrono` advisory via `oauth2`] → tracked by change 2's `cargo audit`; accepted until `rmcp` drops it.
 - [Connecting needs the metadata of the authorization server, also while the token is valid] → a failure is passing and tried again.
-- [OAuth requests use the system proxy also for local servers, unlike the MCP connection] → `rmcp` cannot be told otherwise without losing its address checks; `NO_PROXY` as usual, documented.
+- [OAuth requests use the system proxy also for local servers, unlike the MCP connection] → changing that needs an own HTTP client with its own address checks, and `rmcp` then refuses private addresses in metadata; `NO_PROXY` as usual, documented.
 - [A server of a company whose public-looking host name leads to a private address] → `rmcp` refuses such addresses in OAuth requests; documented.
 
 ## Open Questions

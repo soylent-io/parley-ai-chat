@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use parley_core::Redacted;
 use parley_core::mcp::{McpServer, ServerId};
@@ -10,12 +11,16 @@ use rmcp::transport::auth::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio_util::task::TaskTracker;
 
 use crate::secrets::{SecretSource, redacted};
 
 /// Of values to hide. Tokens change about once per hour.
 const MAX_HIDDEN: usize = 64;
 const IS_OVER: &str = "The sign-in was replaced or ended";
+
+/// For new tokens that are on their way.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a sign-in gave.
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,6 +87,7 @@ fn tokens(credentials: &StoredCredentials) -> Value {
 pub(crate) struct SignIns {
     source: Arc<dyn SecretSource>,
     slots: Mutex<HashMap<ServerId, Arc<Slot>>>,
+    renewals: TaskTracker,
 }
 
 impl SignIns {
@@ -89,7 +95,14 @@ impl SignIns {
         Self {
             source,
             slots: Mutex::default(),
+            renewals: TaskTracker::new(),
         }
+    }
+
+    /// Waits for [`Slot::renewals`], so that Quit does not lose new tokens.
+    pub async fn renewed(&self) {
+        self.renewals.close();
+        let _ = tokio::time::timeout(QUIT_TIMEOUT, self.renewals.wait()).await;
     }
 
     pub fn source(&self) -> &dyn SecretSource {
@@ -115,6 +128,7 @@ impl SignIns {
             Arc::new(Slot {
                 id: id.clone(),
                 source: self.source.clone(),
+                renewals: self.renewals.clone(),
                 stored: tokio::sync::Mutex::default(),
                 refresh: Arc::default(),
                 known: Mutex::default(),
@@ -132,6 +146,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct Slot {
     id: ServerId,
     source: Arc<dyn SecretSource>,
+    /// What gets new tokens.
+    pub renewals: TaskTracker,
     /// Locked while the keychain is used, so that changes get there in their order.
     stored: tokio::sync::Mutex<Stored>,
     /// Held during a refresh.
@@ -221,6 +237,9 @@ impl Slot {
             .as_ref()
             .is_some_and(|item| !item.is_for(server))
         {
+            if let Some(item) = stored.item.take() {
+                tokio::spawn(super::revoke(item));
+            }
             stored.change(None);
             self.note(None);
             if let Err(error) = self.save(None).await {
