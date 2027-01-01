@@ -1563,18 +1563,12 @@ impl App {
                 let listed = self.models.known(&step.endpoint().id, step.model());
                 let (services, store) = (self.services.clone(), store.clone());
                 let stream = chat::stream_reply(*step, listed, services, store);
-                let (task, handle) = Task::stream(stream).abortable();
-                let id = self.in_flight.insert(handle);
-                self.chat.working_as(session, id);
-                task
+                self.start_work(session, Task::stream(stream))
             }
             chat::Effect::RunTool(run) => {
                 let session = run.session;
                 let task = chat::run_tool(*run, self.services.tools.clone(), store.clone());
-                let (task, handle) = task.abortable();
-                let id = self.in_flight.insert(handle);
-                self.chat.working_as(session, id);
-                task
+                self.start_work(session, task)
             }
             chat::Effect::EndStream(id) => {
                 if let Some(handle) = self.in_flight.remove(id) {
@@ -1588,6 +1582,14 @@ impl App {
             },
             effect => chat::perform(effect, store, &self.services, &self.models),
         }
+    }
+
+    /// For the session's turn, which can abort it.
+    fn start_work(&mut self, session: SessionId, task: Task<Message>) -> Task<Message> {
+        let (task, handle) = task.abortable();
+        let id = self.in_flight.insert(handle);
+        self.chat.working_as(session, id);
+        task
     }
 
     pub fn subscription(&self) -> Subscription<Message> {

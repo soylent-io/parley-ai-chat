@@ -201,7 +201,7 @@ pub(crate) fn known_capabilities(preset: PresetId, model: &str) -> Capabilities 
             // Such servers do not say what a model accepts; they reject what it
             // does not.
             images: preset == PresetId::Custom,
-            tools: preset != PresetId::Groq || !groq_lacks_tools(model),
+            tools: !(preset == PresetId::Groq && groq_lacks_tools(model)),
             ..Capabilities::default()
         };
     };

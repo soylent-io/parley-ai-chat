@@ -143,6 +143,12 @@ fn with_endpoints(ids: &[&str]) -> Settings {
 #[derive(Default)]
 struct TestClock(AtomicI64);
 
+impl TestClock {
+    fn advance(&self, by: UnixMillis) {
+        self.0.fetch_add(by, Ordering::Relaxed);
+    }
+}
+
 impl Clock for TestClock {
     fn now(&self) -> UnixMillis {
         SystemClock.now() + self.0.load(Ordering::Relaxed)

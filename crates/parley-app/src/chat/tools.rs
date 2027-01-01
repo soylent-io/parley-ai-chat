@@ -15,11 +15,9 @@ use parley_core::domain::{
 use parley_core::settings::Settings;
 use parley_core::store::{NewTurn, Store};
 use parley_core::tools::{Approval, ToolContent, ToolDef, ToolRegistry};
-use serde_json::Value;
 
 use super::{ActiveReply, Chat, Effect, Event, OpenChat, State, Turn};
 use crate::app::Message;
-use crate::background::WorkId;
 
 /// Right after a card starts to ask, a click was meant for what was there before:
 /// perhaps the second one of a double click on the card above.
@@ -35,8 +33,6 @@ pub(super) struct Calling {
     pub results: ChatMessage,
     /// When the current call began to ask or to run.
     since: UnixMillis,
-    /// Runs the current call.
-    pub work: Option<WorkId>,
 }
 
 impl Calling {
@@ -46,7 +42,6 @@ impl Calling {
             history,
             results: results(reply.session_id, vec![], now),
             since: now,
-            work: None,
         }
     }
 }
@@ -103,15 +98,7 @@ pub struct Card<'a> {
     pub id: &'a str,
     /// From the registry if it knows the tool.
     pub name: String,
-    pub arguments: Option<Arguments<'a>>,
     pub state: CardState<'a>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Arguments<'a> {
-    Valid(&'a Value),
-    /// As they came.
-    Invalid(&'a str),
 }
 
 #[derive(Debug, PartialEq)]
@@ -172,31 +159,20 @@ impl Chat {
             tool.map_or(name, |tool| &tool.display_name).to_owned()
         };
         let mut cards: Vec<_> = message
-            .parts
-            .iter()
-            .filter_map(|part| {
-                let MessagePart::ToolUse {
-                    id,
-                    name,
-                    input,
-                    invalid_input,
-                    ..
-                } = part
-                else {
-                    return None;
+            .tool_calls()
+            .map(|call| {
+                let result = results.and_then(|results| results.tool_result(call.id));
+                let state = match result {
+                    Some(result) => CardState::Ended(result.outcome, result.content),
+                    None => active
+                        .and_then(|active| self.state_now(active, message.id, call.id))
+                        .unwrap_or(CardState::NotRun),
                 };
-                let arguments = match invalid_input {
-                    Some(raw) => Arguments::Invalid(raw),
-                    None => Arguments::Valid(input),
-                };
-                let ended = results.and_then(|results| ended(results, id));
-                let state = ended.or_else(|| self.state_now(active?, message.id, id));
-                Some(Card {
-                    id,
-                    name: shown_name(name),
-                    arguments: Some(arguments),
-                    state: state.unwrap_or(CardState::NotRun),
-                })
+                Card {
+                    id: call.id,
+                    name: shown_name(call.name),
+                    state,
+                }
             })
             .collect();
         if let Some(ActiveReply {
@@ -210,7 +186,6 @@ impl Chat {
             cards.extend(streaming.announced.iter().map(|(id, name)| Card {
                 id,
                 name: shown_name(name),
-                arguments: None,
                 state: CardState::Writing,
             }));
         }
@@ -262,14 +237,13 @@ impl Chat {
         if calling.reply != reply || (0..TOO_EARLY).contains(&(now - calling.since)) {
             return vec![];
         }
-        let name = active.calls.asking().map(|call| call.name.clone());
         let Some(progress) = active.calls.decide(call, decision, &tools) else {
             return vec![];
         };
-        if let Some(name) = name
+        if let Next::Run(call) = &progress.next
             && decision == Decision::AlwaysAllow
         {
-            self.tools.set_approval(&name, Approval::AlwaysAllow);
+            self.tools.set_approval(&call.name, Approval::AlwaysAllow);
         }
         let mut effects = self.progressed(session, progress, vec![]);
         // The button took the focus.
@@ -320,7 +294,7 @@ impl Chat {
             return vec![];
         };
         let Progress { results, next } = progress;
-        let ended = calling.work.take().map(Effect::EndStream);
+        let ended = active.work.take().map(Effect::EndStream);
         let mut effects = Vec::from_iter(ended);
         let mut shown = None;
         if !results.is_empty() {
@@ -375,18 +349,6 @@ impl Chat {
         effects.extend(open.grown());
         effects
     }
-}
-
-fn ended<'a>(results: &'a ChatMessage, call: &str) -> Option<CardState<'a>> {
-    results.parts.iter().find_map(|part| match part {
-        MessagePart::ToolResult {
-            tool_use_id,
-            content,
-            outcome,
-            ..
-        } if tool_use_id == call => Some(CardState::Ended(*outcome, content)),
-        _ => None,
-    })
 }
 
 /// Runs the tool. Aborting the task cancels the call.

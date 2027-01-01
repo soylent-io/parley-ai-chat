@@ -41,7 +41,7 @@ pub fn build_request(
         match message.role {
             Role::User => messages.push(builder.message(message)),
             Role::Assistant => {
-                let has_calls = calls(message).next().is_some();
+                let has_calls = message.tool_calls().next().is_some();
                 if !has_calls && message.text().trim().is_empty() {
                     continue;
                 }
@@ -62,14 +62,6 @@ pub fn build_request(
         params: effective_params(&session.params, capabilities),
         tools: tools.to_vec(),
     }
-}
-
-/// Ids and names.
-fn calls(message: &Message) -> impl Iterator<Item = (&str, &str)> {
-    message.parts.iter().filter_map(|part| match part {
-        MessagePart::ToolUse { id, name, .. } => Some((id.as_str(), name.as_str())),
-        _ => None,
-    })
 }
 
 struct Builder<'a> {
@@ -133,22 +125,12 @@ impl Builder<'_> {
 
     /// The results of the calls in `message`, in their order.
     fn results(&self, message: &Message, results: Option<&Message>) -> ChatMessage {
-        let results = results.map_or(&[][..], |results| &results.parts);
-        let result = |id: &str| {
-            results.iter().find_map(|part| match part {
-                MessagePart::ToolResult {
-                    tool_use_id,
-                    content,
-                    is_error,
-                    ..
-                } if tool_use_id == id => Some((self.content(content), *is_error)),
-                _ => None,
-            })
-        };
-        let not_run = || (vec![Part::Text("Tool call was not run.".into())], true);
-        let results = calls(message).map(|(id, name)| {
-            let (content, is_error) = result(id).unwrap_or_else(not_run);
-            (id, name, content, is_error)
+        let results = message.tool_calls().map(|call| {
+            let (content, is_error) = match results.and_then(|m| m.tool_result(call.id)) {
+                Some(result) => (self.content(result.content), result.is_error),
+                None => (vec![Part::Text("Tool call was not run.".into())], true),
+            };
+            (call.id, call.name, content, is_error)
         });
         if self.as_text {
             let parts = results.flat_map(|(_, name, content, _)| as_text(name, content));

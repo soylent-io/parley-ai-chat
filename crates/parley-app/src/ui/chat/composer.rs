@@ -84,9 +84,10 @@ pub fn view<'a>(
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)
     });
-    let has_tools = !chat.tools(open.id).is_empty();
+    let lacks_tools = !chat.tools(open.id).is_empty()
+        && target.is_some_and(|target| ui_models::lacks_tools(models, target));
     let no_tools = target
-        .filter(|target| has_tools && ui_models::lacks_tools(models, *target))
+        .filter(|_| lacks_tools)
         .and_then(|target| target.model)
         .map(|model| {
             muted(format!(
@@ -122,7 +123,7 @@ pub fn view<'a>(
         slot(prompt, STYLE.spacing),
         slot(no_tools, STYLE.spacing),
         bar,
-        container(ui_models::status(models, target, has_tools))
+        container(ui_models::status(models, target, lacks_tools))
             .padding(iced::Padding::from([0.0, 2.0 * PADDING]).top(STYLE.spacing)),
     ]
     .boxed()

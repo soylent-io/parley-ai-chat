@@ -26,7 +26,7 @@ use iced::widget::text_editor;
 use iced::{Task, window};
 use jiff::ZonedDateTime;
 use parley_core::attachment::{self, PendingAttachment};
-use parley_core::chat::{self, Batch, Decision, Next, Target, ToolLoop};
+use parley_core::chat::{self, Batch, Decision, Target, ToolLoop};
 use parley_core::clock::{Clock, UnixMillis};
 use parley_core::domain::{
     Attachment, AttachmentId, Message as ChatMessage, MessageId, MessageStatus, Role, Session,
@@ -54,7 +54,7 @@ pub use highlight::{CodeTheme, HighlightCache};
 pub use message_view::MessageView;
 pub use scroll::{Position, Scroll};
 use tools::Calling;
-pub use tools::{Arguments, Card, CardPart, CardState, ToolResult, ToolRun, run_tool};
+pub use tools::{Card, CardPart, CardState, ToolResult, ToolRun, run_tool};
 
 /// How often a reply is saved while it streams.
 const SAVE_INTERVAL: Duration = Duration::from_secs(3);
@@ -263,10 +263,10 @@ struct ActiveReply {
     endpoint: Endpoint,
     model: String,
     settings: SessionSettings,
-    /// What the model is told.
-    tools: Arc<[ToolSpec]>,
     calls: ToolLoop,
     state: State,
+    /// Streams the reply or runs a tool. Set as soon as the effect is performed.
+    work: Option<WorkId>,
 }
 
 enum State {
@@ -291,22 +291,19 @@ struct Streaming {
     thinking: ThinkingTime,
     /// [`Event::SaveDue`] is on its way.
     save_scheduled: bool,
-    /// Set as soon as the effect is performed.
-    work: Option<WorkId>,
 }
 
 impl Streaming {
-    /// The reply as it stays, with the effects that end the stream and save it.
+    /// The reply as it stays, with the effect that saves it.
     fn end(
         mut self,
         status: MessageStatus,
         now: UnixMillis,
-    ) -> (ChatMessage, ThinkingTime, Vec<Effect>) {
+    ) -> (ChatMessage, ThinkingTime, Effect) {
         self.message.status = status;
         self.thinking.update(&self.message, true, now);
-        let mut effects = Vec::from_iter(self.work.map(Effect::EndStream));
-        effects.push(Effect::Save(Box::new(self.message.clone())));
-        (self.message, self.thinking, effects)
+        let save = Effect::Save(Box::new(self.message.clone()));
+        (self.message, self.thinking, save)
     }
 }
 
@@ -757,19 +754,16 @@ impl Chat {
         let open = self.open.take_if(|open| open.id == session);
         let chips = draft.or(open.map(|open| open.chips)).unwrap_or_default();
         let mut effects = Vec::from_iter(discard(&chips));
-        match self.replies.remove(&session).map(|reply| reply.state) {
-            Some(State::Streaming(streaming)) => {
-                effects.extend(streaming.work.map(Effect::EndStream));
-            }
-            Some(State::Calling(calling)) => {
-                effects.extend(calling.work.map(Effect::EndStream));
-            }
+        if let Some(active) = self.replies.remove(&session) {
+            effects.extend(active.work.map(Effect::EndStream));
             // Perhaps not stored yet.
-            Some(State::Starting {
+            if let State::Starting {
                 sent: Some(Sent::New(unsent)),
                 ..
-            }) => effects.extend(discard(&unsent.chips)),
-            _ => {}
+            } = active.state
+            {
+                effects.extend(discard(&unsent.chips));
+            }
         }
         effects
     }
@@ -786,11 +780,8 @@ impl Chat {
 
     /// Which task streams the session's reply or runs its tool.
     pub fn working_as(&mut self, session: SessionId, id: WorkId) {
-        let active = self.replies.get_mut(&session);
-        match active.map(|active| &mut active.state) {
-            Some(State::Streaming(streaming)) => streaming.work = Some(id),
-            Some(State::Calling(calling)) => calling.work = Some(id),
-            Some(State::Starting { .. }) | None => {}
+        if let Some(active) = self.replies.get_mut(&session) {
+            active.work = Some(id);
         }
     }
 
@@ -1025,16 +1016,12 @@ impl Chat {
             model: model.clone(),
         };
         let check = Check::new(target.endpoint, &model, sent_files).map(Box::new);
-        let tools = self.tools.tools(open.id);
-        let tools: Arc<[_]> = tools.iter().map(|tool| tool.spec.clone()).collect();
-        let names = tools.iter().map(|tool| tool.name.clone());
-        let calls = ToolLoop::new(names, settings.tools.max_calls_per_turn);
         reply.insert(ActiveReply {
             endpoint: target.endpoint.clone(),
             model,
             settings: resolved.clone(),
-            tools,
-            calls,
+            calls: ToolLoop::new(settings.tools.max_calls_per_turn),
+            work: None,
             state: State::Starting {
                 history: open.stored().cloned().collect(),
                 sent: turn.sent,
@@ -1235,7 +1222,6 @@ impl Chat {
             announced: Vec::new(),
             thinking: ThinkingTime::default(),
             save_scheduled: false,
-            work: None,
         });
         let mut effects = Vec::new();
         if let Some(open) = self.open_as(session) {
@@ -1260,18 +1246,21 @@ impl Chat {
     }
 
     /// Sends one request of the session's turn.
-    fn start_step(&self, session: SessionId) -> Option<Effect> {
-        let active = self.replies.get(&session)?;
+    fn start_step(&mut self, session: SessionId) -> Option<Effect> {
+        let tools = self.tools.tools(session);
+        let tools: Arc<[_]> = tools.iter().map(|tool| tool.spec.clone()).collect();
+        let active = self.replies.get_mut(&session)?;
         let State::Streaming(streaming) = &active.state else {
             return None;
         };
+        active.calls.step_started(tools.clone());
         Some(Effect::Stream(Box::new(Step {
             session,
             reply: streaming.message.id,
             endpoint: active.endpoint.clone(),
             model: active.model.clone(),
             settings: active.settings.clone(),
-            tools: active.tools.clone(),
+            tools,
             history: streaming.history.clone(),
         })))
     }
@@ -1355,24 +1344,41 @@ impl Chat {
     /// the turn; with them it goes on with another [`Self::start_step`].
     fn step_ended(&mut self, session: SessionId) -> Vec<Effect> {
         let tools = self.tools.tools(session);
-        let Some(mut active) = self.replies.remove(&session) else {
+        let Some(active) = self.replies.get_mut(&session) else {
             return vec![];
         };
-        let State::Streaming(streaming) = active.state else {
+        let State::Streaming(streaming) = &active.state else {
             return vec![];
         };
-        let progress = active.calls.step_ended(&streaming.message, &tools);
-        if progress.next == Next::End && progress.results.is_empty() {
-            active.state = State::Streaming(streaming);
-            self.replies.insert(session, active);
+        let Some(progress) = active.calls.step_ended(&streaming.message, &tools) else {
             return self.finish(session, MessageStatus::Complete);
-        }
+        };
+        let Some(ActiveReply {
+            state: State::Streaming(streaming),
+            work,
+            endpoint,
+            model,
+            settings,
+            calls,
+        }) = self.replies.remove(&session)
+        else {
+            return vec![];
+        };
         let now = self.clock.now();
         let history = streaming.history.clone();
-        let (reply, thinking, mut effects) = streaming.end(MessageStatus::Complete, now);
+        let (reply, thinking, save) = streaming.end(MessageStatus::Complete, now);
+        let mut effects = Vec::from_iter(work.map(Effect::EndStream));
+        effects.push(save);
         let mut history = Arc::unwrap_or_clone(history);
         history.push(reply.clone());
-        active.state = State::Calling(Calling::new(&reply, history, now));
+        let active = ActiveReply {
+            endpoint,
+            model,
+            settings,
+            calls,
+            state: State::Calling(Calling::new(&reply, history, now)),
+            work: None,
+        };
         self.replies.insert(session, active);
         if let Some(open) = self.open_as(session) {
             effects.extend(open.show(&reply, thinking));
@@ -1388,22 +1394,23 @@ impl Chat {
             return vec![];
         };
         let now = self.clock.now();
-        let (reply, results, mut effects) = match active.state {
+        let mut effects = Vec::from_iter(active.work.map(Effect::EndStream));
+        let (reply, results) = match active.state {
             State::Starting { .. } => return vec![],
             State::Streaming(streaming) => {
-                let (reply, thinking, effects) = streaming.end(status, now);
+                let (reply, thinking, save) = streaming.end(status, now);
+                effects.push(save);
                 let stopped = if reply.status == MessageStatus::Stopped {
                     chat::stopped_results(&reply)
                 } else {
                     vec![]
                 };
                 let results = (!stopped.is_empty()).then(|| tools::results(session, stopped, now));
-                (Some((reply, thinking)), results, effects)
+                (Some((reply, thinking)), results)
             }
             State::Calling(mut calling) => {
                 calling.results.parts.extend(active.calls.stop());
-                let effects = Vec::from_iter(calling.work.map(Effect::EndStream));
-                (None, Some(calling.results), effects)
+                (None, Some(calling.results))
             }
         };
         if let Some(results) = &results {

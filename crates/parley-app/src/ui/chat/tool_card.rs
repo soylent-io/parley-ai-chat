@@ -10,7 +10,7 @@ use parley_core::domain::{AttachmentId, MessageId, ResultContent, ToolOutcome};
 
 use super::attachments;
 use crate::app::Message;
-use crate::chat::{Action, Arguments, Card, CardPart, CardState, MessageView, OpenChat};
+use crate::chat::{Action, Card, CardPart, CardState, MessageView, OpenChat};
 use crate::ui::format;
 use crate::ui::icons::{self, icon_button_with};
 use crate::ui::selectable;
@@ -24,7 +24,6 @@ pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> El
     let Card {
         id: call,
         name,
-        arguments,
         state,
     } = card;
     // Nobody allows what they did not see.
@@ -56,16 +55,9 @@ pub fn view<'a>(open: &'a OpenChat, view: &'a MessageView, card: Card<'a>) -> El
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center);
     let details = is_open.then(|| {
-        let arguments = arguments.map(|arguments| {
-            let text = arguments_text(arguments);
-            let part = CardPart::AllArguments;
-            section(
-                "Arguments",
-                text,
-                view.is_card_open(call, part),
-                move || toggle(id, call, part),
-            )
-        });
+        let arguments = view.arguments(call);
+        let arguments =
+            arguments.map(|text| section(view, call, CardPart::AllArguments, text.into()));
         let result = match state {
             CardState::Ended(_, content) => Some(result(open, view, call, content)),
             _ => None,
@@ -124,13 +116,6 @@ fn state_label(state: &CardState<'_>) -> Cow<'static, str> {
     .into()
 }
 
-fn arguments_text(arguments: Arguments<'_>) -> Cow<'_, str> {
-    match arguments {
-        Arguments::Valid(input) => format!("{input:#}").into(),
-        Arguments::Invalid(raw) => raw.into(),
-    }
-}
-
 fn result<'a>(
     open: &'a OpenChat,
     view: &'a MessageView,
@@ -155,24 +140,26 @@ fn result<'a>(
         [text] => text.into(),
         _ => texts.join("\n").into(),
     };
-    let (id, part) = (view.message.id, CardPart::AllResult);
-    let text = (!text.is_empty() || files.is_empty()).then(|| {
-        section("Result", text, view.is_card_open(call, part), move || {
-            toggle(id, call, part)
-        })
-    });
+    let has_text = !text.is_empty() || files.is_empty();
+    let text = has_text.then(|| section(view, call, CardPart::AllResult, text));
     column![text, attachments::sent(open, &files)]
         .spacing(STYLE.spacing)
         .boxed()
 }
 
-/// A text with its title, a copy button and, if it is long, one for the rest.
+/// A text with its title, a copy button and, if it is long, one for the rest,
+/// which `part` stands for.
 fn section<'a>(
-    title: &'static str,
+    view: &'a MessageView,
+    call: &'a str,
+    part: CardPart,
     content: Cow<'a, str>,
-    shows_all: bool,
-    toggle: impl Fn() -> Message + 'a,
 ) -> Column<Element<'a, Message>> {
+    let (title, hint) = match part {
+        CardPart::AllResult => ("Result", "Copy result"),
+        CardPart::AllArguments | CardPart::Details => ("Arguments", "Copy arguments"),
+    };
+    let shows_all = view.is_card_open(call, part);
     let end = content.floor_char_boundary(PREVIEW);
     let is_long = end < content.len();
     let shown = if shows_all {
@@ -189,12 +176,10 @@ fn section<'a>(
             let rest = (content.len() - end) as u64;
             format!("Show all ({} more)", format::size(rest))
         };
-        small_button(label).style(secondary).on_press_with(toggle)
+        small_button(label)
+            .style(secondary)
+            .on_press(toggle(view.message.id, call, part))
     });
-    let hint = match title {
-        "Result" => "Copy result",
-        _ => "Copy arguments",
-    };
     let copy = icon_button_with(icons::COPY, hint, move || {
         Message::Chat(Action::Copy(content.clone().into_owned()))
     });

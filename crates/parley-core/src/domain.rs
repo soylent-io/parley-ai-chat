@@ -102,11 +102,63 @@ impl Message {
         })
     }
 
+    pub fn tool_calls(&self) -> impl Iterator<Item = ToolCallRef<'_>> {
+        self.parts.iter().filter_map(|part| match part {
+            MessagePart::ToolUse {
+                id,
+                name,
+                input,
+                invalid_input,
+                ..
+            } => Some(ToolCallRef {
+                id,
+                name,
+                input,
+                invalid_input: invalid_input.as_deref(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// The result of this call of the message before.
+    pub fn tool_result(&self, call: &str) -> Option<ToolResultRef<'_>> {
+        self.parts.iter().find_map(|part| match part {
+            MessagePart::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                outcome,
+            } if tool_use_id == call => Some(ToolResultRef {
+                content,
+                is_error: *is_error,
+                outcome: *outcome,
+            }),
+            _ => None,
+        })
+    }
+
     fn joined(&self, text: fn(&MessagePart) -> Option<&String>) -> Cow<'_, str> {
         let mut texts = self.parts.iter().filter_map(text).filter(|t| !t.is_empty());
         let first = texts.next().map_or_default(String::as_str);
         texts.fold(first.into(), |all, text| all + "\n\n" + text.as_str())
     }
+}
+
+/// See [`MessagePart::ToolUse`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolCallRef<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub input: &'a serde_json::Value,
+    pub invalid_input: Option<&'a str>,
+}
+
+/// See [`MessagePart::ToolResult`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolResultRef<'a> {
+    pub content: &'a [ResultContent],
+    pub is_error: bool,
+    pub outcome: ToolOutcome,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -5,7 +5,7 @@ use parley_core::llm::Part;
 use parley_core::tools::{Answer, ToolContent, ToolError, ToolOutput};
 use serde_json::{Value, json};
 
-use super::pane::with_messages;
+use super::pane::{copied, drag_and_copy, with_messages};
 use super::*;
 use crate::chat::tools::TOO_EARLY;
 use crate::models::Pick;
@@ -80,7 +80,7 @@ impl Fixture {
 
     /// Presses a button of the waiting card, which is there for a while.
     fn answer_card(&mut self, button: &str) {
-        self.clock.0.fetch_add(TOO_EARLY, Ordering::Relaxed);
+        self.clock.advance(TOO_EARLY);
         self.press_button(button);
     }
 
@@ -160,6 +160,29 @@ async fn allowed_once() {
 }
 
 #[tokio::test]
+async fn changed_tools_are_offered_from_the_next_step() {
+    let mut f = Fixture::with_tools(&["find"]).await;
+    f.ask("Hello").await;
+    f.tools.offer(&["find", "list"]);
+    // It was not told of "list".
+    f.answer_calls(&[("find", json!({})), ("list", json!({}))]);
+    f.until_states(&["Asking", "Waiting"]).await;
+    f.answer_card("Deny");
+    f.requested().await;
+    let unknown = ("Unknown tool".into(), true);
+    assert_eq!(f.sent_results()[1], unknown);
+    assert_eq!(f.request(1).tools.len(), 2);
+
+    f.tools.offer(&["list"]);
+    f.answer_calls(&[("find", json!({})), ("list", json!({}))]);
+    f.until_states(&["Denied", "NotRun", "NotRun", "Asking"])
+        .await;
+    f.answer_card("Deny");
+    f.requested().await;
+    assert_eq!(f.request(2).tools[0].name, "list");
+}
+
+#[tokio::test]
 async fn always_allowed() {
     let mut f = Fixture::with_tools(&["find", "list"]).await;
     f.ask("Hello").await;
@@ -214,7 +237,7 @@ async fn other_calls_are_not_allowed() {
     f.ask("Hello").await;
     f.answer_calls(&[("find", json!({})), ("list", json!({}))]);
     f.until_states(&["Asking", "Waiting"]).await;
-    f.clock.0.fetch_add(TOO_EARLY, Ordering::Relaxed);
+    f.clock.advance(TOO_EARLY);
     let reply = f.last().message.id;
     for (message, call) in [(reply, "2"), (MessageId::generate(), "1")] {
         f.act(Action::DecideCall(
@@ -228,7 +251,7 @@ async fn other_calls_are_not_allowed() {
     f.act(allow.clone());
     f.act(allow.clone());
     f.until_states(&["Ok", "Asking"]).await;
-    f.clock.0.fetch_add(TOO_EARLY, Ordering::Relaxed);
+    f.clock.advance(TOO_EARLY);
     f.act(allow);
     assert_eq!(f.states(), ["Ok", "Asking"]);
     assert_eq!(f.tools.calls().len(), 1);
@@ -319,7 +342,7 @@ async fn stopped_while_it_runs() {
     f.until_states(&["Asking", "Waiting"]).await;
     f.answer_card("Allow once");
     f.until(|f| f.tools.calls().len() == 1).await;
-    f.clock.0.fetch_add(3000, Ordering::Relaxed);
+    f.clock.advance(3000);
     assert!(f.finds("Running… 3 s"));
     f.take_effects();
     f.act(Action::Stop);
@@ -542,21 +565,39 @@ async fn cards_open_and_copy() {
         let first = ui.find("▾ Fake: find").unwrap().bounds();
         // At the other end of the line.
         let right = crate::geometry::DEFAULT_SIZE.width;
-        let copied = (0..40_u8).find_map(|step| {
+        let text = (0..40_u8).find_map(|step| {
             let x = right - 10.0 * f32::from(step);
             let mut ui = f.ui();
             ui.point_at(iced::Point::new(x, title.center_y()));
             ui.simulate(iced_test::simulator::click());
-            ui.into_messages().find_map(|message| match message {
-                Message::Chat(Action::Copy(text)) => Some(text),
-                _ => None,
-            })
+            copied(ui)
         });
         assert!(first.x < title.x + 20.0);
-        assert_eq!(copied.as_deref(), Some(expected));
+        assert_eq!(text.as_deref(), Some(expected));
     }
     f.act(Action::ToggleCard(id, "1".into(), CardPart::Details));
     assert!(!f.finds("Arguments"));
+}
+
+#[tokio::test]
+async fn text_is_selected_across_cards() {
+    let mut f = Fixture::with_tools(&["find"]).await;
+    f.ask("Hello").await;
+    f.answer_text("Let me look.");
+    f.answer_calls(&[("find", json!({"q": 1}))]);
+    f.until_states(&["Asking"]).await;
+    f.answer_card("Allow once");
+    f.requested().await;
+    f.finish_reply("Found it.").await;
+    f.press_button("▸ Fake: find");
+    let mut ui = f.ui();
+    let start = ui.find("Let me look.").unwrap();
+    let start = start.visible_bounds().unwrap().position();
+    let end = ui.find("Found it.").unwrap().visible_bounds().unwrap();
+    let end = iced::Point::new(end.x + end.width + 50.0, end.center_y());
+    drag_and_copy(&mut ui, start, end);
+    let expected = "Let me look.\n\n{\n  \"q\": 1\n}\n\n{\"q\":1}\n\nFound it.";
+    assert_eq!(copied(ui).as_deref(), Some(expected));
 }
 
 #[tokio::test]

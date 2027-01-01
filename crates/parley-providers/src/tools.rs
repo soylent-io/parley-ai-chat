@@ -2,11 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use genai::ModelIden;
 use genai::chat::{
-    Binary, ChatMessage as GenaiMessage, ContentPart, MessageContent, StreamEnd, Tool, ToolCall,
+    ChatMessage as GenaiMessage, ContentPart, MessageContent, StreamEnd, Tool, ToolCall,
     ToolResponse,
 };
 use parley_core::endpoint::PresetId;
@@ -14,7 +12,7 @@ use parley_core::llm::{ChatEvent, ErrorKind, Part, ProviderError};
 use parley_core::tools::ToolSpec;
 use serde_json::{Map, Value};
 
-use crate::options::file_text;
+use crate::options::{binary, file_text};
 use crate::preset::PresetInfo;
 
 /// The schemas are sent unchanged.
@@ -91,11 +89,7 @@ pub(crate) fn result_messages(results: Vec<Part>) -> Result<Vec<GenaiMessage>, P
                         images.push(ContentPart::Text(format!("Images returned by {name}:")));
                         texts.push("The images follow.".into());
                     }
-                    images.push(ContentPart::Binary(Binary::from_base64(
-                        attachment.media_type,
-                        BASE64.encode(&**attachment.data.expose()),
-                        Some(attachment.file_name),
-                    )));
+                    images.push(binary(attachment));
                 }
                 _ => return Err(ErrorKind::Unsupported.into()),
             }
@@ -180,19 +174,17 @@ impl Calls {
                         details.push(part.data.to_string());
                     }
                     ContentPart::ToolCall(call) => {
-                        let known = self.started.iter_mut();
-                        let known = known
-                            .filter(|(raw, _, is_complete)| *raw == call.call_id && !is_complete)
-                            .map(|(_, id, is_complete)| {
-                                *is_complete = true;
-                                id.clone()
-                            })
-                            .next();
-                        let id = known.unwrap_or_else(|| {
+                        let mut started = self.started.iter_mut();
+                        let started = started
+                            .find(|(raw, _, is_complete)| *raw == call.call_id && !is_complete);
+                        let id = if let Some((_, id, is_complete)) = started {
+                            *is_complete = true;
+                            id.clone()
+                        } else {
                             let id = self.unique(&call.call_id, &call.fn_name);
                             events.push(start(&id, &call.fn_name));
                             id
-                        });
+                        };
                         self.complete.push(ToolCall {
                             call_id: id,
                             thought_signatures: None,

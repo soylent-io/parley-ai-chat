@@ -774,7 +774,6 @@ mod tests {
         assert_eq!(downloads.last_folder, Some("/b".into()));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn tool_call_limit_round_trips_and_is_clamped() {
         let (_dir, store) = store();
@@ -797,6 +796,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_folder_that_is_not_text_does_not_stop_saving() {
         use std::os::unix::ffi::OsStringExt;

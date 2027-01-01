@@ -47,9 +47,6 @@ pub fn view<'a>(
     let can_continue = chat.can_continue(open, settings);
     let is_reply = |view: &MessageView| view.message.role == Role::Assistant;
     let last_reply = open.messages.iter().rposition(is_reply);
-    let is_question = |view: &MessageView| view.message.role == Role::User;
-    // Results of tools may follow it.
-    let is_answered = last_reply > open.messages.iter().rposition(is_question);
     let tools = chat.tools(open.id);
     let messages = open.messages.iter().enumerate();
     let style = ReplyStyle::new(theme);
@@ -59,7 +56,7 @@ pub fn view<'a>(
             Role::Assistant => {
                 let is_last = last_reply == Some(index);
                 let can = Can {
-                    retry: can_retry && is_last && is_answered,
+                    retry: can_retry && is_last,
                     go_on: can_continue && is_last,
                 };
                 let cards = chat.cards(open, index, &tools).into_iter();

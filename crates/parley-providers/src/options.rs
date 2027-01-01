@@ -203,11 +203,7 @@ pub(crate) fn to_genai_request(
                 Part::Text(text) => parts.push(ContentPart::Text(text)),
                 Part::Attachment(attachment) => match file_text(&attachment) {
                     Some(text) => add_text(&mut parts, text),
-                    None => parts.push(ContentPart::Binary(Binary::from_base64(
-                        attachment.media_type,
-                        BASE64.encode(&**attachment.data.expose()),
-                        Some(attachment.file_name),
-                    ))),
+                    None => parts.push(binary(attachment)),
                 },
                 // Sent back only to the Gemini model that signed it; others
                 // reject or ignore earlier thinking.
@@ -266,6 +262,12 @@ fn add_text(parts: &mut Vec<ContentPart>, text: String) {
     } else {
         parts.push(ContentPart::Text(text));
     }
+}
+
+pub(crate) fn binary(attachment: ResolvedAttachment) -> ContentPart {
+    let data = BASE64.encode(&**attachment.data.expose());
+    let name = Some(attachment.file_name);
+    ContentPart::Binary(Binary::from_base64(attachment.media_type, data, name))
 }
 
 /// The content of a text file with its name; `None` for images and PDFs.

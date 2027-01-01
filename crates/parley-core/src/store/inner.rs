@@ -22,8 +22,8 @@ use super::{
 };
 use crate::clock::{Clock, UnixMillis};
 use crate::domain::{
-    Attachment, AttachmentId, Message, MessageId, MessageStatus, Role, Session, SessionId,
-    SessionSettings, Usage,
+    Attachment, AttachmentId, Message, MessageId, MessagePart, MessageStatus, Role, Session,
+    SessionId, SessionSettings, Usage,
 };
 use crate::endpoint::EndpointId;
 use crate::model_list::ModelList;
@@ -373,18 +373,10 @@ impl StoreInner {
 
     pub fn save_tool_results(&mut self, message: &Message) -> Result<()> {
         let tx = self.transaction()?;
-        let changed = tx
-            .prepare_cached("UPDATE messages SET parts = ?2 WHERE id = ?1")?
-            .execute(params![message.id, Parts(message.parts.as_slice())])?;
-        if changed == 0 {
+        if !replace_content(&tx, message.id, &message.parts, &message.attachments)? {
             insert(&tx, message)?;
-        } else {
-            tx.execute(
-                "DELETE FROM message_attachments WHERE message_id = ?1",
-                [message.id],
-            )?;
+            link_attachments(&tx, message.id, &message.attachments)?;
         }
-        link_attachments(&tx, message.id, &message.attachments)?;
         tx.commit()?;
         Ok(())
     }
@@ -633,16 +625,29 @@ fn link_attachments(
 fn edit_message(tx: &Transaction, session: SessionId, edit: &MessageEdit) -> Result<Vec<String>> {
     let seq = seq(tx, session, edit.id)?;
     let linked = linked_attachments(tx, session, seq..=seq)?;
-    tx.execute(
-        "UPDATE messages SET parts = ?2 WHERE id = ?1",
-        params![edit.id, Parts(edit.parts().as_slice())],
-    )?;
+    replace_content(tx, edit.id, &edit.parts(), &edit.attachments)?;
+    Ok(delete_unlinked(tx, linked)?.1)
+}
+
+/// `false` if there is no such message.
+fn replace_content(
+    tx: &Transaction,
+    id: MessageId,
+    parts: &[MessagePart],
+    attachments: &[AttachmentId],
+) -> Result<bool> {
+    let changed = tx
+        .prepare_cached("UPDATE messages SET parts = ?2 WHERE id = ?1")?
+        .execute(params![id, Parts(parts)])?;
+    if changed == 0 {
+        return Ok(false);
+    }
     tx.execute(
         "DELETE FROM message_attachments WHERE message_id = ?1",
-        [edit.id],
+        [id],
     )?;
-    link_attachments(tx, edit.id, &edit.attachments)?;
-    Ok(delete_unlinked(tx, linked)?.1)
+    link_attachments(tx, id, attachments)?;
+    Ok(true)
 }
 
 /// The message's place in the session.

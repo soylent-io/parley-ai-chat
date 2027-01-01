@@ -204,11 +204,11 @@ pub fn lacks_tools(models: &Models, target: Target<'_>) -> bool {
 }
 
 /// "Free models only", if there are any, and how current the list is.
-/// `has_tools`: the chat has some, and a model without support is marked.
+/// `lacks_tools`: the chat has some that the model cannot use.
 pub fn status<'a>(
     models: &Models,
     target: Option<Target<'_>>,
-    has_tools: bool,
+    lacks_tools: bool,
 ) -> Element<'a, Message> {
     let has_free = target.is_some_and(|target| models.has_free(&target.endpoint.id));
     let free_only = has_free.then(|| {
@@ -218,8 +218,7 @@ pub fn status<'a>(
             .on_toggle(|on| Message::Models(models::Message::FreeOnly(on)))
     });
     let status = target.map(|target| models.status(target.endpoint, target.model));
-    let no_tools = has_tools && target.is_some_and(|target| lacks_tools(models, target));
-    let no_tools = no_tools.then(|| muted("No tools"));
+    let no_tools = lacks_tools.then(|| muted("No tools"));
     row![free_only, no_tools, muted(status.unwrap_or_default())]
         .spacing(STYLE.spacing)
         .align_y(Alignment::Center)

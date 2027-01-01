@@ -274,7 +274,7 @@ impl Connection {
                 let sink = note.clone();
                 options = options.with_raw_frame_fn(move |_, frame| sink.offer(frame.data));
             }
-            let has_tools = request.tools.as_ref().is_some_and(|tools| !tools.is_empty());
+            let has_tools = request.tools.is_some();
             let genai = &self.shared.clients(&self.endpoint.base_url).genai;
             let response = genai.exec_chat_stream(target, request, Some(&options)).await;
             let failure = match response {

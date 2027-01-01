@@ -2,12 +2,13 @@
 //! the other, each only if the user allows it, and their results go back to the
 //! model.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use crate::domain::{Message, MessagePart, ResultContent, Role, ToolOutcome};
-use crate::tools::{Approval, ToolDef};
+use crate::tools::{Approval, ToolDef, ToolSpec};
 
 /// A call to run.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,63 +47,54 @@ pub struct Progress {
     pub next: Next,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
-    Idle,
-    Asking,
-    Running,
-}
-
 /// The tool calls of one turn.
 #[derive(Debug)]
 pub struct ToolLoop {
-    /// Names the model was told.
-    offered: BTreeSet<String>,
+    /// What the model was told in this step.
+    offered: Arc<[ToolSpec]>,
     /// How many calls may still come. Every call counts, so that a model that
     /// only makes mistakes does not go on forever.
     left: u32,
     /// Of the step, without those that have a result.
     calls: VecDeque<(ToolCall, Option<String>)>,
-    /// Of the first of them.
-    state: State,
+    /// The first of them. Otherwise it waits for the user.
+    is_running: bool,
 }
 
 impl ToolLoop {
-    pub fn new(offered: impl IntoIterator<Item = String>, limit: u32) -> Self {
+    pub fn new(limit: u32) -> Self {
         Self {
-            offered: offered.into_iter().collect(),
+            offered: Arc::default(),
             left: limit,
             calls: VecDeque::new(),
-            state: State::Idle,
+            is_running: false,
         }
+    }
+
+    /// The model is asked, and told of these tools.
+    pub fn step_started(&mut self, offered: Arc<[ToolSpec]>) {
+        self.offered = offered;
     }
 
     /// The call that waits for the user.
     pub fn asking(&self) -> Option<&ToolCall> {
-        self.first(State::Asking)
+        self.first(false)
     }
 
     pub fn running(&self) -> Option<&ToolCall> {
-        self.first(State::Running)
+        self.first(true)
     }
 
-    fn first(&self, state: State) -> Option<&ToolCall> {
+    fn first(&self, is_running: bool) -> Option<&ToolCall> {
         let (call, _) = self.calls.front()?;
-        (self.state == state).then_some(call)
+        (self.is_running == is_running).then_some(call)
     }
 
     /// The model's message is complete. `tools` has those of the registry now: the
-    /// user may have changed their mind about one.
-    pub fn step_ended(&mut self, reply: &Message, tools: &[ToolDef]) -> Progress {
+    /// user may have changed their mind about one. `None` if nothing was called.
+    pub fn step_ended(&mut self, reply: &Message, tools: &[ToolDef]) -> Option<Progress> {
         self.calls = calls(reply).collect();
-        self.state = State::Idle;
-        if self.calls.is_empty() {
-            return Progress {
-                results: vec![],
-                next: Next::End,
-            };
-        }
-        self.advance(vec![], tools)
+        (!self.calls.is_empty()).then(|| self.advance(vec![], tools))
     }
 
     /// `None` if this is not the call that waits.
@@ -117,7 +109,7 @@ impl ToolLoop {
             return Some(self.answered(denied, tools));
         }
         let next = Next::Run(call.clone());
-        self.state = State::Running;
+        self.is_running = true;
         Some(Progress {
             results: vec![],
             next,
@@ -148,7 +140,6 @@ impl ToolLoop {
 
     fn answered(&mut self, result: MessagePart, tools: &[ToolDef]) -> Progress {
         self.calls.pop_front();
-        self.state = State::Idle;
         self.advance(vec![result], tools)
     }
 
@@ -169,7 +160,7 @@ impl ToolLoop {
             let tool = tools.iter().find(|tool| tool.spec.name == call.name);
             let refused = if let Some(raw) = invalid {
                 Some(invalid_arguments(raw))
-            } else if tool.is_none() || !self.offered.contains(&call.name) {
+            } else if tool.is_none() || !self.offered.iter().any(|spec| spec.name == call.name) {
                 Some("Unknown tool".to_owned())
             } else {
                 None
@@ -179,13 +170,12 @@ impl ToolLoop {
                 self.calls.pop_front();
                 continue;
             }
-            let is_allowed = tool.is_some_and(|tool| tool.approval == Approval::AlwaysAllow);
-            let (state, next) = if is_allowed {
-                (State::Running, Next::Run(call.clone()))
+            self.is_running = tool.is_some_and(|tool| tool.approval == Approval::AlwaysAllow);
+            let next = if self.is_running {
+                Next::Run(call.clone())
             } else {
-                (State::Asking, Next::Ask)
+                Next::Ask
             };
-            self.state = state;
             return Progress { results, next };
         }
         Progress {
@@ -196,7 +186,6 @@ impl ToolLoop {
 
     /// Ends the turn: results for the calls that have none.
     pub fn stop(&mut self) -> Vec<MessagePart> {
-        self.state = State::Idle;
         self.drain(STOPPED, ToolOutcome::Stopped)
     }
 
@@ -212,9 +201,9 @@ const STOPPED: &str = "Stopped by the user";
 
 /// Results for a reply that was stopped before its calls could run.
 pub fn stopped_results(reply: &Message) -> Vec<MessagePart> {
-    let calls = calls(reply);
+    let calls = reply.tool_calls();
     calls
-        .map(|(call, _)| failed(&call.id, STOPPED, ToolOutcome::Stopped))
+        .map(|call| failed(call.id, STOPPED, ToolOutcome::Stopped))
         .collect()
 }
 
@@ -237,22 +226,14 @@ pub fn can_continue<'a>(mut messages: impl DoubleEndedIterator<Item = &'a Messag
 
 /// With the arguments that are not valid.
 fn calls(reply: &Message) -> impl Iterator<Item = (ToolCall, Option<String>)> {
-    reply.parts.iter().filter_map(|part| match part {
-        MessagePart::ToolUse {
-            id,
-            name,
-            input,
-            invalid_input,
-            ..
-        } => {
-            let call = ToolCall {
-                id: id.clone(),
-                name: name.clone(),
-                input: input.clone(),
-            };
-            Some((call, invalid_input.clone()))
-        }
-        _ => None,
+    reply.tool_calls().map(|call| {
+        let invalid = call.invalid_input.map(str::to_owned);
+        let call = ToolCall {
+            id: call.id.to_owned(),
+            name: call.name.to_owned(),
+            input: call.input.clone(),
+        };
+        (call, invalid)
     })
 }
 
@@ -291,8 +272,15 @@ mod tests {
         registry.tools(SessionId::generate()).to_vec()
     }
 
+    fn offering(names: &[&str], limit: u32) -> ToolLoop {
+        let tools = FakeToolRegistry::new(names).tools(SessionId::generate());
+        let mut turn = ToolLoop::new(limit);
+        turn.step_started(tools.iter().map(|tool| tool.spec.clone()).collect());
+        turn
+    }
+
     fn turn(limit: u32) -> ToolLoop {
-        ToolLoop::new(["a", "b"].map(str::to_owned), limit)
+        offering(&["a", "b"], limit)
     }
 
     /// Calls these tools, with the ids "0", "1" and so on.
@@ -357,8 +345,7 @@ mod tests {
     #[test]
     fn no_calls_end_the_turn() {
         let progress = turn(1).step_ended(&step(&[]), &tools(&[]));
-        assert_eq!(progress.next, Next::End);
-        assert_eq!(progress.results, []);
+        assert_eq!(progress, None);
     }
 
     #[test]
@@ -368,7 +355,10 @@ mod tests {
             let mut turn = turn(5);
             // Not before it was asked.
             assert_eq!(turn.decide("0", decision, &tools), None);
-            assert_eq!(turn.step_ended(&step(&["a", "a"]), &tools).next, Next::Ask);
+            assert_eq!(
+                turn.step_ended(&step(&["a", "a"]), &tools).unwrap().next,
+                Next::Ask
+            );
             assert!(turn.running().is_none());
             // For another call, and results nobody asked for.
             assert_eq!(turn.decide("1", decision, &tools), None);
@@ -392,7 +382,7 @@ mod tests {
     fn a_denied_call_does_not_run() {
         let tools = tools(&["b"]);
         let mut turn = turn(5);
-        turn.step_ended(&step(&["a", "b"]), &tools);
+        turn.step_ended(&step(&["a", "b"]), &tools).unwrap();
         let denied = turn.decide("0", Decision::Deny, &tools).unwrap();
         assert_eq!(short(&denied.results), results(&[DENIED]));
         // The loop goes on.
@@ -408,7 +398,7 @@ mod tests {
     #[test]
     fn allowed_tools_do_not_ask_until_that_is_revoked() {
         let mut turn = turn(5);
-        let first = turn.step_ended(&step(&["a", "a"]), &tools(&["a"]));
+        let first = turn.step_ended(&step(&["a", "a"]), &tools(&["a"])).unwrap();
         assert_eq!(first.next, run("0", "a"));
         let second = turn.ran("0", ok("x"), false, &tools(&[])).unwrap();
         assert_eq!(second.next, Next::Ask);
@@ -429,8 +419,10 @@ mod tests {
                 "Arguments were not a JSON object",
             ),
         ] {
-            let mut turn = ToolLoop::new([offered.to_owned()], 5);
-            let progress = turn.step_ended(&step(&[call]), &tools(&["a", "b"]));
+            let mut turn = offering(&[offered], 5);
+            let progress = turn
+                .step_ended(&step(&[call]), &tools(&["a", "b"]))
+                .unwrap();
             let expected = results(&[("0", reason, ToolOutcome::NotRun)]);
             assert_eq!(short(&progress.results), expected, "{case}");
             assert_eq!(progress.next, Next::Step, "{case}");
@@ -442,10 +434,10 @@ mod tests {
         let limit = "Not run: tool call limit reached";
         let tools = tools(&["a"]);
         let mut turn = turn(2);
-        turn.step_ended(&step(&["a"]), &tools);
+        turn.step_ended(&step(&["a"]), &tools).unwrap();
         let first = turn.ran("0", ok("x"), false, &tools).unwrap();
         assert_eq!(first.next, Next::Step);
-        turn.step_ended(&step(&["a", "a", "b"]), &tools);
+        turn.step_ended(&step(&["a", "a", "b"]), &tools).unwrap();
         let last = turn.ran("0", ok("x"), false, &tools).unwrap();
         assert_eq!(last.next, Next::End);
         assert_eq!(
@@ -457,9 +449,15 @@ mod tests {
             ])
         );
         // Mistakes count too.
-        let mut turn = ToolLoop::new([], 1);
-        assert_eq!(turn.step_ended(&step(&["a"]), &tools).next, Next::Step);
-        assert_eq!(turn.step_ended(&step(&["a"]), &tools).next, Next::End);
+        let mut turn = offering(&[], 1);
+        assert_eq!(
+            turn.step_ended(&step(&["a"]), &tools).unwrap().next,
+            Next::Step
+        );
+        assert_eq!(
+            turn.step_ended(&step(&["a"]), &tools).unwrap().next,
+            Next::End
+        );
     }
 
     #[test]
@@ -468,7 +466,7 @@ mod tests {
         for (always, decided) in [(&[][..], false), (&["a"], false), (&[], true)] {
             let tools = tools(always);
             let mut turn = turn(5);
-            turn.step_ended(&step(&["a", "b"]), &tools);
+            turn.step_ended(&step(&["a", "b"]), &tools).unwrap();
             if decided {
                 turn.decide("0", Decision::AllowOnce, &tools);
             }
