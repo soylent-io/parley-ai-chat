@@ -4,11 +4,15 @@
 
 Change 18 runs HTTP MCP servers and marks a 401 as "Authentication required"; this change adds OAuth. Secrets go through `SecretStore` (change 5), the browser through `Opener` (change 8). Architecture in `openspec/references/architecture.md`. Requirements are in `specs/mcp-oauth/spec.md`.
 
-Facts relied on (MCP authorization, revision 2026-07-28; `rmcp` 3.12 `auth`, checked 2026-12):
+Facts relied on (MCP authorization, revision 2026-07-28; `rmcp` 3.17.1 `auth`, read 2027-01-01):
 - OAuth 2.1 with PKCE; the server's Protected Resource Metadata (RFC 9728) comes from the `resource_metadata` URL in a 401 `WWW-Authenticate`, else `/.well-known/oauth-protected-resource/<path>` then the root; authorization server metadata via RFC 8414 / OpenID discovery with the issuer-path variants; the `issuer` must match.
-- Client identity, in this order: pre-registered client, Client ID Metadata Document (CIMD, an HTTPS URL as `client_id`, if the AS advertises `client_id_metadata_document_supported`), Dynamic Client Registration (RFC 7591, deprecated in 2026-07-28 but widely deployed; send `application_type: native`).
-- `resource` (RFC 8707) in authorization and token requests; `iss` in the callback validated (RFC 9207); scopes from the 401 challenge, else `scopes_supported`; step-up on 403 `insufficient_scope` with the union of scopes; credentials keyed by issuer.
-- `rmcp`: `AuthorizationManager` (`resolve_metadata_from_challenge`, `register_client`, `get_authorization_url`, `exchange_code_for_token_with_issuer`, `get_access_token` refreshing automatically, `request_scope_upgrade`), `AuthorizationRequest` builders (`with_preregistered_client`, `with_client_metadata_url`, `with_client_name`, `with_application_type`, `with_challenge`), `CredentialStore` (`load`, `save`, `clear`), `AuthorizedHttpClient` for the transport; discovery blocks private addresses unless `new_allowing_private_addresses`.
+- Client identity, in this order: pre-registered client, Client ID Metadata Document (CIMD, an HTTPS URL as `client_id`, if the AS advertises `client_id_metadata_document_supported`), Dynamic Client Registration (DCR, RFC 7591, deprecated in 2026-07-28 but widely deployed).
+- `resource` (RFC 8707) in authorization and token requests; `iss` in the callback validated (RFC 9207); scopes from the 401 challenge, else those of the protected resource; step-up on 403 `insufficient_scope` with the union of scopes.
+- `rmcp`: `AuthorizationManager` (`resolve_metadata_from_challenge`, `select_initial_scopes`, `register_client`, `configure_client`, `get_authorization_url`, `exchange_code_for_token_with_issuer`, `initialize_from_store`) with a `CredentialStore`; `AuthClient` is the transport's client: it adds the token, refreshes it before it expires and once after a 401.
+- `AuthorizationSession` does not give back the client secret of a registration, so the manager is used directly.
+- `initialize_from_store` clears credentials if the metadata found names another issuer, also if none was found because of a passing failure.
+- At debug level `rmcp::transport::auth` logs authorization codes and extra fields of token responses.
+- Windows Credential Manager keeps at most 2560 bytes (1280 UTF-16 units) per item; tokens are often longer.
 
 ## Goals / Non-Goals
 
@@ -19,28 +23,39 @@ Facts relied on (MCP authorization, revision 2026-07-28; `rmcp` 3.12 `auth`, che
 ## Decisions
 
 ### When OAuth is used
-`auth = OAuth` is set when the user picks it, or automatically after a connect returns 401 with a `WWW-Authenticate: Bearer` challenge on a server without static headers. The server then shows "Sign-in required" with **Sign in**. Static headers and OAuth stay mutually exclusive.
+An HTTP server without headers can always be signed in to; nothing has to be switched on, and a 401 (with or without a challenge) makes it "Sign-in required" with **Sign in**. So no setting changes by itself, unlike in the first plan (`auth: None | Headers | OAuth` and an automatic switch). `Transport::Http` only gains `client { id, has_secret, scopes }`, all optional, for what the user enters; a server has either headers or these. A 401 for a server with headers stays "Authentication required".
+
+### Identity
+The sign-in does not belong to `McpServer::identity`: like the values of headers it does not decide which server answers, and the URL does. Approvals and the tool list stay when the user signs in, out or as another user; the list is read again with each connection.
+
+The tokens have their own tie: they are stored with the URL (and client ID) they were given for and are sent nowhere else. Saving another URL or client ID signs out. Without that, an edited URL could name the same authorization server and get the tokens of the old one.
 
 ### Flow (`parley-mcp::oauth`)
-1. Bind `tokio::net::TcpListener` on `127.0.0.1:0` (loopback only; RFC 8252: the AS must accept any port for loopback redirects). Redirect URI `http://127.0.0.1:<port>/callback`.
-2. `AuthorizationManager::new(url)` (`new_allowing_private_addresses` only when the server URL host is loopback or private), metadata from the stored challenge.
-3. Client identity: configured `client_id` (optional client secret in the keychain) → CIMD when `CLIENT_METADATA_URL` is set (a constant, `None` until a document is hosted, see Open Questions) → DCR with client name "Parley", `application_type: native`, the redirect URI. Without any option: "This server does not support automatic registration. Enter a client ID in the server settings."
-4. Authorization URL (PKCE S256, `state`, `resource`, scopes) opened with `Opener::open_url`. The server row shows "Waiting for browser…" with Cancel; timeout 5 min.
-5. The listener accepts connections until it gets `GET /callback`; other paths get 404. It checks `state`, takes `code` and `iss`, answers a small HTML page ("Signed in to <server>. You can close this tab." or the error), then closes. `error=` in the callback → shown in Settings.
-6. Token exchange with `iss` check; credentials saved; the app window is activated (change 1's activate path); the server reconnects.
+1. `parley-platform`'s `Loopback` listens on a random port of `127.0.0.1` (and `[::1]`). Redirect URI `http://127.0.0.1:<port>/callback`.
+2. `AuthorizationManager::new(url)` (`new_allowing_private_addresses` only when the host of the server is local, `net::is_local`), metadata from the last challenge.
+3. Client identity: configured client ID (optional secret in the keychain) → CIMD when `CLIENT_METADATA_URL` is set (a constant, `None` until a document is hosted, see Open Questions) → DCR with client name "Parley" and `application_type: native`. Without any option: "… does not support automatic registration. Enter a client ID in the server's settings."
+4. Authorization URL (PKCE S256, `state`, `resource`, scopes) opened with `Opener::open_url`; only `http` and `https` ones. Scopes: those the user entered, else those of the challenge or the resource; for a step-up also the granted and the challenged ones. The server shows "Waiting for the browser…" with Cancel; timeout 5 min.
+5. The listener waits for `GET /callback` with our `state`; anything else gets 404, also an `error` without it. The browser is answered after the code was exchanged, so the page tells what really happened.
+6. Token exchange with `iss` check; credentials saved; the window the sign-in was started in comes to the front; the server connects again.
 
-A DCR registration is stored with the tokens and reused; it is per redirect URI, so the random port is registered on each new registration only (refresh needs no redirect).
+Each sign-in registers anew: a registration is for one redirect URI, and many authorization servers compare the port. Its client ID (and secret, if any) is stored with the tokens for refreshing.
 
 ### Token storage
-`KeychainCredentialStore: rmcp::CredentialStore` keeps `StoredCredentials` (client id, token response, granted scopes, issuer) as JSON in keychain account `mcp-oauth:<server-id>`; read once per run and cached in memory, writes go through `spawn_blocking`. A `RefreshGuard` (rmcp `acquire_refresh_guard`) prevents two concurrent refreshes. Tokens never appear in logs (`Authorization` header values redacted in debug logs) or `settings.toml`.
+Keychain account `mcp-oauth:<server-id>`: JSON with the URL, the client secret and `rmcp`'s `StoredCredentials` (client ID, tokens, granted scopes, issuer). `oauth::store` reads it once per run. Each connection gets a handle that is void after a sign-in, a sign-out or a removal, so that a late refresh cannot bring tokens back. A change is written to the end even if the connection is dropped, and Quit waits for it. If refreshed tokens cannot be stored, they are used until Parley quits.
+
+`KeyringStore` splits items that are too long for Windows.
+
+Tokens never appear in logs or errors: `Redacted`, debug logs of `rmcp::transport::auth` are always off, and texts of servers go through a redaction that knows the tokens of this run.
 
 ### Refresh and re-auth
-- `get_access_token` refreshes before expiry. A rejected refresh (`invalid_grant`) clears the credentials and sets "Sign-in required".
-- 401 during a tool call → the call is held: the card shows "Sign in to <server>" with **Sign in** / **Skip**. After a successful sign-in the call runs; Skip or a failed/cancelled sign-in returns `is_error` "Sign-in required for <server>". The held call counts as a pending approval for Stop (change 17).
-- 403 `insufficient_scope` → the same prompt, requesting the union of granted and challenged scopes; at most 2 step-ups per call.
+- `AuthClient` refreshes before expiry and after a 401. A rejected refresh (`invalid_grant`) clears the credentials; `invalid_client` (many servers forget registrations) also asks for a sign-in. Other failures are passing.
+- If no metadata is found for stored credentials, the connection fails for now and the credentials stay.
+- `ToolError::SignInRequired` for a 401 during a call → the call is held: the card shows "Sign in to <server>" with **Sign in** / **Skip**. After a successful sign-in, also one started in Settings, the call runs; Skip or a failed or cancelled sign-in returns `is_error` "Sign-in required for <server>". The held call did not run, so for Stop it is like one that waits for approval (change 17).
+- 403 `insufficient_scope` → the same prompt, requesting the union of granted and challenged scopes. At most 2 sign-ins per call, then the error result.
+- A successful sign-in restarts the connection. Calls of other chats that run on it end with "may have run".
 
 ### Sign out
-Clears the keychain item, revokes the refresh token when the AS advertises `revocation_endpoint` (best effort, 5 s), disconnects the server and shows "Signed out".
+Disconnects the server, clears the keychain item and revokes the refresh token when the AS advertises a `revocation_endpoint` on the origin of its token endpoint or issuer (best effort, 5 s, in the background). Removing a server does the same.
 
 ### Platforms
 
@@ -48,14 +63,16 @@ Clears the keychain item, revokes the refresh token when the AS advertises `revo
 |---|---|---|---|
 | Browser | `open` via `opener` | `ShellExecuteW` via `opener` | `xdg-open` (portal under Flatpak) via `opener`; if it fails, the URL is shown with Copy |
 | Loopback listener | no firewall prompt for `127.0.0.1` | no Windows Firewall prompt for `127.0.0.1` (only for all-interface binds) | no prompt |
-| Return to app | window activated after the callback | `SetForegroundWindow` may only flash the taskbar entry | Wayland compositors may refuse focus; a notification-free status update is shown in the window |
+| Return to app | window activated after the sign-in | `SetForegroundWindow` may only flash the taskbar entry | Wayland compositors may refuse focus; a notification-free status update is shown in the window |
 
 ## Risks / Trade-offs
 
 - [Server deviates from the spec (no PRM, DCR only, non-standard scopes)] → errors name the failed step (discovery, registration, token) and the server's message; client ID can be entered manually.
 - [DCR deprecated in the spec] → CIMD is used as soon as a metadata document is hosted; DCR remains the fallback.
-- [Random port plus CIMD exact redirect matching] → the CIMD document lists `http://127.0.0.1/callback`; RFC 8252 port flexibility is required of the AS; verified against real servers in the contract tests.
+- [Random port plus CIMD exact redirect matching] → the CIMD document lists `http://127.0.0.1/callback`; RFC 8252 port flexibility is required of the AS; to be checked with real servers once a document is hosted.
 - [`chrono` advisory via `oauth2`] → tracked by change 2's `cargo audit`; accepted until `rmcp` drops it.
+- [Connecting needs the metadata of the authorization server, also while the token is valid] → a failure is passing and tried again.
+- [A server of a company whose public-looking host name leads to a private address] → `rmcp` refuses such addresses in OAuth requests; documented.
 
 ## Open Questions
 
