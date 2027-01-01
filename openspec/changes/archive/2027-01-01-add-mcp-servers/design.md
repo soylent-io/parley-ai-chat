@@ -45,10 +45,10 @@ Display name: "<server name> · <tool name>", with control and bidirectional cha
 ### Lifecycle (`parley-mcp::manager`)
 One task per running server owns its connection. States: `Stopped`, `Starting`, `Running`, `Failed { error }`, with the last stderr lines kept beside them.
 - **Start:** `AtLaunch` servers start once the settings are loaded and only if their command is approved. `OnFirstUse` servers start at their first tool call, or before the first request of a turn when the chat uses them and no tool list is cached (`ToolRegistry::prepare`, at most 60 s; a server that failed or was refused is skipped, and nothing starts for a model that is known not to use tools). Connect timeout 60 s (covers `npx`/`uvx` downloads).
-- **Tool list cache:** table `mcp_tool_cache(server_id PK, fetched_at, tools JSON)`; written after every successful list (on start and on list-changed). Requests use the cached list, so a stopped `OnFirstUse` server's tools are offered without starting it.
+- **Tool list cache:** table `mcp_tool_cache(server_id PK, fetched_at, tools JSON)`; written after every successful list (on start and on list-changed; servers of 2026-07-28 are asked to tell only if they offer it). Requests use the cached list, so a stopped `OnFirstUse` server's tools are offered without starting it.
 - **Crash:** unexpected exit or failed start → restart after 1, 2, 4, 8, 16 s; one more failure within 5 min → `Failed` with the last 5 stderr lines, all 200 in the log, and a Restart button. What a retry cannot fix (command not found, authentication required) fails at once. A call to a server that failed more than 30 s ago tries again. Calls in flight get `is_error` "<name> stopped before it answered. The tool may have run."
 - **Stop:** disabling, editing or removing a server stops it. Quit stops all: close stdin, wait 2 s, then terminate the process tree, 1 s later kill it; this fits `QUIT_TIMEOUT` (5 s), which `rmcp`'s own shutdown (3 s + 3 s) does not. Closing the window in Dock mode stops nothing.
-- **stderr:** read line by line, each line logged at `info` with target `mcp`, the server id and ≤ 500 chars, with this server's secret values replaced by `***`; the last 200 lines also kept in memory for the settings "Log" view. Documented: server output appears in the log.
+- **stderr:** read line by line, each line logged at `info` with target `mcp`, the server id and ≤ 500 chars, with this server's secret values replaced by `***`; the last 200 lines also kept in memory for the settings "Log" view. The Log view hears of new lines at most every 200 ms. Documented: server output appears in the log.
 
 ### Process handling per platform
 
@@ -63,7 +63,7 @@ One task per running server owns its connection. States: `Stopped`, `Starting`, 
 Children always get a closed stdin when the app dies, which ends well-behaved servers. `PR_SET_PDEATHSIG` is not used: it fires when the *thread* that started the child ends, and tokio's threads come and go.
 
 ### HTTP servers
-`StreamableHttpClientTransport` over a `reqwest` client built like change 5's (rustls, OS roots, user agent) that follows redirects only within the same origin, so header values never reach another host; `custom_headers` from the keychain, `max_json_response_size` 16 MiB, `reinit_on_expired_session(true)`. 401 → `Failed { "Authentication required" }` (change 19 offers sign-in). Static headers and OAuth are mutually exclusive per server.
+`StreamableHttpClientTransport` over a `reqwest` client built like change 5's (rustls, OS roots, user agent) that follows redirects only within the same origin, so header values never reach another host, and uses no proxy for this computer and the local network; `custom_headers` from the keychain, `max_json_response_size` 16 MiB, `reinit_on_expired_session(true)`. 401, with or without `WWW-Authenticate`, → `Failed { "Authentication required" }` (change 19 offers sign-in). Static headers and OAuth are mutually exclusive per server.
 
 ### Registry (`Mcp: ToolRegistry`)
 - `tools(overrides)`: enabled servers ∩ session overrides, enabled tools from the cache, as `ToolDef` with wire name, description, `inputSchema` (normalized: `type: object` and `properties: {}` added when missing), approval and origin. It is read while drawing, so the result is kept until something changes.

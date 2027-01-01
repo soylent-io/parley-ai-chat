@@ -14,7 +14,7 @@ The composer SHALL offer "Add context", listing the resources and resource templ
 - **THEN** the 3 resources are listed with name, URI and media type, followed by the template
 
 #### Scenario: Server disabled for the chat
-- **WHEN** a server is turned off in the chat's Tools menu
+- **WHEN** a server is turned off in the chat's Tools panel
 - **THEN** its resources are not listed in that chat
 
 ### Requirement: Resource templates
