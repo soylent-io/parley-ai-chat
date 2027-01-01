@@ -32,7 +32,7 @@ fn without_command_text(event: &Event, _: Modifiers) -> Option<Cow<'_, Event>> {
     let is_held_escape = matches!(
         event,
         Event::Keyboard(keyboard::Event::KeyPressed {
-            key: keyboard::Key::Named(Named::Escape),
+            key: Key::Named(Named::Escape),
             repeat: true,
             ..
         })

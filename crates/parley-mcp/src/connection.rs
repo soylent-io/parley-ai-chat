@@ -918,21 +918,16 @@ impl Call for Caller {
         if let Value::Object(input) = input {
             params.arguments = Some(input);
         }
-        let request = |(answers, state)| {
-            let mut params = params.clone();
-            params.input_responses = answers;
-            params.request_state = state;
-            ClientRequest::CallToolRequest(CallToolRequest::new(params))
-        };
+        let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
         let left = McpServer::MAX_CALL_TIME;
         match self.rounds(Some(session), request, limit, left).await {
             Ok(ServerResult::CallToolResult(result)) => {
                 Ok(content::output(result, &self.desk.server))
             }
-            Ok(ServerResult::EmptyResult(_)) => {
-                let empty = CallToolResult::success(vec![]);
-                Ok(content::output(empty, &self.desk.server))
-            }
+            Ok(ServerResult::EmptyResult(_)) => Ok(content::output(
+                CallToolResult::success(vec![]),
+                &self.desk.server,
+            )),
             Ok(_) => Err(unknown(&format!("{NOT_UNDERSTOOD}."))),
             Err(Trouble::Input(error)) => Err(ToolError::Failed(error)),
             // What the server says about the call.
@@ -1034,12 +1029,7 @@ impl Call for Caller {
         limit: Duration,
     ) -> Result<Vec<Result<Item, String>>, String> {
         let params = ReadResourceRequestParams::new(uri);
-        let request = |(answers, state)| {
-            let mut params = params.clone();
-            params.input_responses = answers;
-            params.request_state = state;
-            ClientRequest::ReadResourceRequest(ReadResourceRequest::new(params))
-        };
+        let request = ClientRequest::ReadResourceRequest(ReadResourceRequest::new(params));
         match self.asking(request, limit).await? {
             ServerResult::ReadResourceResult(result) if result.contents.is_empty() => {
                 Err("The resource is empty".into())
@@ -1068,12 +1058,7 @@ impl Call for Caller {
                 .collect();
             params = params.with_arguments(arguments);
         }
-        let request = |(answers, state)| {
-            let mut params = params.clone();
-            params.input_responses = answers;
-            params.request_state = state;
-            ClientRequest::GetPromptRequest(GetPromptRequest::new(params))
-        };
+        let request = ClientRequest::GetPromptRequest(GetPromptRequest::new(params));
         match self.asking(request, limit).await? {
             ServerResult::GetPromptResult(result) => {
                 let messages = result.messages.into_iter();
@@ -1094,8 +1079,28 @@ enum Trouble {
     Input(String),
 }
 
-/// What a request gets when it is made again: the answers and the server's state.
-type Retry = (Option<BTreeMap<String, Value>>, Option<String>);
+/// For when the request is made again.
+fn set_answers(
+    request: &mut ClientRequest,
+    answers: Option<BTreeMap<String, Value>>,
+    state: Option<String>,
+) {
+    let (old_answers, old_state) = match request {
+        ClientRequest::CallToolRequest(CallToolRequest { params, .. }) => {
+            (&mut params.input_responses, &mut params.request_state)
+        }
+        ClientRequest::ReadResourceRequest(ReadResourceRequest { params, .. }) => {
+            (&mut params.input_responses, &mut params.request_state)
+        }
+        ClientRequest::GetPromptRequest(GetPromptRequest { params, .. }) => {
+            (&mut params.input_responses, &mut params.request_state)
+        }
+        // Others are not made again.
+        _ => return,
+    };
+    *old_answers = answers;
+    *old_state = state;
+}
 
 impl Caller {
     /// Makes the request, and again with what the server asks the user for. `session`:
@@ -1104,7 +1109,7 @@ impl Caller {
     async fn rounds(
         &self,
         session: Option<SessionId>,
-        request: impl Fn(Retry) -> ClientRequest + Send,
+        mut request: ClientRequest,
         limit: Duration,
         mut left: Duration,
     ) -> Result<ServerResult, Trouble> {
@@ -1116,10 +1121,9 @@ impl Caller {
                 .retain(|other| !Arc::ptr_eq(other, &scope));
             scope.ended.cancel();
         });
-        let mut retry = (None, None);
         let mut rounds = 0;
         loop {
-            let result = self.request(request(retry), limit, &mut left).await;
+            let result = self.request(request.clone(), limit, &mut left).await;
             let result = result.map_err(Trouble::Service)?;
             let asked = match &result {
                 ServerResult::InputRequiredResult(result) => serde_json::to_value(result).ok(),
@@ -1142,7 +1146,8 @@ impl Caller {
                 tokio::time::sleep(ROUND_PAUSE).await;
             }
             let state = asked["requestState"].as_str().map(str::to_owned);
-            retry = (Some(answers).filter(|answers| !answers.is_empty()), state);
+            let answers = Some(answers).filter(|answers| !answers.is_empty());
+            set_answers(&mut request, answers, state);
         }
     }
 
@@ -1282,7 +1287,7 @@ impl Caller {
     /// shown on its own. The error is for the user.
     async fn asking(
         &self,
-        request: impl Fn(Retry) -> ClientRequest + Send,
+        request: ClientRequest,
         limit: Duration,
     ) -> Result<ServerResult, String> {
         let result = self.rounds(None, request, limit, limit).await;
