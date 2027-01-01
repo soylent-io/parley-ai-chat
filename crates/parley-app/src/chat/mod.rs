@@ -712,7 +712,6 @@ impl Chat {
 
     /// Its window was opened: the widgets are new.
     pub fn shown(&mut self) -> Vec<Effect> {
-        self.cards_moved();
         self.is_drop_target = false;
         let Some(open) = &mut self.open else {
             return vec![];
@@ -741,7 +740,6 @@ impl Chat {
     pub fn dismiss(&mut self) -> Option<Vec<Effect>> {
         let preview = &mut self.open.as_mut()?.preview;
         preview.take()?;
-        self.cards_moved();
         Some(vec![self.focus()])
     }
 
@@ -791,9 +789,6 @@ impl Chat {
     }
 
     pub fn act(&mut self, action: Action, settings: &Settings) -> Vec<Effect> {
-        if !matches!(action, Action::DecideCall(..)) {
-            self.cards_moved();
-        }
         let Some(open) = &mut self.open else {
             return vec![];
         };

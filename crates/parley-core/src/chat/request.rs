@@ -48,7 +48,7 @@ pub fn build_request(
                 messages.push(builder.message(message));
                 if has_calls {
                     let results = history.get(index + 1).filter(|m| m.role == Role::Tool);
-                    messages.push(builder.results(message, results));
+                    messages.extend(builder.results(message, results));
                 }
             }
             // Sent with their calls.
@@ -124,7 +124,7 @@ impl Builder<'_> {
     }
 
     /// The results of the calls in `message`, in their order.
-    fn results(&self, message: &Message, results: Option<&Message>) -> ChatMessage {
+    fn results(&self, message: &Message, results: Option<&Message>) -> Vec<ChatMessage> {
         let results = message.tool_calls().map(|call| {
             let (content, is_error) = match results.and_then(|m| m.tool_result(call.id)) {
                 Some(result) => (self.content(result.content), result.is_error),
@@ -133,11 +133,21 @@ impl Builder<'_> {
             (call.id, call.name, content, is_error)
         });
         if self.as_text {
-            let parts = results.flat_map(|(_, name, content, _)| as_text(name, content));
-            return ChatMessage {
-                role: Role::User,
-                parts: parts.collect(),
-            };
+            let mut messages = Vec::new();
+            let mut parts = Vec::new();
+            for (_, name, content, _) in results {
+                let result = as_text(name, content);
+                let has_files = result.len() > 1;
+                parts.extend(result);
+                // Ollama gets the texts of a message apart from its images.
+                if has_files {
+                    messages.push(std::mem::take(&mut parts));
+                }
+            }
+            messages.extend((!parts.is_empty()).then_some(parts));
+            let role = Role::User;
+            let messages = messages.into_iter();
+            return messages.map(|parts| ChatMessage { role, parts }).collect();
         }
         let parts = results.map(|(id, name, content, is_error)| Part::ToolResult {
             tool_use_id: id.to_owned(),
@@ -145,10 +155,10 @@ impl Builder<'_> {
             content,
             is_error,
         });
-        ChatMessage {
+        vec![ChatMessage {
             role: Role::Tool,
             parts: parts.collect(),
-        }
+        }]
     }
 
     fn content(&self, content: &[ResultContent]) -> Vec<Part> {
@@ -422,6 +432,38 @@ mod tests {
             ];
             assert_eq!(request.messages, expected);
         }
+    }
+
+    #[test]
+    fn images_sent_with_text_end_their_message() {
+        let id = AttachmentId::generate();
+        let image = result("1", vec![ResultContent::Attachment { id }]);
+        let parts = vec![image, result("2", found("b"))];
+        let history = [
+            reply(
+                MessageStatus::Complete,
+                vec![call("1", None), call("2", None)],
+            ),
+            results(parts),
+        ];
+        let sent = Part::Thinking {
+            text: "stands for an image".into(),
+            signature: None,
+            redacted: false,
+            model: None,
+        };
+        let request = build_request(
+            "m",
+            &SessionSettings::default(),
+            &Capabilities::default(),
+            &[],
+            &history,
+            &[(id, sent.clone())].into(),
+        );
+        let first = [Part::Text("[Result of find: ]".into()), sent];
+        assert_eq!(request.messages[1].parts, first);
+        let second = [Part::Text("[Result of find: b]".into())];
+        assert_eq!(request.messages[2].parts, second);
     }
 
     #[test]

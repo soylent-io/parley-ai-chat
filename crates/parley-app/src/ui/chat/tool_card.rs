@@ -200,14 +200,24 @@ fn visible(text: &str) -> Cow<'_, str> {
         return text.into();
     }
     let mut shown = String::with_capacity(text.len() + 16);
+    let mut before = ' ';
     for c in text.chars() {
-        if is_hidden(c) {
+        if is_hidden(c) && !(c == EMOJI_STYLE && is_symbol(before)) {
             shown.extend(c.escape_unicode());
         } else {
             shown.push(c);
         }
+        before = c;
     }
     shown.into()
+}
+
+/// Shows the symbol before it in color, as most emoji in texts need.
+const EMOJI_STYLE: char = '\u{fe0f}';
+
+fn is_symbol(c: char) -> bool {
+    matches!(c, '\u{2190}'..='\u{27ff}' | '\u{2900}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+        && !is_hidden(c)
 }
 
 fn is_hidden(c: char) -> bool {
@@ -232,6 +242,10 @@ mod tests {
             ("\u{200b}\u{1b}[2m\r", "\\u{200b}\\u{1b}[2m\\u{d}"),
             ("x\u{e0041}", "x\\u{e0041}"),
             ("x\u{fe01}\u{2800}", "x\\u{fe01}\\u{2800}"),
+            (
+                "⚠\u{fe0f}\u{fe0f} x\u{fe0f}",
+                "⚠\u{fe0f}\\u{fe0f} x\\u{fe0f}",
+            ),
         ] {
             assert_eq!(visible(text), expected);
         }

@@ -689,6 +689,7 @@ async fn clicks_right_after_the_card_is_uncovered_are_ignored() {
     for uncover in [
         Message::Chat(Action::ToggleThinking(reply)),
         Message::DialogChoice(Choice::Cancel),
+        Message::Downloads(crate::downloads::Message::Hide(0)),
     ] {
         f.send(uncover);
         f.act(allow.clone());

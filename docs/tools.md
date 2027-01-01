@@ -28,7 +28,7 @@ A tool runs only if you allow it:
 - **Always allow for this tool** runs it, and from then on all calls of this tool, in every chat, without asking.
 - **Deny** tells the model that you denied the call. It goes on without the result.
 
-Read the arguments first: the model chose them, perhaps because of something it read. Characters that hide or reorder text are shown as codes, such as `\u{202e}`. A button does nothing in the first half second, so a double click cannot allow the next call.
+Read the arguments first: the model chose them, perhaps because of something it read. Characters that hide or reorder text are shown as codes, such as `\u{202e}`. The buttons do nothing in the first half second after the card appears, is uncovered or moves because of a click, so a double click cannot allow a call.
 
 ## Stop, limit and Continue
 

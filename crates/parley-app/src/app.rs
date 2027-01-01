@@ -136,6 +136,27 @@ pub struct Placement {
 }
 
 impl Message {
+    /// Whether it may uncover or move the tool cards in the chat, so that a click
+    /// right after it was not meant for them.
+    fn may_move_cards(&self) -> bool {
+        !matches!(
+            self,
+            Self::Chat(chat::Action::DecideCall(..))
+                // Those that do call `Chat::cards_moved`.
+                | Self::ChatEvent(_)
+                | Self::Core(_)
+                | Self::Downloads(downloads::Message::Progress(..))
+                | Self::GeometrySettled
+                | Self::MainUnused
+                | Self::SessionChanged(_)
+                | Self::SidebarEvent(_)
+                | Self::Tick
+                | Self::WindowFocused
+                | Self::WindowMoved(..)
+                | Self::WindowPlaced(..)
+        )
+    }
+
     /// The variant's name: payloads may hold text that must not be logged.
     fn name(&self) -> String {
         let mut text = format!("{self:?}");
@@ -590,6 +611,9 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Vec<Effect> {
+        if message.may_move_cards() {
+            self.chat.cards_moved();
+        }
         match message {
             Message::Core(event) => self.on_core_event(event),
             Message::ChatsOpened(result) => self.chats_opened(result),
@@ -1028,7 +1052,6 @@ impl App {
     }
 
     fn close_dialog(&mut self, choice: Choice) -> Vec<Effect> {
-        self.chat.cards_moved();
         match (self.dialog.take(), choice) {
             (Some(dialog), Choice::Confirm) => self.update(dialog.on_confirm),
             // Back to the message being edited.
