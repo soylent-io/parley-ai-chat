@@ -293,7 +293,7 @@ async fn free_models_are_offered_first() {
 async fn unsupported_parameters_are_kept_but_not_sent() {
     let models = vec![plain_model("a-1"), reasoning_model("think")];
     let mut f = chat_with(now(), models).await;
-    f.act(Action::ToggleParams);
+    f.act(Action::TogglePanel(Panel::Params));
     f.params(|p| p.temperature = Some(0.3));
     assert!(f.finds("Temperature") && f.finds("0.3"));
     assert!(!f.finds("Reasoning"));
@@ -346,7 +346,7 @@ async fn parameters_are_saved_with_the_chat() {
 #[tokio::test]
 async fn gemini_3_recommends_its_temperature() {
     let mut f = Fixture::chat().await;
-    f.act(Action::ToggleParams);
+    f.act(Action::TogglePanel(Panel::Params));
     f.act(Action::Pick(Pick::Model("gemini-3.8-flash".into())));
     let hint = "Gemini 3 recommends the default temperature";
     assert!(!f.finds(hint));
@@ -524,7 +524,7 @@ async fn pending_attachments_are_checked_for_the_chosen_model() {
     f.pick("vision");
     f.attach("a.png", png(4, 4)).await;
     f.type_text("Look");
-    f.act(Action::ToggleParams);
+    f.act(Action::TogglePanel(Panel::Params));
     f.pick("text");
     for text in ["Max tokens", "a.png", "IMG"] {
         assert!(f.finds(text), "{text}");

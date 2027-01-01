@@ -10,7 +10,7 @@ use parley_core::settings::Settings;
 
 use super::centered;
 use crate::app::Message;
-use crate::chat::{Action, CHAT_MENU_ID, Chat, OpenChat};
+use crate::chat::{Action, CHAT_MENU_ID, Chat, OpenChat, Panel};
 use crate::downloads::{SessionFormat, Subject, save_message};
 use crate::models::{self, Models};
 use crate::ui::icons;
@@ -51,7 +51,7 @@ pub fn view<'a>(
     if let Some(target) = target {
         let id = &target.endpoint.id;
         entries.push(Entry::Refresh(id.clone(), models.is_fetching(id)));
-        entries.push(Entry::Parameters(chat.params_open));
+        entries.push(Entry::Parameters(chat.panel == Some(Panel::Params)));
     }
     if !open.messages.is_empty() {
         entries.extend(SessionFormat::ALL.map(Entry::Export));
@@ -65,17 +65,19 @@ pub fn view<'a>(
             entries,
             move |entry| match entry {
                 Entry::Refresh(id, _) => Message::Models(models::Message::Refresh(id)),
-                Entry::Parameters(_) => Message::Chat(Action::ToggleParams),
+                Entry::Parameters(_) => Message::Chat(Action::TogglePanel(Panel::Params)),
                 Entry::Export(format) => save_message(Subject::Session(id, format)),
             },
         );
         // Another chat's is not open.
         keyed(id, menu)
     });
-    let panel = target.filter(|_| chat.params_open).map(|target| {
-        let on_pick = |choice| Message::Chat(Action::Pick(choice));
-        centered(params::view(models, target, open.params(), on_pick))
-    });
+    let panel = target
+        .filter(|_| chat.panel == Some(Panel::Params))
+        .map(|target| {
+            let on_pick = |choice| Message::Chat(Action::Pick(choice));
+            centered(params::view(models, target, open.params(), on_pick))
+        });
     column![
         // As high without the menu, or the messages would move.
         row![space::horizontal().height(icons::BUTTON), menu].padding([4.0, STYLE.spacing]),

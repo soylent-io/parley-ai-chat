@@ -33,6 +33,8 @@ use crate::ui::style::{STYLE, muted, secondary, small_button, weak_box};
 const USER_INDENT: f32 = 60.0;
 /// Around each message, for the highlight.
 pub const FRAME: f32 = 6.0;
+/// Shown until servers are running.
+const PREPARING: &str = "Starting tool servers…";
 /// Around all messages.
 pub const PADDING: f32 = STYLE.padding - FRAME;
 
@@ -62,7 +64,10 @@ pub fn view<'a>(
                 };
                 let cards = chat.cards(open, index, &tools).into_iter();
                 let cards = cards.map(|card| tool_card::view(open, view, card));
-                reply(view, cards.collect(), is_last, can, &style, &chat.formulas)
+                let is_preparing = is_last && chat.is_preparing(open);
+                let waiting = if is_preparing { PREPARING } else { "…" };
+                let cards = cards.collect();
+                reply(view, cards, is_last, can, waiting, &style, &chat.formulas)
             }
             Role::User => match editor.filter(|editor| editor.message == view.message.id) {
                 Some(editor) => edited(open, editor, chat.can_save(open, editor, settings)),
@@ -182,6 +187,7 @@ fn reply<'a>(
     cards: Vec<Element<'a, Message>>,
     is_last: bool,
     can: Can,
+    waiting: &'static str,
     style: &ReplyStyle,
     formulas: &'a Formulas,
 ) -> Element<'a, Message> {
@@ -241,7 +247,7 @@ fn reply<'a>(
     .height(icons::BUTTON)
     .spacing(STYLE.spacing)
     .align_y(Alignment::Center);
-    let status = status(view, has_text || has_cards);
+    let status = status(view, has_text || has_cards, waiting);
     let message = column![thinking(view), content, cards, status, footer]
         .spacing(STYLE.spacing)
         .width(Length::Fill);
@@ -278,7 +284,13 @@ fn thinking_label(is_streaming: bool, thought_for: Option<Duration>) -> String {
 }
 
 /// What there is to say besides the text.
-fn status(view: &MessageView, has_content: bool) -> Option<Element<'_, Message>> {
+///
+/// `waiting`: until something arrives.
+fn status<'a>(
+    view: &'a MessageView,
+    has_content: bool,
+    waiting: &'static str,
+) -> Option<Element<'a, Message>> {
     let line = match &view.message.status {
         MessageStatus::Failed { error } => {
             let (sentence, details) = split_error(error);
@@ -293,7 +305,7 @@ fn status(view: &MessageView, has_content: bool) -> Option<Element<'_, Message>>
             );
         }
         MessageStatus::Stopped => "Stopped",
-        MessageStatus::Streaming if view.message.parts.is_empty() && !has_content => "…",
+        MessageStatus::Streaming if view.message.parts.is_empty() && !has_content => waiting,
         MessageStatus::Complete if !has_content => "The model sent no text.",
         MessageStatus::Streaming | MessageStatus::Complete => return None,
     };

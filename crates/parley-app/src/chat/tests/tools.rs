@@ -2,14 +2,15 @@
 
 use parley_core::domain::{ResultContent, ToolOutcome};
 use parley_core::llm::Part;
-use parley_core::tools::{Answer, ToolContent, ToolError, ToolOutput};
+use parley_core::mcp::Transport;
+use parley_core::tools::{Answer, Approval, ToolContent, ToolDef, ToolError, ToolOutput};
 use parley_typst::math::MathError;
 use serde_json::{Value, json};
 
 use super::pane::{copied, drag_and_copy, with_messages};
 use super::*;
 use crate::chat::math::FormulaKey;
-use crate::chat::tools::TOO_EARLY;
+use crate::chat::tools::{TOO_EARLY, prepare_tools};
 use crate::models::Pick;
 use crate::ui::confirm::Choice;
 
@@ -646,9 +647,9 @@ async fn model_without_tools() {
     assert_eq!(f.request(1).tools.len(), 1);
 }
 
-/// Parley ended while the call waited.
+/// Parley ended before the result was stored: the call may have run.
 #[tokio::test]
-async fn unanswered_calls_are_not_run() {
+async fn calls_without_a_result_have_an_unknown_outcome() {
     let call = MessagePart::ToolUse {
         id: "1".into(),
         name: "find".into(),
@@ -661,12 +662,19 @@ async fn unanswered_calls_are_not_run() {
         ..reply("")
     };
     let mut f = with_messages(vec![user("Hello"), reply]).await;
-    assert_eq!(f.states(), ["NotRun"]);
-    assert!(f.finds("Not run") && !f.finds("Allow once"));
+    assert_eq!(f.states(), ["Unknown"]);
+    assert!(f.finds("Outcome unknown") && !f.finds("Allow once"));
     f.tools.offer(&["find"]);
     f.ask("Go on").await;
     let sent = &f.request(0).messages[2];
     assert_eq!(sent.role, Role::Tool);
+    let [Part::ToolResult { content, .. }] = &sent.parts[..] else {
+        panic!("{sent:?}");
+    };
+    let [Part::Text(text)] = &content[..] else {
+        panic!("{content:?}");
+    };
+    assert!(text.contains("may have run"), "{text}");
 }
 
 #[tokio::test]
@@ -750,4 +758,121 @@ async fn a_tool_that_is_gone_is_not_allowed() {
     assert_eq!(f.tools.calls(), []);
     assert_eq!(f.sent_results(), [("Unknown tool".into(), true)]);
     f.finish_reply("Ok.").await;
+}
+
+#[tokio::test]
+async fn servers_start_before_the_first_request() {
+    let mut f = Fixture::chat().await;
+    f.tools.offer_prepared(&["find"], Duration::from_millis(50));
+    f.type_text("Hello");
+    f.act(Action::Send);
+    f.until(|f| f.finds("Starting tool servers…")).await;
+    assert!(f.provider.sent.lock().unwrap().is_empty());
+    f.requested().await;
+    assert!(!f.finds("Starting tool servers…"));
+    assert_eq!(f.request(0).tools.len(), 1);
+    f.finish_reply("Hi.").await;
+    f.assert_stored().await;
+
+    // Stop gives up.
+    f.tools.offer_prepared(&["find"], Duration::from_secs(9999));
+    f.type_text("Hello");
+    f.act(Action::Send);
+    f.until(|f| f.finds("Starting tool servers…")).await;
+    f.act(Action::Stop);
+    assert!(!f.is_busy());
+    assert_eq!(*f.status(), MessageStatus::Stopped);
+    let (session, reply) = (f.open().id, f.last().message.id);
+    f.send(Message::ChatEvent(Event::ToolsReady(session, reply)));
+    assert_eq!(f.provider.sent.lock().unwrap().len(), 1);
+}
+
+/// Its calls never give a result.
+struct Panics(FakeToolRegistry);
+
+#[async_trait::async_trait]
+impl ToolRegistry for Panics {
+    fn tools(&self, chat: &ToolOverrides) -> Arc<[ToolDef]> {
+        self.0.tools(chat)
+    }
+
+    fn must_prepare(&self, _chat: &ToolOverrides) -> bool {
+        true
+    }
+
+    async fn prepare(&self, _chat: &ToolOverrides) {
+        panic!("test");
+    }
+
+    async fn call(&self, _: SessionId, _: &str, _: Value) -> Result<ToolOutput, ToolError> {
+        panic!("test");
+    }
+
+    fn set_approval(&self, _name: &str, _approval: Approval) {}
+}
+
+#[tokio::test]
+async fn a_panic_ends_the_call() {
+    let tools = Arc::new(Panics(FakeToolRegistry::new(&["find"])));
+    let (session, reply) = (SessionId::generate(), MessageId::generate());
+    let prepared = prepare_tools(session, reply, ToolOverrides::default(), tools.clone());
+    let (message, _) = first_message(prepared).await;
+    let Message::ChatEvent(Event::ToolsReady(of, _)) = message else {
+        panic!("{message:?}");
+    };
+    assert_eq!(of, session);
+
+    let dir = tempfile::tempdir().unwrap();
+    let run = ToolRun {
+        session,
+        reply,
+        call: chat::ToolCall {
+            id: "1".into(),
+            name: "find".into(),
+            input: json!({}),
+        },
+    };
+    let called = run_tool(run, tools, Store::open(dir.path()).unwrap());
+    let (message, _) = first_message(called).await;
+    let Message::ChatEvent(Event::ToolDone(.., result)) = message else {
+        panic!("{message:?}");
+    };
+    assert!(result.is_error);
+    let [ResultContent::Text { text }] = &result.content[..] else {
+        panic!("{result:?}");
+    };
+    assert!(text.ends_with("The tool may have run."), "{text}");
+}
+
+#[tokio::test]
+async fn a_chat_chooses_its_servers_from_the_next_step() {
+    let mut settings = with_endpoints(&["a"]);
+    let transport = Transport::Http {
+        url: "http://localhost".into(),
+        headers: vec![],
+    };
+    let server = McpServer::new("Files", transport);
+    settings.mcp_servers.push(server.clone());
+    let mut f = Fixture::new(settings, async |_| {}).await;
+    f.new_chat().await;
+    f.tools.offer(&["find"]);
+    f.ask("Hello").await;
+    f.act(Action::UseServer(server.id.clone(), false));
+    f.act(Action::UseTool(server.id.clone(), "x".into(), false));
+    // Not in this step.
+    f.app.chat().tools(f.open().id);
+    assert!(f.tools.chat().is_empty());
+    f.answer_calls(&[("find", json!({}))]);
+    f.until_states(&["Asking"]).await;
+    f.answer_card("Deny");
+    f.requested().await;
+    let chosen = f.tools.chat();
+    assert!(!chosen.uses(&server) && !chosen.uses_tool(&server, "x"));
+    f.finish_reply("Ok.").await;
+    let session = f.store.session(f.open().id).await.unwrap();
+    assert_eq!(session.settings.tools, chosen);
+
+    f.act(Action::UseServer(server.id.clone(), true));
+    f.act(Action::UseTool(server.id.clone(), "x".into(), true));
+    assert!(f.open().tool_choice().unwrap().is_empty());
 }

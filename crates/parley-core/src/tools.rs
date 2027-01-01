@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::domain::SessionId;
+use crate::mcp::ToolOverrides;
 
 /// A tool as the model sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +56,9 @@ pub struct ToolDef {
     pub spec: ToolSpec,
     pub approval: Approval,
     pub display_name: String,
+    /// Who runs it. An answer to a card is for this one only: another tool may get
+    /// the name.
+    pub origin: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -97,11 +101,21 @@ impl fmt::Display for ToolError {
 /// Offers tools and runs them. It limits the time and the size of results.
 #[async_trait::async_trait]
 pub trait ToolRegistry: Send + Sync {
-    /// Those the session can use now. Called often and while drawing: only
-    /// reads what is known.
-    fn tools(&self, session: SessionId) -> Arc<[ToolDef]>;
+    /// Those a chat with these settings can use now. Called often and while
+    /// drawing: only reads what is known.
+    fn tools(&self, chat: &ToolOverrides) -> Arc<[ToolDef]>;
 
-    /// Runs a tool the user allowed. Dropping the future cancels the call.
+    /// Whether [`Self::prepare`] may find more tools for the chat.
+    fn must_prepare(&self, _chat: &ToolOverrides) -> bool {
+        false
+    }
+
+    /// Finds out which tools the chat has, before a turn. Dropping the future
+    /// gives up.
+    async fn prepare(&self, _chat: &ToolOverrides) {}
+
+    /// Runs a tool the user allowed. It must end, and an error must say so if the
+    /// tool may have run. Dropping the future cancels the call.
     async fn call(
         &self,
         session: SessionId,
@@ -119,7 +133,7 @@ pub struct NoTools;
 
 #[async_trait::async_trait]
 impl ToolRegistry for NoTools {
-    fn tools(&self, _session: SessionId) -> Arc<[ToolDef]> {
+    fn tools(&self, _chat: &ToolOverrides) -> Arc<[ToolDef]> {
         Arc::default()
     }
 
@@ -142,7 +156,8 @@ mod fake {
     use serde_json::json;
 
     use super::{
-        Approval, Arc, SessionId, ToolDef, ToolError, ToolOutput, ToolRegistry, ToolSpec, Value,
+        Approval, Arc, SessionId, ToolDef, ToolError, ToolOutput, ToolOverrides, ToolRegistry,
+        ToolSpec, Value,
     };
 
     /// What a call gives, and after which time.
@@ -166,6 +181,10 @@ mod fake {
         tools: Vec<ToolDef>,
         answers: HashMap<String, VecDeque<Answer>>,
         calls: Vec<(String, Value)>,
+        /// Offered once they are prepared, after this time.
+        unprepared: Option<(Vec<ToolDef>, Duration)>,
+        /// The latest one asked for.
+        chat: ToolOverrides,
     }
 
     /// Gives scripted answers, or the arguments as text, and records the calls.
@@ -182,7 +201,23 @@ mod fake {
 
         /// From now on only these, each asking first.
         pub fn offer(&self, names: &[&str]) {
-            self.state().tools = names
+            self.state().tools = Self::named(names);
+        }
+
+        /// From now on only these, once they were prepared for this long.
+        pub fn offer_prepared(&self, names: &[&str], takes: Duration) {
+            let mut state = self.state();
+            state.tools.clear();
+            state.unprepared = Some((Self::named(names), takes));
+        }
+
+        /// The choice of the chat whose tools were last asked for.
+        pub fn chat(&self) -> ToolOverrides {
+            self.state().chat.clone()
+        }
+
+        fn named(names: &[&str]) -> Vec<ToolDef> {
+            names
                 .iter()
                 .map(|name| ToolDef {
                     spec: ToolSpec {
@@ -195,8 +230,16 @@ mod fake {
                     },
                     approval: Approval::Ask,
                     display_name: format!("Fake: {name}"),
+                    origin: "fake".into(),
                 })
-                .collect();
+                .collect()
+        }
+
+        /// Another one has the names now.
+        pub fn set_origin(&self, origin: &str) {
+            for tool in &mut self.state().tools {
+                origin.clone_into(&mut tool.origin);
+            }
         }
 
         /// The next one of this tool.
@@ -218,8 +261,23 @@ mod fake {
 
     #[async_trait::async_trait]
     impl ToolRegistry for FakeToolRegistry {
-        fn tools(&self, _session: SessionId) -> Arc<[ToolDef]> {
-            self.state().tools.clone().into()
+        fn tools(&self, chat: &ToolOverrides) -> Arc<[ToolDef]> {
+            let mut state = self.state();
+            state.chat = chat.clone();
+            state.tools.clone().into()
+        }
+
+        fn must_prepare(&self, _chat: &ToolOverrides) -> bool {
+            self.state().unprepared.is_some()
+        }
+
+        async fn prepare(&self, _chat: &ToolOverrides) {
+            let takes = self.state().unprepared.as_ref().map(|(_, takes)| *takes);
+            tokio::time::sleep(takes.unwrap_or_default()).await;
+            let mut state = self.state();
+            if let Some((tools, _)) = state.unprepared.take() {
+                state.tools = tools;
+            }
         }
 
         async fn call(
@@ -301,7 +359,11 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(3));
         assert_eq!(fake.calls().len(), 4);
         fake.set_approval("b", Approval::AlwaysAllow);
-        let approvals: Vec<_> = fake.tools(session).iter().map(|t| t.approval).collect();
+        let approvals: Vec<_> = fake
+            .tools(&ToolOverrides::default())
+            .iter()
+            .map(|t| t.approval)
+            .collect();
         assert_eq!(approvals, [Approval::Ask, Approval::AlwaysAllow]);
     }
 }

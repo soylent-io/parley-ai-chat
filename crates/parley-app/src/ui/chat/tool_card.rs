@@ -116,7 +116,7 @@ fn state_label(state: &CardState<'_>) -> Cow<'static, str> {
             ToolOutcome::NotRun => "Not run",
             ToolOutcome::LimitReached => "Not run: limit reached",
         },
-        CardState::NotRun => "Not run",
+        CardState::Unknown => "Outcome unknown",
     }
     .into()
 }
@@ -271,7 +271,7 @@ mod tests {
                 CardState::Ended(ToolOutcome::LimitReached, &[]),
                 "Not run: limit reached",
             ),
-            (CardState::NotRun, "Not run"),
+            (CardState::Unknown, "Outcome unknown"),
         ] {
             assert_eq!(state_label(&state), expected);
         }

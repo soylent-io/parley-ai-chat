@@ -939,7 +939,9 @@ impl App {
         use chat::Action;
         let shows_models = match &action {
             Action::Pick(pick) => self.picked(Place::Chat, pick),
-            Action::ToggleParams => !self.chat.params_open,
+            Action::TogglePanel(chat::Panel::Params) => {
+                self.chat.panel != Some(chat::Panel::Params)
+            }
             _ => false,
         };
         let effects = self.chat.act(action, &self.settings);
@@ -1611,6 +1613,11 @@ impl App {
                 let (services, store) = (self.services.clone(), store.clone());
                 let stream = chat::stream_reply(*step, listed, services, store);
                 self.start_work(session, Task::stream(stream))
+            }
+            chat::Effect::PrepareTools(session, reply, chosen) => {
+                let tools = self.services.tools.clone();
+                let task = chat::prepare_tools(session, reply, *chosen, tools);
+                self.start_work(session, task)
             }
             chat::Effect::RunTool(run) => {
                 let session = run.session;

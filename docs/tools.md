@@ -16,7 +16,8 @@ Each call has a card below the text of the reply, with the name of the tool and 
 | Running | With the time it has taken |
 | Done, Error | The model got the result or the error and goes on |
 | Denied, Stopped | By you; it did not run or was cancelled |
-| Not run | The arguments were not valid, the tool does not exist, the limit was reached, or Parley ended before |
+| Not run | The arguments were not valid, the tool does not exist, or the limit was reached |
+| Outcome unknown | Parley ended before the result was stored: the tool may have run |
 
 Arguments and results go to the model's provider, like your messages. Images in results are shown on the card, and sent to models that accept images.
 
@@ -32,7 +33,7 @@ Read the arguments first: the model chose them, perhaps because of something it 
 
 ## Stop, limit and Continue
 
-- **Stop** ends the whole reply: it cancels the running call, and the ones that wait do not run.
+- **Stop** ends the whole reply: it cancels the running call, and the ones that wait do not run. A cancelled call may already have changed something; the model is told so.
 - One message leads to at most 25 calls. Change this in Settings → Tools, from 1 to 200; it applies from the next message.
 - At the limit the reply ends. **Continue** below it lets the model go on, with the full limit again. It is also offered if Parley ended after a call and before the model went on.
 - **Retry** after a failure repeats only the last request. **Regenerate** replaces the whole reply with its calls; new calls ask again.
