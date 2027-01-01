@@ -5,6 +5,7 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use parley_core::mcp::{EnvVar, McpServer, McpTool, ToolCache, Transport};
@@ -287,6 +288,7 @@ impl Connection {
         let caller = Caller {
             peer: service.peer().clone(),
             hidden,
+            was_closed: AtomicBool::new(false),
         };
         let ended = CancellationToken::new();
         let on_end = ended.clone().drop_guard();
@@ -647,12 +649,14 @@ fn collect_branches<'a>(
 struct Caller {
     peer: Peer<RoleClient>,
     hidden: Hidden,
+    /// A call found out. The peer may say so only a moment later.
+    was_closed: AtomicBool,
 }
 
 #[async_trait::async_trait]
 impl Call for Caller {
     fn is_gone(&self) -> bool {
-        self.peer.is_transport_closed()
+        self.was_closed.load(Ordering::Relaxed) || self.peer.is_transport_closed()
     }
 
     async fn call(
@@ -711,6 +715,9 @@ impl Caller {
                 unknown(&format!("Tool timed out after {} s.", timeout.as_secs()))
             }
             ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
+                if matches!(error, ServiceError::TransportClosed) {
+                    self.was_closed.store(true, Ordering::Relaxed);
+                }
                 unknown(&format!("{server} stopped before it answered."))
             }
             error => {
