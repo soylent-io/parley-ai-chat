@@ -55,7 +55,7 @@ One task per running server owns its connection. States: `Stopped`, `Starting`, 
 | | macOS | Windows | Linux |
 |---|---|---|---|
 | `PATH` | GUI apps get a minimal `PATH`; resolved once at startup from the login shell (`$SHELL -ilc 'printf %s "$PATH"'`, 3 s timeout), else defaults + `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin` | inherited | same login-shell lookup when started from a desktop launcher |
-| Command lookup | `which` on the resolved `PATH` | `which` with `PATHEXT` (`npx` → `npx.cmd`; Rust std quotes `.cmd`/`.bat` args safely or refuses) | `which` |
+| Command lookup | `which` on the server's own `PATH` variable, then the resolved `PATH` | `which` with `PATHEXT` (`npx` → `npx.cmd`; Rust std quotes `.cmd`/`.bat` args safely or refuses) | `which` |
 | Console | — | `CREATE_NO_WINDOW` | — |
 | Process tree | own process group, `SIGTERM` to the group | Job object with kill-on-close | own process group |
 | Quit path | Cmd-Q, menus and logout reach `update` via `applicationShouldTerminate:`; the stop runs as change 3's shutdown hook before the app replies | close/Alt-F4/Ctrl-Q run the shutdown hook; job closes with the app on a crash | close/Ctrl-Q run the shutdown hook |

@@ -57,6 +57,6 @@ In a chat, **Tools** in the chat's menu opens a panel to turn servers and tools 
 
 ## "Command not found"
 
-Apps started from the Dock or a desktop menu do not get the `PATH` of your terminal. On macOS and Linux Parley asks your login shell for it once per run, and if that takes more than 3 seconds uses `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `~/.cargo/bin` besides the system's. The error names the folders that were searched. If yours is missing, for example with `nvm` or `mise`, use the full path of the command, and restart Parley after changing your shell's configuration.
+Apps started from the Dock or a desktop menu do not get the `PATH` of your terminal. On macOS and Linux Parley asks your login shell for it once per run, and if that takes more than 3 seconds uses `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `~/.cargo/bin` besides the system's. The error names the folders that were searched. If yours is missing, for example with `nvm` or `mise`, use the full path of the command or set `PATH` for the server, which is searched first, and restart Parley after changing your shell's configuration.
 
 On Windows the `PATH` of your account is used; `npx` finds `npx.cmd`. A `\` in a command line is a plain character there.

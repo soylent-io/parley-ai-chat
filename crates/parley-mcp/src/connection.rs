@@ -387,7 +387,6 @@ fn prepared<'a>(
         let text = format!("Working folder not found: {}", cwd.display());
         return Err(Failure::permanent(text));
     }
-    let program = find(command, path, &cwd)?;
     let mut values = Vec::new();
     for var in env {
         let value = var.value.as_deref().or_else(|| secrets.get(&var.name));
@@ -397,6 +396,17 @@ fn prepared<'a>(
         };
         values.push((var.name.as_str(), value));
     }
+    let is_path =
+        |name: &str| name == "PATH" || (cfg!(windows) && name.eq_ignore_ascii_case("PATH"));
+    let own = values.iter().find(|(name, _)| is_path(name));
+    let program = match own {
+        Some((_, own)) => find(
+            command,
+            &path::joined(Some(OsStr::new(own)), Some(path), vec![]),
+            &cwd,
+        )?,
+        None => find(command, path, &cwd)?,
+    };
     Ok(Command {
         program,
         args: args.iter().map(|arg| path::expanded(arg)).collect(),
@@ -647,6 +657,32 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_path_of_the_server_is_searched_first() {
+        let (own, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+        for dir in [&own, &other] {
+            let program = std::env::current_exe().unwrap();
+            std::fs::hard_link(&program, dir.path().join(name))
+                .or_else(|_| std::fs::copy(&program, dir.path().join(name)).map(drop))
+                .unwrap();
+        }
+        let env = |name: &str, dir: &Path| EnvVar {
+            name: name.into(),
+            value: Some(dir.to_string_lossy().into_owned()),
+        };
+        let found = |env: &[EnvVar], path: &Path| {
+            let secrets = Secrets::default();
+            let command = prepared(name, &[], None, env, &secrets, path.as_os_str());
+            command.map(|command| command.program).ok()
+        };
+        let (own, other, none) = (own.path(), other.path(), Path::new("/none"));
+        assert_eq!(found(&[env("PATH", own)], other), Some(own.join(name)));
+        assert_eq!(found(&[env("PATH", none)], other), Some(other.join(name)));
+        assert_eq!(found(&[env("MY_PATH", own)], other), Some(other.join(name)));
+        assert_eq!(found(&[env("MY_PATH", own)], none), None);
+    }
 
     #[tokio::test]
     async fn errors_do_not_have_the_url() {

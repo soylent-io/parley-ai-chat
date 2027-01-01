@@ -100,7 +100,7 @@ fn usual() -> Vec<PathBuf> {
     .collect()
 }
 
-fn joined(shell: Option<&OsStr>, own: Option<&OsStr>, usual: Vec<PathBuf>) -> OsString {
+pub(crate) fn joined(shell: Option<&OsStr>, own: Option<&OsStr>, usual: Vec<PathBuf>) -> OsString {
     let mut folders: Vec<PathBuf> = Vec::new();
     let known = shell.into_iter().chain(own).flat_map(std::env::split_paths);
     for folder in known.chain(usual) {
