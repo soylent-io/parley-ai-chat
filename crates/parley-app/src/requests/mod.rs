@@ -175,7 +175,7 @@ pub struct Form {
     pub values: Vec<FieldValue>,
     /// What the server gets of them.
     checked: Result<Map<String, Value>, FieldErrors>,
-    /// Errors of the others are shown only once they are changed.
+    /// Errors of empty fields are shown only once they are changed.
     touched: Vec<bool>,
 }
 
@@ -203,10 +203,16 @@ impl Form {
         self.checked.is_ok()
     }
 
-    /// What is wrong with what the user entered.
+    /// What is wrong with what the user entered, or with the default of the server.
     pub fn error(&self, index: usize) -> Option<&str> {
-        let is_touched = self.touched.get(index).copied().unwrap_or_default();
-        let errors = self.checked.as_ref().err().filter(|_| is_touched)?;
+        let is_empty = match self.values.get(index)? {
+            FieldValue::Text(text) => text.is_empty(),
+            FieldValue::Switch(_) => false,
+            FieldValue::One(chosen) => chosen.is_none(),
+            FieldValue::Many(chosen) => chosen.is_empty(),
+        };
+        let is_shown = self.touched[index] || !is_empty;
+        let errors = self.checked.as_ref().err().filter(|_| is_shown)?;
         errors.get(&index).map(String::as_str)
     }
 }
@@ -417,15 +423,8 @@ impl Requests {
                 None => State::Notice(UNSUPPORTED_FORM.into()),
             },
         };
-        // The same again tells nothing new.
-        if let State::Notice(text) = &state {
-            self.items.retain(|item| {
-                let is_same = matches!(&item.state, State::Notice(old) if old == text);
-                !is_same || item.server != server
-            });
-        }
         let now = self.clock.now();
-        self.items.push(Item {
+        self.add(Item {
             id,
             server,
             server_name: asking.name.clone(),
@@ -437,6 +436,17 @@ impl Requests {
             return self.run(id, true, context);
         }
         self.show(id)
+    }
+
+    fn add(&mut self, item: Item) {
+        // The same notice again tells nothing new.
+        if let State::Notice(text) = &item.state {
+            self.items.retain(|other| {
+                let is_same = matches!(&other.state, State::Notice(old) if old == text);
+                !is_same || other.server != item.server
+            });
+        }
+        self.items.push(item);
     }
 
     /// The user has to look at it.
@@ -464,7 +474,7 @@ impl Requests {
         }
         item.state = State::Notice(CANCELLED_BY_SERVER.into());
         item.since = self.clock.now();
-        self.items.push(item);
+        self.add(item);
         vec![]
     }
 

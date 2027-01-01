@@ -490,11 +490,37 @@ async fn a_server_gives_up() {
     });
     assert!(!f.finds(SHEET));
     // The same notice is shown once.
+    for id in [5, 6] {
+        f.asks_for(id, form_kind());
+        f.server_event(McpEvent::InputClosed {
+            id: InputId(id),
+            by_server: true,
+        });
+    }
+    f.press_late("Dismiss");
+    assert!(!f.finds(SHEET));
     f.asks_for(3, InputKind::UnsupportedForm);
     f.asks_for(4, InputKind::UnsupportedForm);
     f.press_late("Dismiss");
     assert!(!f.finds(SHEET));
     assert_eq!(f.answers(), []);
+}
+
+#[tokio::test]
+async fn a_wrong_default_is_told() {
+    let mut f = without_chat().await;
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "mail": {"type": "string", "format": "email", "default": "none"},
+            "name": {"type": "string"},
+        },
+        "required": ["name"],
+    });
+    let form = form_spec(&schema).unwrap();
+    let message = String::new();
+    f.asks_for(1, InputKind::Form { message, form });
+    assert!(f.finds("Enter an email address") && !f.finds("Required"));
 }
 
 #[tokio::test]

@@ -92,7 +92,9 @@ impl ToolLoop {
 
     /// The running call asked for this; it is kept with the result.
     pub fn asked(&mut self, input: ToolInput) {
-        if self.running().is_some() {
+        // What costs nothing is told once, however often the server repeats it.
+        let is_new = matches!(input, ToolInput::Sampling { .. }) || !self.inputs.contains(&input);
+        if is_new && self.running().is_some() {
             self.inputs.push(input);
         }
     }
@@ -399,9 +401,17 @@ mod tests {
         // Nothing runs.
         turn.asked(ToolInput::UnsupportedForm);
         turn.step_ended(&step(&["a", "a", "b"]), &tools).unwrap();
-        turn.asked(ToolInput::UnsupportedForm);
+        let sampling = ToolInput::Sampling {
+            model: "m".into(),
+            usage: crate::domain::Usage::default(),
+        };
+        for input in [&ToolInput::UnsupportedForm, &sampling] {
+            turn.asked(input.clone());
+            turn.asked(input.clone());
+        }
         let ran = turn.ran("0", ok("x"), false, &tools).unwrap();
-        assert_eq!(inputs(&ran.results), [[ToolInput::UnsupportedForm]]);
+        let expected = [ToolInput::UnsupportedForm, sampling.clone(), sampling];
+        assert_eq!(inputs(&ran.results), [expected]);
         assert_eq!(turn.inputs(), []);
         turn.asked(ToolInput::CancelledByServer);
         let stopped = inputs(&turn.stop());

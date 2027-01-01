@@ -7,7 +7,10 @@ use serde_json::{Map, Number, Value};
 use url::Url;
 
 const MAX_FIELDS: usize = 50;
-const MAX_OPTIONS: usize = 500;
+/// Of all fields together.
+const MAX_OPTIONS: usize = 1000;
+/// Of all texts together, in bytes.
+const MAX_TEXT: usize = 100 * 1024;
 /// Without letters' case and other characters.
 const SENSITIVE: [&str; 5] = ["password", "token", "secret", "apikey", "card"];
 
@@ -93,6 +96,29 @@ impl FormSpec {
     }
 }
 
+impl Field {
+    /// Of what the server wrote.
+    fn text_size(&self) -> usize {
+        let default = match &self.default {
+            FieldValue::Text(text) => text.len(),
+            _ => 0,
+        };
+        let options = self.kind.options().iter();
+        let options = options.map(|option| option.value.len() + option.title.len());
+        let description = self.description.as_ref().map_or(0, String::len);
+        self.name.len() + self.title.len() + description + default + options.sum::<usize>()
+    }
+}
+
+impl FieldKind {
+    fn options(&self) -> &[Choice] {
+        match self {
+            Self::One(options) | Self::Many { options, .. } => options,
+            _ => &[],
+        }
+    }
+}
+
 /// The form for a `requestedSchema`.
 pub fn form_spec(schema: &Value) -> Result<FormSpec, Unsupported> {
     if schema["type"] != "object" {
@@ -127,7 +153,12 @@ pub fn form_spec(schema: &Value) -> Result<FormSpec, Unsupported> {
             kind,
         })
     });
-    let fields = fields.collect::<Result<_, _>>()?;
+    let fields = fields.collect::<Result<Vec<Field>, _>>()?;
+    let options = || fields.iter().flat_map(|field| field.kind.options());
+    let texts = fields.iter().map(Field::text_size);
+    if options().count() > MAX_OPTIONS || texts.sum::<usize>() > MAX_TEXT {
+        return Err(Unsupported);
+    }
     Ok(FormSpec { fields })
 }
 
@@ -196,7 +227,7 @@ fn options(schema: &Value, titled: &str) -> Result<Option<Vec<Choice>>, Unsuppor
         (None, None) => return Ok(None),
     };
     match options {
-        Some(options) if (1..=MAX_OPTIONS).contains(&options.len()) => Ok(Some(options)),
+        Some(options) if !options.is_empty() => Ok(Some(options)),
         _ => Err(Unsupported),
     }
 }
@@ -358,6 +389,33 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn large_forms_are_unsupported() {
+        let form = |fields: usize, schema: Value| {
+            let properties = (0..fields).map(|index| (format!("f{index}"), schema.clone()));
+            let properties: Map<String, Value> = properties.collect();
+            form_spec(&json!({"type": "object", "properties": properties}))
+        };
+        let list = |options: usize| {
+            let options: Vec<_> = (0..options).map(|index| index.to_string()).collect();
+            json!({"type": "array", "items": {"enum": options}})
+        };
+        let text = |key: &str, size: usize| json!({"type": "string", key: "x".repeat(size)});
+        assert!(form(50, text("title", 1000)).is_ok());
+        assert!(form(2, list(500)).is_ok());
+        for (fields, schema) in [
+            (51, text("title", 1)),
+            (2, list(501)),
+            (1, text("title", 200_000)),
+            (1, text("description", 200_000)),
+            (1, text("default", 200_000)),
+            (2, text("title", 60_000)),
+            (1, json!({"type": "string", "enum": ["x".repeat(200_000)]})),
+        ] {
+            assert_eq!(form(fields, schema), Err(Unsupported), "{fields}");
+        }
+    }
 
     fn field(schema: &Value, is_required: bool) -> Result<FormSpec, Unsupported> {
         let required = if is_required { vec!["a"] } else { vec![] };
