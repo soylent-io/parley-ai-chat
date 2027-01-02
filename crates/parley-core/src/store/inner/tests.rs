@@ -312,6 +312,8 @@ fn only_messages_count_as_activity() {
             },
         )
         .unwrap();
+    f.store.set_pinned(old, true).unwrap();
+    f.store.set_pinned(old, false).unwrap();
     f.store.archive_session(old).unwrap();
     f.store.unarchive_session(old).unwrap();
     let session = f.store.session(old).unwrap();
@@ -374,6 +376,45 @@ fn archive_and_unarchive_move_between_lists() {
     assert_eq!(f.list(SessionFilter::Archived), []);
 }
 
+#[test]
+fn pinned_sessions_come_first() {
+    let mut f = Fixture::new();
+    let [a, b, c, other] = [(); 4].map(|()| f.session());
+    for id in [a, c] {
+        f.store.set_pinned(id, true).unwrap();
+        assert!(f.store.session_summary(id).unwrap().pinned);
+    }
+    assert_eq!(f.list(SessionFilter::Active), [c, a, other, b]);
+    f.append(a, user("hi", &[]));
+    f.append(b, user("hi", &[]));
+    assert_eq!(f.list(SessionFilter::Active), [a, c, b, other]);
+
+    let f = f.reopen();
+    assert_eq!(f.list(SessionFilter::Active), [a, c, b, other]);
+    f.store.set_pinned(c, false).unwrap();
+    assert!(!f.store.session_summary(c).unwrap().pinned);
+    assert_eq!(f.list(SessionFilter::Active), [a, b, other, c]);
+}
+
+#[test]
+fn the_archive_keeps_pins_but_not_their_order() {
+    let f = Fixture::new();
+    let (a, b, c) = (f.session(), f.session(), f.session());
+    f.store.set_pinned(a, true).unwrap();
+    for id in [a, b] {
+        f.clock.advance(1);
+        f.store.archive_session(id).unwrap();
+    }
+    assert_eq!(f.list(SessionFilter::Archived), [b, a]);
+    let first = f.store.list_sessions(SessionFilter::Archived, None, 1);
+    let next = f
+        .store
+        .list_sessions(SessionFilter::Archived, first.unwrap().next, 1);
+    assert_eq!(next.unwrap().sessions[0].id, a);
+    f.store.unarchive_session(a).unwrap();
+    assert_eq!(f.list(SessionFilter::Active), [a, c]);
+}
+
 /// The rest of the list in pages of 50.
 fn pages(
     f: &Fixture,
@@ -399,14 +440,21 @@ fn pages_return_every_session_once() {
         // Groups of 7 with equal times.
         f.clock.advance((i % 7) / 6);
         let settings = SessionSettings::default();
-        ids.push(f.store.create_session(settings).unwrap().id);
+        let id = f.store.create_session(settings).unwrap().id;
+        // More than a page.
+        f.store.set_pinned(id, i % 2 == 0).unwrap();
+        ids.push(id);
     }
     let sizes = |pages: &[Vec<SessionSummary>]| pages.iter().map(Vec::len).collect::<Vec<_>>();
 
     let active = pages(&f, SessionFilter::Active, None);
     assert_eq!(sizes(&active), [50, 50, 20]);
     let rows = active.concat();
-    assert!(rows.is_sorted_by(|a, b| (a.updated_at, a.id) > (b.updated_at, b.id)));
+    assert!(
+        rows.is_sorted_by(|a, b| {
+            (a.pinned, a.updated_at, a.id) > (b.pinned, b.updated_at, b.id)
+        })
+    );
 
     // A listed session with new activity moves up and does not come again.
     let first = f
@@ -442,7 +490,7 @@ fn lists_use_the_indexes() {
         (SessionFilter::Active, "sessions_active"),
         (SessionFilter::Archived, "sessions_archived"),
     ] {
-        let plan = f.plan(list_sql(filter), params![1, "x", 1]);
+        let plan = f.plan(list_sql(filter), params![true, 1, "x", 1]);
         let search = format!("SEARCH sessions USING INDEX {index} (");
         assert!(
             plan.contains(&search) && !plan.contains("TEMP B-TREE"),
@@ -647,6 +695,7 @@ fn unknown_ids_are_not_found() {
         f.store.session(session).map(|_| ()),
         f.store.rename_session(session, "t"),
         f.store.update_session_settings(session, &settings),
+        f.store.set_pinned(session, true),
         f.store.archive_session(session),
         f.store.unarchive_session(session),
         f.store.delete_session(session),

@@ -18,9 +18,9 @@ use parley_core::search::{MIN_WORD, Span};
 use parley_core::session_list::{Group, Item};
 use parley_core::store::{SearchHit, SessionFilter, SessionSummary};
 
-use super::fonts;
 use super::map_events::{with_ctrl_click, with_keys, without_shortcuts};
 use super::style::{self, STYLE, body, secondary, small};
+use super::{fonts, icons};
 use crate::app::{Message, Resize, WindowKind};
 use crate::downloads::SessionFormat;
 use crate::sidebar::{
@@ -50,6 +50,7 @@ const SEARCH_HEIGHT: f32 = 30.0;
 const LIST_TOP: f32 = PADDING + SEARCH_HEIGHT + STYLE.spacing + TOP_HEIGHT + STYLE.spacing;
 /// Relative to the text size.
 const EXCERPT_LINE: f32 = 1.3;
+const PIN_SIZE: f32 = 13.0;
 const MENU_WIDTH: f32 = 170.0;
 const MENU_ITEM_HEIGHT: f32 = 28.0;
 const MENU_PADDING: f32 = 4.0;
@@ -377,15 +378,23 @@ fn session_row<'a>(sidebar: &'a Sidebar, session: &'a SessionSummary) -> Element
     let id = session.id;
     let is_selected = sidebar.is_selected(id);
     let menu_open = sidebar.is_menu_open(id);
+    let title = fonts::chat(text(title(session)))
+        .size(STYLE.text_size)
+        .wrapping(text::Wrapping::None);
+    // The button covers it.
+    let pin = session.pinned.then(|| {
+        icons::icon(icons::PIN)
+            .size(PIN_SIZE)
+            .style(text::secondary)
+    });
     let label = container(
-        fonts::chat(text(title(session)))
-            .size(STYLE.text_size)
-            .wrapping(text::Wrapping::None),
+        row![container(title).width(Length::Fill).clip(true), pin]
+            .spacing(6.0)
+            .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .center_y(ROW_HEIGHT)
     .padding([0.0, 8.0])
-    .clip(true)
     .style(move |theme: &Theme| {
         if is_selected {
             selected(theme)
@@ -433,7 +442,9 @@ pub fn menu(sidebar: &Sidebar, width: f32) -> Option<Element<'_, Message>> {
     let (session, y) = sidebar.menu()?;
     let id = session.id;
     let mut actions = if session.archived_at.is_none() {
+        let pin = if session.pinned { "Unpin" } else { "Pin" };
         vec![
+            (pin.to_owned(), Action::SetPinned(id, !session.pinned)),
             ("Rename".to_owned(), Action::StartRename(id)),
             ("Archive".to_owned(), Action::Archive(id)),
         ]

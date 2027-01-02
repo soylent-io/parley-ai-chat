@@ -19,6 +19,7 @@ pub const EDIT: &str = "\u{e1f9}";
 pub const EXPAND: char = '\u{e06d}';
 pub const MENU: &str = "\u{e0b7}";
 pub const MORE: &str = "\u{e0b6}";
+pub const PIN: &str = "\u{e259}";
 pub const REGENERATE: &str = "\u{e145}";
 pub const SAVE: &str = "\u{e0b2}";
 pub const SEND: &str = "\u{e04a}";

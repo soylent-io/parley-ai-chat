@@ -94,13 +94,14 @@ pub enum Item {
     Session(usize),
 }
 
-/// The sessions, newest first, with a header before each group.
+/// The sessions, in list order, with a header before each group. Pinned ones come
+/// first, without a header.
 pub fn grouped(sessions: &[SessionSummary], days: &Days) -> Vec<Item> {
     let mut items = Vec::with_capacity(sessions.len() + 4);
     let mut current = None;
     for (index, session) in sessions.iter().enumerate() {
         let group = days.group_for(session.updated_at);
-        if current != Some(group) {
+        if !session.pinned && current != Some(group) {
             current = Some(group);
             items.push(Item::Header(group));
         }
@@ -139,6 +140,7 @@ mod tests {
             title: None,
             updated_at: at(updated_at),
             archived_at: None,
+            pinned: false,
             has_messages: true,
         }
     }
@@ -246,6 +248,29 @@ mod tests {
             ]
         );
         assert_eq!(grouped(&[], &days), []);
+    }
+
+    #[test]
+    fn pinned_sessions_have_no_header() {
+        let days = Days::new(at("2026-06-15T12:00:00Z"), &TimeZone::UTC);
+        let pinned = |updated_at| SessionSummary {
+            pinned: true,
+            ..session(updated_at)
+        };
+        let sessions = [
+            pinned("2026-06-15T10:00:00Z"),
+            pinned("2026-05-15T10:00:00Z"),
+            session("2026-06-15T11:00:00Z"),
+        ];
+        assert_eq!(
+            grouped(&sessions, &days),
+            [
+                Item::Session(0),
+                Item::Session(1),
+                Item::Header(Group::Today),
+                Item::Session(2),
+            ]
+        );
     }
 
     #[test]
