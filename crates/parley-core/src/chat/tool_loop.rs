@@ -61,11 +61,26 @@ pub struct ToolLoop {
     left: u32,
     /// Of the step, without those that have a result.
     calls: VecDeque<(ToolCall, Option<String>)>,
-    /// The first of them. Otherwise it waits for the user.
-    is_running: bool,
+    /// Of the first of them.
+    state: CallState,
     /// What the running one asked the user for.
     inputs: Vec<ToolInput>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallState {
+    /// Waits for the user.
+    Asking,
+    Running {
+        /// The user has signed in this often for the call.
+        sign_ins: u32,
+    },
+    /// Its server refused it: waits until the user has signed in.
+    Held { sign_ins: u32 },
+}
+
+/// A call that is still refused then ends.
+const MAX_SIGN_INS: u32 = 2;
 
 impl ToolLoop {
     pub fn new(limit: u32) -> Self {
@@ -73,7 +88,7 @@ impl ToolLoop {
             offered: Arc::default(),
             left: limit,
             calls: VecDeque::new(),
-            is_running: false,
+            state: CallState::Asking,
             inputs: vec![],
         }
     }
@@ -85,11 +100,16 @@ impl ToolLoop {
 
     /// The call that waits for the user.
     pub fn asking(&self) -> Option<&ToolCall> {
-        self.first(false)
+        self.first(self.state == CallState::Asking)
     }
 
     pub fn running(&self) -> Option<&ToolCall> {
-        self.first(true)
+        self.first(matches!(self.state, CallState::Running { .. }))
+    }
+
+    /// The call that waits for a sign-in.
+    pub fn held(&self) -> Option<&ToolCall> {
+        self.first(matches!(self.state, CallState::Held { .. }))
     }
 
     /// The running call asked for this; it is kept with the result. `false`: it is not new.
@@ -103,14 +123,14 @@ impl ToolLoop {
         is_new
     }
 
-    /// Of the running call.
+    /// Of the running or held call.
     pub fn inputs(&self) -> &[ToolInput] {
         &self.inputs
     }
 
-    fn first(&self, is_running: bool) -> Option<&ToolCall> {
+    fn first(&self, is_in_state: bool) -> Option<&ToolCall> {
         let (call, _) = self.calls.front()?;
-        (self.is_running == is_running).then_some(call)
+        is_in_state.then_some(call)
     }
 
     /// The model's message is complete. `tools` has those of the registry now: the
@@ -131,7 +151,15 @@ impl ToolLoop {
             );
             return Some(self.answered(denied, tools));
         }
-        // While the card was asking, the tool may have gone or been replaced.
+        Some(self.run(0, tools))
+    }
+
+    /// Runs the first call, if it still is the one the user saw: while its card was
+    /// waiting, the tool may have gone or been replaced.
+    fn run(&mut self, sign_ins: u32, tools: &[ToolDef]) -> Progress {
+        let Some((call, _)) = self.calls.front() else {
+            return self.advance(vec![], tools);
+        };
         let refused = match tools.iter().find(|tool| tool.spec.name == call.name) {
             None => Some(UNKNOWN),
             Some(tool) if tool.origin != call.origin => Some(REPLACED),
@@ -139,14 +167,43 @@ impl ToolLoop {
         };
         if let Some(reason) = refused {
             let refused = failed(&call.id, reason, ToolOutcome::NotRun);
-            return Some(self.answered(refused, tools));
+            return self.answered(refused, tools);
         }
         let next = Next::Run(call.clone());
-        self.is_running = true;
-        Some(Progress {
+        self.state = CallState::Running { sign_ins };
+        Progress {
             results: vec![],
             next,
-        })
+        }
+    }
+
+    /// The running call was refused until the user signs in. False if it is not the
+    /// one that runs, or if signing in did not help.
+    pub fn hold(&mut self, id: &str) -> bool {
+        let CallState::Running { sign_ins } = self.state else {
+            return false;
+        };
+        let can_hold = sign_ins < MAX_SIGN_INS && self.running().is_some_and(|call| call.id == id);
+        if can_hold {
+            self.state = CallState::Held { sign_ins };
+        }
+        can_hold
+    }
+
+    /// The user has signed in: the call that waits for it runs again.
+    pub fn signed_in(&mut self, tools: &[ToolDef]) -> Option<Progress> {
+        let CallState::Held { sign_ins } = self.state else {
+            return None;
+        };
+        Some(self.run(sign_ins + 1, tools))
+    }
+
+    /// The running or held call did not run, for this reason. `None` if it is
+    /// another one.
+    pub fn refused(&mut self, id: &str, reason: &str, tools: &[ToolDef]) -> Option<Progress> {
+        let call = self.running().or_else(|| self.held());
+        call.filter(|call| call.id == id)?;
+        Some(self.answered(failed(id, reason, ToolOutcome::NotRun), tools))
     }
 
     /// The running call gave this. `None` if it is not the one that runs.
@@ -168,15 +225,24 @@ impl ToolLoop {
             } else {
                 ToolOutcome::Ok
             },
-            inputs: std::mem::take(&mut self.inputs),
+            inputs: vec![],
             resources,
         };
         Some(self.answered(result, tools))
     }
 
-    fn answered(&mut self, result: MessagePart, tools: &[ToolDef]) -> Progress {
+    /// The first call has this result.
+    fn answered(&mut self, mut result: MessagePart, tools: &[ToolDef]) -> Progress {
+        self.move_inputs(&mut result);
         self.calls.pop_front();
         self.advance(vec![result], tools)
+    }
+
+    /// Also if the call did not run to its end: a reply of a model was paid for.
+    fn move_inputs(&mut self, result: &mut MessagePart) {
+        if let MessagePart::ToolResult { inputs, .. } = result {
+            *inputs = std::mem::take(&mut self.inputs);
+        }
     }
 
     fn advance(&mut self, mut results: Vec<MessagePart>, tools: &[ToolDef]) -> Progress {
@@ -206,11 +272,13 @@ impl ToolLoop {
                 self.calls.pop_front();
                 continue;
             }
-            self.is_running = tool.is_some_and(|tool| tool.approval == Approval::AlwaysAllow);
+            let is_allowed = tool.is_some_and(|tool| tool.approval == Approval::AlwaysAllow);
             call.origin = tool.map_or_default(|tool| tool.origin.clone());
-            let next = if self.is_running {
+            let next = if is_allowed {
+                self.state = CallState::Running { sign_ins: 0 };
                 Next::Run(call.clone())
             } else {
+                self.state = CallState::Asking;
                 Next::Ask
             };
             return Progress { results, next };
@@ -223,15 +291,15 @@ impl ToolLoop {
 
     /// Ends the turn: results for the calls that have none.
     pub fn stop(&mut self) -> Vec<MessagePart> {
-        let running = self.running();
-        let mut running =
-            running.map(|call| failed(&call.id, STOPPED_RUNNING, ToolOutcome::Stopped));
-        if let Some(MessagePart::ToolResult { inputs, .. }) = &mut running {
-            *inputs = std::mem::take(&mut self.inputs);
+        let running = self.running().map(|call| (call, STOPPED_RUNNING));
+        let begun = running.or_else(|| Some((self.held()?, STOPPED)));
+        let mut begun = begun.map(|(call, text)| failed(&call.id, text, ToolOutcome::Stopped));
+        if let Some(result) = &mut begun {
+            self.move_inputs(result);
             self.calls.pop_front();
         }
         let waiting = self.drain(STOPPED, ToolOutcome::Stopped);
-        running.into_iter().chain(waiting).collect()
+        begun.into_iter().chain(waiting).collect()
     }
 
     fn drain(&mut self, reason: &str, outcome: ToolOutcome) -> Vec<MessagePart> {
@@ -309,6 +377,8 @@ fn invalid_arguments(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::slice::from_ref;
+
     use serde_json::json;
 
     use super::*;
@@ -591,6 +661,79 @@ mod tests {
             assert_eq!(turn.ran("0", ok("x"), vec![], false, &tools), None);
             assert_eq!(short(&stopped_results(&step(&["a", "b"]))), expected(text));
         }
+    }
+
+    #[test]
+    fn a_call_waits_for_the_sign_in() {
+        let text = "Sign-in required for X";
+        let allowed = tools(&["a"]);
+        let mut turn = turn(5);
+        turn.step_ended(&step(&["a", "a"]), &allowed).unwrap();
+        // Not the one that runs, and nobody waits yet.
+        assert!(!turn.hold("1"));
+        assert_eq!(turn.signed_in(&allowed), None);
+        for _ in 0..MAX_SIGN_INS {
+            assert!(turn.hold("0"));
+            assert_eq!(turn.held().unwrap().id, "0");
+            assert!(turn.running().is_none() && turn.asking().is_none());
+            assert_eq!(turn.ran("0", ok("x"), vec![], false, &allowed), None);
+            let again = turn.signed_in(&allowed).unwrap();
+            assert_eq!(again.next, run("0", "a"));
+        }
+        assert!(!turn.hold("0"));
+        let refused = turn.refused("0", text, &allowed).unwrap();
+        let expected = results(&[("0", text, ToolOutcome::NotRun)]);
+        assert_eq!(short(&refused.results), expected);
+        assert_eq!(refused.next, run("1", "a"));
+        // Counted for each call.
+        assert!(turn.hold("1"));
+        assert_eq!(turn.refused("0", text, &allowed), None);
+        let skipped = turn.refused("1", text, &allowed).unwrap();
+        assert_eq!(skipped.next, Next::Step);
+    }
+
+    #[test]
+    fn what_a_held_call_asked_for_stays_with_it() {
+        let allowed = tools(&["a"]);
+        let asked = ToolInput::UnsupportedForm;
+        let held = || {
+            let mut turn = turn(5);
+            turn.step_ended(&step(&["a", "a"]), &allowed).unwrap();
+            assert!(turn.asked(asked.clone()));
+            assert!(turn.hold("0"));
+            assert_eq!(turn.inputs(), from_ref(&asked));
+            turn
+        };
+        let inputs = |result: &MessagePart| match result {
+            MessagePart::ToolResult { inputs, .. } => inputs.clone(),
+            _ => panic!("no result"),
+        };
+        let mut turn = held();
+        let skipped = turn.refused("0", "x", &allowed).unwrap();
+        assert_eq!(inputs(&skipped.results[0]), from_ref(&asked));
+        assert_eq!(turn.inputs(), []);
+        let gone = held().signed_in(&[]).unwrap();
+        assert_eq!(inputs(&gone.results[0]), from_ref(&asked));
+        let stopped = held().stop();
+        assert_eq!(inputs(&stopped[0]), from_ref(&asked));
+        assert_eq!(inputs(&stopped[1]), vec![]);
+    }
+
+    #[test]
+    fn a_held_call_has_not_run() {
+        let allowed = tools(&["a"]);
+        let held = || {
+            let mut turn = turn(5);
+            turn.step_ended(&step(&["a"]), &allowed).unwrap();
+            assert!(turn.hold("0"));
+            turn
+        };
+        let stopped = results(&[("0", STOPPED, ToolOutcome::Stopped)]);
+        assert_eq!(short(&held().stop()), stopped);
+        // The tool went away during the sign-in.
+        let gone = held().signed_in(&[]).unwrap();
+        let expected = results(&[("0", UNKNOWN, ToolOutcome::NotRun)]);
+        assert_eq!(short(&gone.results), expected);
     }
 
     #[test]

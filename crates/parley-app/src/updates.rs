@@ -72,6 +72,8 @@ pub enum Hold {
     Reply,
     /// A file is being saved.
     Save,
+    /// A sign-in waits for the browser, which could not bring the approval any more.
+    SignIn,
     /// Something was written and not sent or saved. The user may decide to lose it.
     Unsent,
 }

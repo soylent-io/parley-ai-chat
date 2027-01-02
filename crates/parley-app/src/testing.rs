@@ -1,5 +1,6 @@
 //! Helpers for the tests of several modules.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use iced::advanced::renderer::Headless;
@@ -9,7 +10,7 @@ use iced::{Event, Task, mouse, window};
 use iced_test::runtime::user_interface::{Cache, UserInterface};
 use iced_test::runtime::{Action, task};
 use serde_json::{Value, json};
-use wiremock::matchers::any;
+use wiremock::matchers::{any, header, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::app::{App, Message};
@@ -46,7 +47,73 @@ pub async fn mcp_server_with(
     answer_first: fn(&str, &Value) -> Option<Value>,
 ) -> MockServer {
     let server = MockServer::start().await;
-    let answer = move |request: &Request| {
+    let answers = Mock::given(any()).respond_with(mcp_answers(tools, answer_first));
+    answers.mount(&server).await;
+    server
+}
+
+/// The same at `/mcp`, for who has signed in. It is its own authorization server.
+pub async fn sign_in_server(tools: &'static [&'static str]) -> MockServer {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    let metadata = json!({
+        "issuer": uri,
+        "authorization_endpoint": format!("{uri}/authorize"),
+        "token_endpoint": format!("{uri}/token"),
+        "registration_endpoint": format!("{uri}/register"),
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256"],
+    });
+    let about = json!({"resource": format!("{uri}/mcp"), "authorization_servers": [uri]});
+    let registration = json!({"client_id": "registered", "redirect_uris": []});
+    let tokens = json!({
+        "access_token": "access-1",
+        "refresh_token": "refresh-1",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    });
+    for (at, status, body) in [
+        ("/.well-known/oauth-authorization-server", 200, metadata),
+        ("/about", 200, about),
+        ("/register", 201, registration),
+        ("/token", 200, tokens),
+    ] {
+        let answer = ResponseTemplate::new(status).set_body_json(body);
+        let mock = Mock::given(path(at)).respond_with(answer);
+        mock.mount(&server).await;
+    }
+    let mcp = Mock::given(path("/mcp"))
+        .and(header("authorization", "Bearer access-1"))
+        .respond_with(mcp_answers(tools, |_, _| None));
+    mcp.mount(&server).await;
+    let challenge = format!("Bearer resource_metadata=\"{uri}/about\"");
+    let refusal = ResponseTemplate::new(401).insert_header("www-authenticate", challenge);
+    let refused = Mock::given(path("/mcp")).respond_with(refusal);
+    refused.with_priority(10).mount(&server).await;
+    server
+}
+
+/// What the browser does when the user approves, or declines, on this page. Does not
+/// wait for the app, which answers only while the test runs it.
+pub fn answer_sign_in(page: &str, approves: bool) {
+    let page = url::Url::parse(page).unwrap();
+    let asked: HashMap<_, _> = page.query_pairs().into_owned().collect();
+    let answer = if approves {
+        ("code", "c")
+    } else {
+        ("error", "access_denied")
+    };
+    let state = ("state", asked["state"].as_str());
+    let callback = url::Url::parse_with_params(&asked["redirect_uri"], [answer, state]).unwrap();
+    let browser = reqwest::Client::builder().no_proxy().build().unwrap();
+    tokio::spawn(browser.get(callback).send());
+}
+
+fn mcp_answers(
+    tools: &'static [&'static str],
+    answer_first: fn(&str, &Value) -> Option<Value>,
+) -> impl Fn(&Request) -> ResponseTemplate + Send + Sync + 'static {
+    move |request: &Request| {
         let Ok(request) = request.body_json::<Value>() else {
             return ResponseTemplate::new(405);
         };
@@ -80,9 +147,7 @@ pub async fn mcp_server_with(
         };
         let answer = json!({"jsonrpc": "2.0", "id": id, "result": result});
         ResponseTemplate::new(200).set_body_json(answer)
-    };
-    Mock::given(any()).respond_with(answer).mount(&server).await;
-    server
+    }
 }
 
 /// An MCP server of the 2026-07-28 protocol with the tool and the prompt "ask", which ask

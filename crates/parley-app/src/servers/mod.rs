@@ -21,9 +21,10 @@ use parley_core::store::{Store, StoreError};
 use parley_core::text::visible_line;
 use parley_core::tools::Approval;
 use parley_mcp::{Event, Mcp, Secrets, ServerStatus};
+use parley_platform::opener::Opener;
 
 use crate::chat::is_too_early;
-use crate::services::Services;
+use crate::services::{Services, open_in_background};
 use crate::ui::confirm::{Choice, DialogKey};
 use form::{Form, FormMessage, SecretChange};
 use import::{Import, ImportMessage};
@@ -40,6 +41,13 @@ pub enum Message {
     /// Connect and list the tools.
     Test(ServerId),
     Restart(ServerId),
+    /// In the browser.
+    SignIn(ServerId, Place),
+    /// With a place, only one that was started there.
+    CancelSignIn(ServerId, Option<Place>),
+    SignOut(ServerId),
+    /// The address of the page that is open in the browser.
+    CopySignInPage(ServerId),
     /// Show this below the server or hide it.
     Show(ServerId, Details),
     /// Tools by the server's names.
@@ -58,6 +66,9 @@ pub enum Message {
     Registry(Event),
     /// What to show of the check with this number; `None`: nothing.
     Checked(ServerId, u64, Option<Result<String, String>>),
+    /// The sign-in with this number waits for the browser with this page.
+    SignInOpened(ServerId, u64, String),
+    SignInEnded(ServerId, u64, Result<(), String>),
     /// The secrets of the page that was open as this number.
     Stored(u64, Result<(), String>),
     /// Something that is not tied to a page failed.
@@ -71,6 +82,15 @@ pub enum Effect {
     Launch,
     Test(ServerId, u64),
     Restart(ServerId, u64),
+    SignIn(ServerId, u64),
+    /// Performed by the app.
+    SignInEnded(SignInEnd),
+    SignOut(ServerId),
+    /// Of a server that is removed or changed, with its name.
+    ForgetSignIn(ServerId, String),
+    /// To show who is signed in.
+    LoadSignIns,
+    Copy(String),
     /// Of the edited server.
     ChangeSecrets(u64, ServerId, SecretChange),
     /// Of imported servers.
@@ -80,6 +100,34 @@ pub enum Effect {
     SaveTools(ServerId, Arc<ToolCache>),
     ForgetTools(ServerId),
     PickFile,
+}
+
+/// Where a sign-in was started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Settings,
+    /// On the card of a call.
+    Chat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInEnd {
+    pub server: ServerId,
+    pub place: Place,
+    /// Else it failed or was cancelled.
+    pub is_signed_in: bool,
+    /// Why it failed.
+    pub error: Option<String>,
+}
+
+/// A sign-in that waits for the browser.
+#[derive(Debug)]
+struct SignIn {
+    number: u64,
+    place: Place,
+    /// Dropping it gives up.
+    work: Option<iced::task::Handle>,
+    url: Option<String>,
 }
 
 /// What the section shows.
@@ -128,7 +176,8 @@ pub struct Servers {
     pub removing: Option<ServerId>,
     pub shown: Option<(ServerId, Details)>,
     checks: HashMap<ServerId, Check>,
-    /// The latest check.
+    sign_ins: HashMap<ServerId, SignIn>,
+    /// The latest check or sign-in.
     check: u64,
     question: Option<Question>,
     /// Identifies what the page does; a late result has another number.
@@ -149,6 +198,7 @@ impl Servers {
             removing: None,
             shown: None,
             checks: HashMap::new(),
+            sign_ins: HashMap::new(),
             check: 0,
             question: None,
             operation: 0,
@@ -164,7 +214,21 @@ impl Servers {
         self.checks.get(id).is_some_and(|c| c.result.is_none())
     }
 
-    /// Of the last test or restart.
+    pub fn is_signing_in(&self, id: &ServerId) -> bool {
+        self.sign_ins.contains_key(id)
+    }
+
+    /// For a sign-in to any server.
+    pub fn waits_for_browser(&self) -> bool {
+        !self.sign_ins.is_empty()
+    }
+
+    /// The page that is open in the browser.
+    pub fn sign_in_page(&self, id: &ServerId) -> Option<&str> {
+        self.sign_ins.get(id)?.url.as_deref()
+    }
+
+    /// Of the last test, restart or sign-in.
     pub fn check_result(&self, id: &ServerId) -> Option<&Result<String, String>> {
         self.checks.get(id)?.result.as_ref()
     }
@@ -194,6 +258,7 @@ impl Servers {
     /// Quit: results could no longer be saved.
     pub fn stop(&mut self) {
         self.checks.clear();
+        self.sign_ins.clear();
         self.question = None;
         self.operation += 1;
     }
@@ -234,6 +299,38 @@ impl Servers {
             Message::Restart(id) if !self.is_checking(&id) => {
                 return vec![Effect::Restart(id.clone(), self.start_check(id))];
             }
+            Message::SignIn(id, place) if !self.is_signing_in(&id) => {
+                self.checks.remove(&id);
+                self.check += 1;
+                let sign_in = SignIn {
+                    number: self.check,
+                    place,
+                    work: None,
+                    url: None,
+                };
+                self.sign_ins.insert(id.clone(), sign_in);
+                return vec![Effect::SignIn(id, self.check)];
+            }
+            Message::CancelSignIn(id, place) => return self.cancel_sign_in(&id, place),
+            Message::SignInOpened(id, number, url) => {
+                let sign_in = self.sign_ins.get_mut(&id);
+                if let Some(sign_in) = sign_in.filter(|s| s.number == number) {
+                    sign_in.url = Some(url);
+                }
+            }
+            Message::SignInEnded(id, number, result) => {
+                return self.sign_in_ended(&id, number, result);
+            }
+            Message::SignOut(id) => {
+                self.checks.remove(&id);
+                let mut effects = self.cancel_sign_in(&id, None);
+                effects.push(Effect::SignOut(id));
+                return effects;
+            }
+            Message::CopySignInPage(id) => {
+                let page = self.sign_in_page(&id).map(str::to_owned);
+                return page.map(Effect::Copy).into_iter().collect();
+            }
             Message::Show(id, details) => {
                 let shown = Some((id, details));
                 self.shown = if self.shown == shown { None } else { shown };
@@ -267,9 +364,9 @@ impl Servers {
             Message::Registry(event) => return Self::on_event(event, settings),
             Message::Checked(id, number, result) => self.checked(&id, number, result),
             Message::Stored(operation, result) if operation == self.operation => {
-                self.stored(result, settings);
+                return self.stored(result, settings);
             }
-            Message::Test(_) | Message::Restart(_) | Message::Stored(..) => {}
+            Message::Test(_) | Message::Restart(_) | Message::SignIn(..) | Message::Stored(..) => {}
             Message::Failed(error) => self.error = Some(error),
         }
         vec![]
@@ -298,11 +395,65 @@ impl Servers {
             return;
         };
         match result {
+            // The status says it.
+            Some(Err(_)) if self.services.mcp.status(id) == ServerStatus::SignInRequired => {
+                self.checks.remove(id);
+            }
             Some(result) => check.result = Some(result),
             None => {
                 self.checks.remove(id);
             }
         }
+    }
+
+    fn sign_in_ended(
+        &mut self,
+        id: &ServerId,
+        number: u64,
+        result: Result<(), String>,
+    ) -> Vec<Effect> {
+        let is_latest = |sign_in: &SignIn| sign_in.number == number;
+        if !self.sign_ins.get(id).is_some_and(is_latest) {
+            return vec![];
+        }
+        let is_signed_in = result.is_ok();
+        let error = result.err();
+        if let Some(error) = error.clone() {
+            let check = Check {
+                number,
+                work: None,
+                result: Some(Err(error)),
+            };
+            self.checks.insert(id.clone(), check);
+        }
+        self.end_sign_in(id, is_signed_in, error)
+    }
+
+    /// `place`: only if it was started there.
+    fn cancel_sign_in(&mut self, id: &ServerId, place: Option<Place>) -> Vec<Effect> {
+        let started = self.sign_ins.get(id).map(|sign_in| sign_in.place);
+        if place.is_some() && place != started {
+            return vec![];
+        }
+        self.end_sign_in(id, false, None)
+    }
+
+    /// Stops waiting, if it still does.
+    fn end_sign_in(
+        &mut self,
+        id: &ServerId,
+        is_signed_in: bool,
+        error: Option<String>,
+    ) -> Vec<Effect> {
+        let ended = self.sign_ins.remove(id).map(|sign_in| {
+            Effect::SignInEnded(SignInEnd {
+                server: id.clone(),
+                place: sign_in.place,
+                is_signed_in,
+                error,
+            })
+        });
+        Vec::from_iter(ended)
     }
 
     fn remove(&mut self, settings: &mut Settings) -> Vec<Effect> {
@@ -315,11 +466,16 @@ impl Servers {
         self.checks.remove(&server.id);
         self.error = None;
         let had_secrets = !server.secret_names().is_empty();
+        let mut effects = self.cancel_sign_in(&server.id, None);
+        if server.sign_in_url().is_some() {
+            effects.push(Effect::ForgetSignIn(server.id.clone(), server.name.clone()));
+        }
         // Also if it has none: a deletion may have failed.
-        vec![
+        effects.extend([
             Effect::DeleteSecrets(server.id.clone(), had_secrets.then_some(server.name)),
             Effect::ForgetTools(server.id),
-        ]
+        ]);
+        effects
     }
 
     fn update_form(&mut self, message: FormMessage, settings: &mut Settings) -> Vec<Effect> {
@@ -361,7 +517,7 @@ impl Servers {
                 }
                 if is_same {
                     self.open(Page::List);
-                    return vec![];
+                    return self.forget_sign_ins(vec![(id, before)], settings);
                 }
                 form.is_saving = true;
                 self.before = vec![(id.clone(), before)];
@@ -423,11 +579,33 @@ impl Servers {
         vec![]
     }
 
-    fn stored(&mut self, result: Result<(), String>, settings: &mut Settings) {
+    /// Those of servers that are reached elsewhere now, or as another client.
+    fn forget_sign_ins(
+        &mut self,
+        before: Vec<(ServerId, Option<McpServer>)>,
+        settings: &Settings,
+    ) -> Vec<Effect> {
+        let mut effects = vec![];
+        for (id, before) in before {
+            let Some((before, now)) = before.zip(settings.mcp_server(&id)) else {
+                continue;
+            };
+            let target = sign_in_target(&before);
+            if before.transport != now.transport {
+                effects.extend(self.cancel_sign_in(&id, None));
+            }
+            if target.is_some() && target != sign_in_target(now) {
+                effects.push(Effect::ForgetSignIn(id, now.name.clone()));
+            }
+        }
+        effects
+    }
+
+    fn stored(&mut self, result: Result<(), String>, settings: &mut Settings) -> Vec<Effect> {
         let before = std::mem::take(&mut self.before);
         let Err(error) = result else {
             self.open(Page::List);
-            return;
+            return self.forget_sign_ins(before, settings);
         };
         for (id, before) in before {
             match (before, settings.mcp_server_mut(&id)) {
@@ -449,6 +627,7 @@ impl Servers {
             }
             Page::List => self.error = Some(error),
         }
+        vec![]
     }
 
     fn on_event(event: Event, settings: &mut Settings) -> Vec<Effect> {
@@ -566,44 +745,31 @@ impl Servers {
                 let restart = async move { mcp.restart(&id).await.err().map(Err) };
                 self.check_work(server, number, restart)
             }
-            Effect::ChangeSecrets(operation, id, change) => {
-                let changed = async move {
-                    let account = id.account();
-                    let changed = services.change_secrets(move |store| {
-                        let old = if change.kept.is_empty() {
-                            None
-                        } else {
-                            store.get(&account)?
-                        };
-                        let old = old.map_or_default(|old| Secrets::from_json(old.expose()));
-                        match change.apply(&old) {
-                            Some(new) => store.set(&account, &Redacted::new(new.to_json())),
-                            None => store.delete(&account),
-                        }
-                    });
-                    changed.await.map_err(|error| error.to_string())?;
-                    // It may run with the old ones.
-                    mcp.stop(&id);
-                    Ok(())
+            Effect::SignIn(id, number) => {
+                let Some(sign_in) = self.sign_ins.get_mut(&id).filter(|s| s.number == number)
+                else {
+                    return Task::none();
                 };
+                let (task, handle) =
+                    Task::stream(sign_in_with(mcp, services.opener.clone(), id, number))
+                        .abortable();
+                sign_in.work = Some(handle.abort_on_drop());
+                task
+            }
+            // By the app.
+            Effect::SignInEnded(_) => Task::none(),
+            Effect::SignOut(id) => sign_out_task(async move { mcp.sign_out(&id).await }, None),
+            Effect::ForgetSignIn(id, name) => {
+                sign_out_task(async move { mcp.forget_sign_in(&id).await }, Some(name))
+            }
+            Effect::LoadSignIns => Task::future(async move { mcp.load_sign_ins().await }).discard(),
+            Effect::Copy(text) => iced::clipboard::write(text).discard(),
+            Effect::ChangeSecrets(operation, id, change) => {
+                let changed = change_secrets(services, id, change);
                 Task::perform(changed, move |result| Message::Stored(operation, result))
             }
             Effect::StoreSecrets(operation, all) => {
-                let stored = async move {
-                    let stored = services.change_secrets(move |store| {
-                        for (index, (id, secrets)) in all.iter().enumerate() {
-                            let item = Redacted::new(secrets.to_json());
-                            if let Err(error) = store.set(&id.account(), &item) {
-                                for (id, _) in &all[..index] {
-                                    let _ = store.delete(&id.account());
-                                }
-                                return Err(error);
-                            }
-                        }
-                        Ok(())
-                    });
-                    stored.await.map_err(|error| error.to_string())
-                };
+                let stored = store_secrets(services, all);
                 Task::perform(stored, move |result| Message::Stored(operation, result))
             }
             Effect::DeleteSecrets(id, name) => {
@@ -661,6 +827,89 @@ impl Servers {
     }
 }
 
+/// What tokens are for.
+fn sign_in_target(server: &McpServer) -> Option<(&str, Option<&str>)> {
+    let (url, client) = server.sign_in_client()?;
+    Some((url, client.id.as_deref()))
+}
+
+/// Tells only if it fails. `name`: shown before the error.
+fn sign_out_task(
+    signed_out: impl Future<Output = Result<(), String>> + Send + 'static,
+    name: Option<String>,
+) -> Task<Message> {
+    Task::future(signed_out).then(move |result| {
+        let Err(error) = result else {
+            return Task::none();
+        };
+        let prefix = name.as_ref().map_or_default(|name| format!("{name}: "));
+        let error = format!("{prefix}The sign-in was not deleted from the keychain. {error}");
+        Task::done(Message::Failed(error))
+    })
+}
+
+/// Stops the server, which may run with the old ones.
+async fn change_secrets(
+    services: Services,
+    id: ServerId,
+    change: SecretChange,
+) -> Result<(), String> {
+    let account = id.account();
+    let changed = services.change_secrets(move |store| {
+        let old = if change.kept.is_empty() {
+            None
+        } else {
+            store.get(&account)?
+        };
+        let old = old.map_or_default(|old| Secrets::from_json(old.expose()));
+        match change.apply(&old) {
+            Some(new) => store.set(&account, &Redacted::new(new.to_json())),
+            None => store.delete(&account),
+        }
+    });
+    changed.await.map_err(|error| error.to_string())?;
+    services.mcp.stop(&id);
+    Ok(())
+}
+
+/// All or none.
+async fn store_secrets(services: Services, all: Vec<(ServerId, Secrets)>) -> Result<(), String> {
+    let stored = services.change_secrets(move |store| {
+        for (index, (id, secrets)) in all.iter().enumerate() {
+            let item = Redacted::new(secrets.to_json());
+            if let Err(error) = store.set(&id.account(), &item) {
+                for (id, _) in &all[..index] {
+                    let _ = store.delete(&id.account());
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    });
+    stored.await.map_err(|error| error.to_string())
+}
+
+/// Dropping the stream cancels the sign-in.
+fn sign_in_with(
+    mcp: Mcp,
+    opener: Arc<dyn Opener>,
+    id: ServerId,
+    number: u64,
+) -> impl futures::Stream<Item = Message> + Send {
+    async_stream::stream! {
+        let result = match mcp.sign_in(&id).await {
+            Ok(sign_in) => {
+                let url = sign_in.url().to_owned();
+                yield Message::SignInOpened(id.clone(), number, url.clone());
+                open_in_background(opener, url);
+                sign_in.finish().await
+            }
+            Err(error) => Err(error),
+        };
+        yield Message::SignInEnded(id, number, result);
+    }
+}
+
 fn approval(allowed: bool) -> Approval {
     if allowed {
         Approval::AlwaysAllow
@@ -694,6 +943,8 @@ pub fn status_text(server: &McpServer, status: &ServerStatus) -> &'static str {
         ServerStatus::Starting => "Starting…",
         ServerStatus::Running => "Running",
         ServerStatus::Failed(_) => "Failed",
+        ServerStatus::SignInRequired => "Sign-in required",
+        ServerStatus::SignedOut => "Signed out",
     }
 }
 

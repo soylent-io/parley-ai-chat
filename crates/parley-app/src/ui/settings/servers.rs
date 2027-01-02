@@ -11,12 +11,12 @@ use parley_core::text::{shortened, visible, visible_line};
 use parley_core::tools::Approval;
 use parley_mcp::ServerStatus;
 
-use super::{STYLE, action, confirm_removal, labeled, line, section};
+use super::{STYLE, action, browser_wait, confirm_removal, labeled, line, section};
 use crate::app;
 use crate::models::Models;
 use crate::servers::form::{Form, FormMessage, Kind, Row as FormRow};
 use crate::servers::import::{Import, ImportMessage};
-use crate::servers::{Details, Message, Page, Servers, address, status_text, tool_count};
+use crate::servers::{Details, Message, Page, Place, Servers, address, status_text, tool_count};
 use crate::ui::map_events::{editor_without_shortcuts, without_shortcuts, without_wheel};
 use crate::ui::models::short_picker;
 use crate::ui::style::{
@@ -77,6 +77,7 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
     let id = || server.id.clone();
     let mcp = servers.mcp();
     let status = mcp.status(&server.id);
+    let is_signed_in = mcp.is_signed_in(&server.id);
     let cache = mcp.cache(&server.id);
     let kind = match server.transport {
         Transport::Stdio { .. } => "Local",
@@ -84,7 +85,13 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
     };
     let state = status_text(server, &status);
     let count = cache.as_ref().map(|cache| tool_count(cache.tools.len()));
-    let parts = [Some(kind.to_owned()), Some(state.to_owned()), count];
+    let signed_in = is_signed_in.then(|| "Signed in".to_owned());
+    let parts = [
+        Some(kind.to_owned()),
+        Some(state.to_owned()),
+        signed_in,
+        count,
+    ];
     let details = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let toggle = checkbox(server.enabled)
         .label(visible_line(&server.name))
@@ -129,12 +136,22 @@ fn server_view<'a>(servers: &'a Servers, server: &'a McpServer) -> Element<'a, M
         line([toggle.boxed(), muted(details).boxed()]),
         small(address(server)).font(Font::MONOSPACE),
         check,
+        servers
+            .is_signing_in(&server.id)
+            .then(|| sign_in_view(servers, server)),
         last_output,
-        actions(servers, server, is_checking, shown),
+        actions(servers, server, &status, is_signed_in, is_checking, shown),
         below,
     ]
     .spacing(STYLE.spacing / 2.0)
     .boxed()
+}
+
+/// While the browser is open.
+fn sign_in_view<'a>(servers: &'a Servers, server: &McpServer) -> Element<'a, Message> {
+    let cancel = Message::CancelSignIn(server.id.clone(), None);
+    let copy = Message::CopySignInPage(server.id.clone());
+    browser_wait(servers.sign_in_page(&server.id), copy, cancel)
 }
 
 fn failure<'a>(error: &str) -> text::Text<'a> {
@@ -144,6 +161,8 @@ fn failure<'a>(error: &str) -> text::Text<'a> {
 fn actions<'a>(
     servers: &Servers,
     server: &McpServer,
+    status: &ServerStatus,
+    is_signed_in: bool,
     is_checking: bool,
     shown: Option<Details>,
 ) -> Element<'a, Message> {
@@ -162,6 +181,14 @@ fn actions<'a>(
             .on_press(Message::Show(id(), details))
             .boxed()
     };
+    let wants_sign_in = match status {
+        ServerStatus::SignInRequired | ServerStatus::SignedOut => true,
+        _ => servers.mcp().wants_sign_in(&server.id) || (has_client(server) && !is_signed_in),
+    };
+    let sign_in = (wants_sign_in && !servers.is_signing_in(&server.id))
+        .then(|| action("Sign in", Message::SignIn(id(), Place::Settings)).boxed());
+    let can_sign_out = servers.mcp().can_sign_out(&server.id);
+    let sign_out = can_sign_out.then(|| action("Sign out", Message::SignOut(id())).boxed());
     let buttons = [
         action("Edit", Message::Edit(id())).boxed(),
         action(
@@ -178,7 +205,14 @@ fn actions<'a>(
         show("Tools", Details::Tools),
         show("Log", Details::Log),
     ];
+    let buttons = sign_in.into_iter().chain(sign_out).chain(buttons);
     line(buttons).wrap().boxed()
+}
+
+/// The user entered something for the sign-in, so there is one.
+fn has_client(server: &McpServer) -> bool {
+    let client = server.sign_in_client();
+    client.is_some_and(|(_, client)| !client.is_default())
 }
 
 fn tools_view<'a>(server: &'a McpServer, tools: &[McpTool]) -> Element<'a, Message> {
@@ -303,6 +337,7 @@ fn form_view<'a>(form: &'a Form, settings: &Settings, models: &Models) -> Elemen
             kinds,
             target.spacing(STYLE.spacing),
             rows_view(form, idle),
+            client_view(form, idle),
             row![
                 column![small("Start"), without_wheel(start)].spacing(2),
                 labeled("Time limit of a call (seconds)", timeout),
@@ -394,6 +429,46 @@ fn rows_view(form: &Form, idle: bool) -> Element<'_, Message> {
     ]
     .spacing(STYLE.spacing / 2.0)
     .boxed()
+}
+
+/// For the sign-in, which servers with headers do not have.
+fn client_view(form: &Form, idle: bool) -> Option<Element<'_, Message>> {
+    let has_client = !form.client_id.is_empty()
+        || !form.client_secret.expose().is_empty()
+        || form.has_client_secret
+        || !form.scopes.is_empty();
+    if form.kind != Kind::Http || !(form.rows().is_empty() || has_client) {
+        return None;
+    }
+    let hint = if form.has_client_secret {
+        "Stored; type to replace it"
+    } else {
+        "Only if the client ID has one"
+    };
+    let secret = field(hint, form.client_secret.expose(), idle, |secret| {
+        FormMessage::ClientSecret(Redacted::new(secret))
+    });
+    let remove = form.has_client_secret.then(|| {
+        let remove = Message::Form(FormMessage::RemoveClientSecret);
+        small_button("Remove").on_press_maybe(idle.then_some(remove))
+    });
+    let secret = row![without_shortcuts(secret.secure(true)), remove]
+        .spacing(STYLE.spacing)
+        .align_y(Alignment::Center);
+    let id = field("", &form.client_id, idle, FormMessage::ClientId);
+    let scopes = field(
+        "Those the server asks for",
+        &form.scopes,
+        idle,
+        FormMessage::Scopes,
+    );
+    let fields = column![
+        small("Sign-in in the browser (most servers need nothing here)"),
+        labeled("Client ID", id),
+        labeled("Client secret (kept in the keychain)", secret),
+        labeled("Scopes", scopes),
+    ];
+    Some(fields.spacing(STYLE.spacing / 2.0).boxed())
 }
 
 fn row_view(index: usize, row: &FormRow, is_http: bool, idle: bool) -> Element<'_, Message> {

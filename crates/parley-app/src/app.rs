@@ -153,7 +153,11 @@ impl Message {
         }
         !matches!(
             self,
-            Self::Chat(chat::Action::DecideCall(..) | chat::Action::OpenLinkOfCard(_))
+            Self::Chat(
+                chat::Action::DecideCall(..)
+                    | chat::Action::AnswerSignIn(..)
+                    | chat::Action::OpenLinkOfCard(_)
+            )
                 | Self::Core(_)
                 // The first one of a save is handled with the others.
                 | Self::Downloads(downloads::Message::Progress(..))
@@ -1013,6 +1017,10 @@ impl App {
         }
         let mut effects = self.show(WindowKind::Settings);
         effects.extend(provider_effects(self.providers.refresh(&self.settings)));
+        let mut servers = self.settings.mcp_servers.iter();
+        if servers.any(|server| server.sign_in_url().is_some()) {
+            effects.push(Effect::Servers(servers::Effect::LoadSignIns));
+        }
         effects
     }
 
@@ -1179,9 +1187,9 @@ impl App {
         let is_elsewhere = self.has_dialog() || self.sidebar.renaming().is_some();
         // The next message then knows what the model supports now.
         let starts = effects.iter().any(|e| matches!(e, chat::Effect::Start(..)));
-        let effects = effects.into_iter().filter_map(|effect| match effect {
-            effect if is_elsewhere && effect.takes_focus() => None,
-            effect if self.chat.covers_target(&effect) => None,
+        let effects = effects.into_iter().flat_map(|effect| match effect {
+            effect if is_elsewhere && effect.takes_focus() => vec![],
+            effect if self.chat.covers_target(&effect) => vec![],
             chat::Effect::AskResend { edited, deleted } => {
                 let messages = if deleted == 1 { "message" } else { "messages" };
                 self.dialog = Some(Confirm {
@@ -1191,11 +1199,18 @@ impl App {
                     focused: Choice::Cancel,
                     on_confirm: Message::Chat(chat::Action::ConfirmEdit(edited)),
                 });
-                Some(Effect::Unfocus)
+                vec![Effect::Unfocus]
+            }
+            chat::Effect::SignIn(server) => {
+                self.update_servers(servers::Message::SignIn(server, servers::Place::Chat))
+            }
+            chat::Effect::CancelSignIn(server) => {
+                let place = Some(servers::Place::Chat);
+                self.update_servers(servers::Message::CancelSignIn(server, place))
             }
             effect => {
                 self.chat.focused += u64::from(effect.takes_focus());
-                Some(Effect::Chat(effect))
+                vec![Effect::Chat(effect)]
             }
         });
         let mut effects: Vec<_> = effects.collect();
@@ -1394,7 +1409,31 @@ impl App {
         if has_changed {
             self.save(SaveScope::Settings);
         }
-        effects.into_iter().map(Effect::Servers).collect()
+        let effects = effects.into_iter().flat_map(|effect| match effect {
+            servers::Effect::SignInEnded(end) => self.sign_in_ended(&end),
+            effect => vec![Effect::Servers(effect)],
+        });
+        effects.collect()
+    }
+
+    /// Calls may have waited for it. The browser is in front: comes back.
+    fn sign_in_ended(&mut self, end: &servers::SignInEnd) -> Vec<Effect> {
+        let waiting = self
+            .chat
+            .sign_in_ended(&end.server, end.is_signed_in, end.error.as_deref());
+        let mut effects = self.chat_effects(waiting);
+        if end.is_signed_in {
+            let started_in = match end.place {
+                servers::Place::Settings => WindowKind::Settings,
+                servers::Place::Chat => WindowKind::Main,
+            };
+            let candidates = [started_in, WindowKind::Main, WindowKind::Settings];
+            let window = candidates
+                .into_iter()
+                .find(|kind| self.open_window(*kind).is_some());
+            effects.extend(window.map_or_default(|kind| self.show(kind)));
+        }
+        effects
     }
 
     fn update_downloads(&mut self, message: downloads::Message) -> Vec<Effect> {
@@ -1425,7 +1464,10 @@ impl App {
     /// What a restart now would cost the user. Whatever else it would cut off or lose
     /// has to be added here.
     fn restart_hold(&self) -> Option<Hold> {
-        if self.chat.is_working() || self.requests.is_open() {
+        // Also one that a reply waits for: that is what there is to do.
+        if self.servers.waits_for_browser() {
+            Some(Hold::SignIn)
+        } else if self.chat.is_working() || self.requests.is_open() {
             Some(Hold::Reply)
         } else if self.downloads.is_saving() {
             Some(Hold::Save)

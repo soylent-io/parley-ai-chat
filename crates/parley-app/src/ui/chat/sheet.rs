@@ -88,6 +88,8 @@ fn lists<'a>(
             ServerStatus::Starting => format!("{name} (starting…)"),
             ServerStatus::Stopped => format!("{name} (stopped)"),
             ServerStatus::Failed(_) => format!("{name} (failed)"),
+            ServerStatus::SignInRequired => format!("{name} (sign-in required)"),
+            ServerStatus::SignedOut => format!("{name} (signed out)"),
         };
         small_button(label)
             .style(toggle_style(is_chosen))

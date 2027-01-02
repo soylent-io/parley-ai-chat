@@ -21,8 +21,8 @@ Most remote MCP servers (GitHub, Linear, Notion, Atlassian, …) require OAuth p
 
 ## Impact
 
-- `parley-mcp`: `oauth` module (`KeychainCredentialStore: rmcp CredentialStore`, loopback listener, flow driver), HTTP transport built with the authorized client.
-- `parley-core`: `McpServer` HTTP transport gains `auth: None | Headers | OAuth { client_id: Option<String>, scopes: Option<String> }`.
-- `parley-platform`: `Opener::open_url` (change 8) for the browser; window activation after sign-in (change 1's single-instance activate path).
+- `parley-mcp`: `oauth` module (`rmcp` `CredentialStore` over the keychain, flow driver), HTTP transport built with the authorized client.
+- `parley-core`: `McpServer` HTTP transport gains optional client settings (client ID, secret, scopes); `ToolError::SignInRequired`; the tool loop can hold a call.
+- `parley-platform`: `Loopback` can answer the browser later; `KeyringStore` splits long items on Windows; `Opener::open_url` (change 8) for the browser; window activation after sign-in (change 1's single-instance activate path).
 - `parley-app`: Sign in / Sign out in Settings → MCP Servers, sign-in state on tool cards.
 - Dependencies: `rmcp` feature `auth` (pulls `oauth2`).

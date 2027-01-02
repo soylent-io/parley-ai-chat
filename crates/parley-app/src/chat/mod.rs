@@ -19,8 +19,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt;
 use futures::stream::{self, BoxStream};
+use futures::{StreamExt, TryFutureExt};
 use iced::widget::image::Handle;
 use iced::widget::operation::Animation;
 use iced::widget::operation::scrollable::{AbsoluteOffset, scroll_by, scroll_to, snap_to_end};
@@ -42,7 +42,7 @@ use parley_core::settings::Settings;
 use parley_core::store::{
     BegunTurn, MessageEdit, MessageUpdate, NewMessage, NewTurn, Store, StoreError,
 };
-use parley_core::tools::{ToolRegistry, ToolSpec};
+use parley_core::tools::{SignInWanted, ToolRegistry, ToolSpec};
 use parley_mcp::Mcp;
 
 use crate::app::Message;
@@ -106,6 +106,9 @@ pub enum Action {
     Continue,
     /// For the call with this id in this reply.
     DecideCall(MessageId, String, Decision),
+    /// For the held call with this id in this reply: sign in to its server, or go on
+    /// without it.
+    AnswerSignIn(MessageId, String, bool),
     /// Show or hide a part of the card of this call.
     ToggleCard(MessageId, String, CardPart),
     /// Open the editor on this message.
@@ -182,6 +185,8 @@ pub enum Event {
     ReplyFailed(SessionId, MessageId, String),
     /// The call with this id in this reply ended.
     ToolDone(SessionId, MessageId, String, Box<ToolResult>),
+    /// The call with this id in this reply did not run.
+    SignInNeeded(SessionId, MessageId, String, SignInWanted),
     /// [`SAVE_INTERVAL`] is over.
     SaveDue(SessionId, MessageId),
     /// The user chose these files.
@@ -247,6 +252,9 @@ pub enum Effect {
     Stream(Box<Step>),
     /// Runs until it is aborted or done ([`run_tool`]).
     RunTool(Box<ToolRun>),
+    SignIn(ServerId),
+    /// If a chat started it.
+    CancelSignIn(ServerId),
     /// Forget the stream or the call; cancels it if it still runs.
     EndStream(WorkId),
     SaveLater(SessionId, MessageId),
@@ -1033,16 +1041,19 @@ impl Chat {
         effects.extend(sheet);
         if let Some(active) = self.replies.remove(&session) {
             effects.extend(active.work.map(Effect::EndStream));
-            // Perhaps not stored yet.
-            if let State::Starting {
-                sent: Some(sent), ..
-            } = active.state
-            {
-                effects.extend(match sent {
+            match active.state {
+                // Perhaps not stored yet.
+                State::Starting {
+                    sent: Some(sent), ..
+                } => effects.extend(match sent {
                     Sent::New(unsent) => discard(&unsent.chips),
                     Sent::Prompt(review) => review.discard(),
                     Sent::Edit(_) => None,
-                });
+                }),
+                State::Calling(calling) => {
+                    effects.extend(self.sign_in_left(calling.sign_in.as_ref()));
+                }
+                _ => {}
             }
         }
         effects
@@ -1076,6 +1087,7 @@ impl Chat {
             Action::Retry => self.retry(settings),
             Action::Continue => self.continue_turn(settings),
             Action::DecideCall(reply, call, decision) => self.decide(reply, &call, decision),
+            Action::AnswerSignIn(reply, call, yes) => self.answer_sign_in(reply, &call, yes),
             Action::ToggleCard(message, call, part) => {
                 let Some(view) = open.view_mut(message) else {
                     return vec![];
@@ -1130,12 +1142,7 @@ impl Chat {
             Action::Use(server, tool, used) => {
                 self.choose_tools(settings, &server, tool.as_deref(), used)
             }
-            Action::ExpandServer(server) => {
-                if !self.expanded.remove(&server) {
-                    self.expanded.insert(server);
-                }
-                vec![]
-            }
+            Action::ExpandServer(server) => self.expand(server),
             Action::Pick(pick) => {
                 let is_picked = !matches!(pick, Pick::Params(_));
                 let mut effects = Vec::new();
@@ -1216,6 +1223,14 @@ impl Chat {
             }
             _ => vec![],
         }
+    }
+
+    /// Shows or hides the tools of this server.
+    fn expand(&mut self, server: ServerId) -> Vec<Effect> {
+        if !self.expanded.remove(&server) {
+            self.expanded.insert(server);
+        }
+        vec![]
     }
 
     /// Saves the change for the open chat. A running turn has it from its next step.
@@ -1427,6 +1442,9 @@ impl Chat {
             }
             Event::ToolDone(session, reply, call, result) => {
                 self.tool_done(session, reply, &call, *result)
+            }
+            Event::SignInNeeded(session, reply, call, wanted) => {
+                self.sign_in_needed(session, reply, &call, wanted)
             }
             Event::SaveDue(session, reply) => match self.streaming(session, reply) {
                 Some(streaming) => {
@@ -1854,6 +1872,7 @@ impl Chat {
                 (Some((reply, thinking)), results)
             }
             State::Calling(mut calling) => {
+                effects.extend(self.sign_in_left(calling.sign_in.as_ref()));
                 calling.results.parts.extend(active.calls.stop());
                 (None, Some(calling.results))
             }
@@ -1968,13 +1987,7 @@ pub fn perform(
                 })
                 .map(move |pasted| Message::ChatEvent(Event::Pasted(session, pasted)))
         }
-        Effect::Discard(ids) => Task::future(store.discard_attachments(ids)).then(|result| {
-            if let Err(error) = result {
-                // They are removed at a later start.
-                tracing::warn!(%error, "could not remove attachments");
-            }
-            Task::none()
-        }),
+        Effect::Discard(ids) => discard_stored(store, ids),
         effect @ (Effect::Attach(..)
         | Effect::LoadImage(..)
         | Effect::LoadText(..)
@@ -1997,10 +2010,20 @@ pub fn perform(
         | Effect::StopFormulas
         | Effect::PrepareTools(..)
         | Effect::RunTool(_)
+        | Effect::SignIn(_)
+        | Effect::CancelSignIn(_)
         | Effect::EndStream(_)
         | Effect::AskResend { .. }
         | Effect::PickFiles(_) => Task::none(),
     }
+}
+
+fn discard_stored(store: &Store, ids: Vec<AttachmentId>) -> Task<Message> {
+    let discarded = store.discard_attachments(ids).inspect_err(|error| {
+        // They are removed at a later start.
+        tracing::warn!(%error, "could not remove attachments");
+    });
+    Task::future(discarded).discard()
 }
 
 /// What an MCP server works on for the user. They may give it up; then the server must

@@ -19,7 +19,8 @@ To look yourself: **Settings → Updates → Check for Updates…**. The result 
 An update never interrupts your work. Parley waits with the install, and again with the restart, until
 
 - all replies in all chats are finished, with their tool calls. A tool call that waits for your approval counts too: allow or deny it, or stop the reply;
-- files being saved or exported are written.
+- files being saved or exported are written;
+- no sign-in to an MCP server waits for the browser.
 
 Messages, attachments and edits you have not sent, and open forms in Settings, would be lost: the banner then offers **Restart now**, or you send or clear them first.
 

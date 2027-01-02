@@ -4,10 +4,11 @@ use futures::stream::{BoxStream, SelectAll};
 use iced_test::runtime::{Action, task, window as runtime_window};
 use iced_test::simulator;
 use parley_core::clock::FakeClock;
-use parley_core::mcp::{McpTool, StartPolicy};
+use parley_core::mcp::{McpTool, OAuthClient, StartPolicy};
 use parley_core::settings::SettingsStore;
 use parley_mcp::ServerStatus;
 use parley_platform::dialogs::FakeFileDialog;
+use parley_platform::opener::RecordingOpener;
 use parley_platform::secrets::{MemorySecretStore, SecretError, SecretStore};
 
 use super::form::Kind;
@@ -15,7 +16,7 @@ use super::*;
 use crate::app;
 use crate::chat::TOO_EARLY;
 use crate::models::Models;
-use crate::testing::mcp_server;
+use crate::testing::{answer_sign_in, mcp_server, sign_in_server};
 use crate::ui::settings::servers::view;
 
 /// The section with its settings; effects run while the test waits.
@@ -25,7 +26,10 @@ struct Harness {
     models: Models,
     secrets: Arc<MemorySecretStore>,
     dialogs: Arc<FakeFileDialog>,
+    opener: Arc<RecordingOpener>,
     clock: Arc<FakeClock>,
+    /// For the app.
+    ended: Vec<SignInEnd>,
     running: SelectAll<BoxStream<'static, Action<Message>>>,
     store: Store,
     _dir: tempfile::TempDir,
@@ -41,6 +45,8 @@ impl Harness {
         let mut services = Services::in_memory_with(secrets.clone());
         let dialogs = Arc::new(FakeFileDialog::default());
         services.dialogs = dialogs.clone();
+        let opener = Arc::new(RecordingOpener::default());
+        services.opener = opener.clone();
         let clock = Arc::new(FakeClock::default());
         let settings = Settings::default();
         let dir = tempfile::tempdir().unwrap();
@@ -50,7 +56,9 @@ impl Harness {
             models: Models::new(clock.clone(), || jiff::tz::TimeZone::UTC),
             secrets,
             dialogs,
+            opener,
             clock,
+            ended: vec![],
             running: SelectAll::new(),
             store: Store::open(dir.path()).unwrap(),
             _dir: dir,
@@ -66,6 +74,9 @@ impl Harness {
 
     fn run(&mut self, effects: Vec<Effect>) {
         for effect in effects {
+            if let Effect::SignInEnded(end) = &effect {
+                self.ended.push(end.clone());
+            }
             let window = Some(window::Id::unique());
             let task = self.servers.perform(effect, Some(&self.store), window);
             self.running.extend(task::into_stream(task));
@@ -146,6 +157,38 @@ impl Harness {
     fn stored(&self, index: usize) -> Option<String> {
         let item = self.secrets.get(&self.server(index).id.account()).unwrap();
         item.map(Redacted::into_inner)
+    }
+
+    fn tokens(&self, id: &ServerId) -> Option<String> {
+        let item = self.secrets.get(&id.sign_in_account()).unwrap();
+        item.map(Redacted::into_inner)
+    }
+
+    fn is_signed_in(&self) -> bool {
+        self.servers.mcp().is_signed_in(&self.server(0).id)
+    }
+
+    /// Presses the button and waits for the browser. Returns what it opened.
+    async fn sign_in(&mut self) -> String {
+        let opened = self.opener.opened.lock().unwrap().len();
+        self.click("Sign in");
+        self.until(|h| h.opener.opened.lock().unwrap().len() > opened)
+            .await;
+        let id = self.server(0).id.clone();
+        self.until(|h| h.servers.sign_in_page(&id).is_some()).await;
+        self.opener.opened.lock().unwrap()[opened].clone()
+    }
+
+    /// A server with this URL the user has signed in to.
+    async fn signed_in(url: &str) -> Self {
+        let mut h = Self::new();
+        h.add("Files", Kind::Http, url, &[]).await;
+        h.click("Test connection");
+        h.until(|h| h.finds("HTTP · Sign-in required")).await;
+        let page = h.sign_in().await;
+        answer_sign_in(&page, true);
+        h.until(|h| h.ended.len() == 1).await;
+        h
     }
 
     fn finds(&self, text: &str) -> bool {
@@ -590,6 +633,7 @@ async fn servers_start_with_the_app_if_the_user_wants() {
         Transport::Http {
             url: http.uri(),
             headers: vec![],
+            client: OAuthClient::default(),
         },
     );
     server.start = StartPolicy::AtLaunch;
@@ -623,6 +667,7 @@ fn late_reports_of_the_registry_are_ignored() {
     let transport = Transport::Http {
         url: "http://a".into(),
         headers: vec![],
+        client: OAuthClient::default(),
     };
     let server = McpServer::new("A", transport);
     let mut settings = Settings {
@@ -687,6 +732,143 @@ fn what_servers_say_cannot_pretend_something_else() {
         ..ToolCache::default()
     };
     assert_eq!(found(&cache), "a\\u{202e}b · 1 tool");
+}
+
+#[tokio::test]
+async fn sign_in_and_out() {
+    let server = sign_in_server(&["find"]).await;
+    let url = format!("{}/mcp", server.uri());
+    let mut h = Harness::new();
+    h.add("Files", Kind::Http, &url, &[]).await;
+    assert!(!h.finds("Sign in"));
+    h.click("Test connection");
+    h.until(|h| h.finds("HTTP · Sign-in required")).await;
+    let id = h.server(0).id.clone();
+    let page = h.sign_in().await;
+    assert!(page.starts_with(&format!("{}/authorize?", server.uri())));
+    assert!(h.finds("Waiting for the browser…") && !h.finds("Sign in"));
+    // Also if the browser did not open.
+    assert!(h.finds("If no browser opens, visit this address:") && h.finds(&page));
+    let (copied, _) = h
+        .servers
+        .update(Message::CopySignInPage(id.clone()), &mut h.settings);
+    assert_eq!(copied, [Effect::Copy(page.clone())]);
+
+    answer_sign_in(&page, true);
+    h.until(|h| h.finds("HTTP · Running · Signed in · 1 tool"))
+        .await;
+    let end = SignInEnd {
+        server: id.clone(),
+        place: Place::Settings,
+        is_signed_in: true,
+        error: None,
+    };
+    assert_eq!(h.ended, [end]);
+    assert!(!h.finds("Waiting for the browser…"));
+    assert!(h.tokens(&id).unwrap().contains("access-1"));
+    let settings = toml::to_string(&h.settings).unwrap();
+    assert!(!settings.contains("access-1") && !settings.contains("refresh-1"));
+
+    h.click("Sign out");
+    h.until(|h| h.finds("HTTP · Signed out · 1 tool")).await;
+    h.until(|h| h.tokens(&id).is_none()).await;
+    assert!(h.finds("Sign in") && !h.finds("Sign out"));
+}
+
+#[tokio::test]
+async fn a_sign_in_is_declined_or_cancelled() {
+    let server = sign_in_server(&["find"]).await;
+    let mut h = Harness::new();
+    let url = format!("{}/mcp", server.uri());
+    h.add("Files", Kind::Http, &url, &[]).await;
+    h.click("Test connection");
+    h.until(|h| h.finds("Sign in")).await;
+    let page = h.sign_in().await;
+    answer_sign_in(&page, false);
+    let error = "The sign-in was declined: access_denied";
+    assert_eq!(h.result().await, Err(error.into()));
+    assert!(h.finds(error) && h.finds("Sign in"));
+
+    h.sign_in().await;
+    assert!(!h.finds(error));
+    // One of a chat would be another one.
+    let id = h.server(0).id.clone();
+    h.send(Message::CancelSignIn(id.clone(), Some(Place::Chat)));
+    assert!(h.servers.is_signing_in(&id));
+    h.click("Cancel sign-in");
+    assert!(!h.servers.is_signing_in(&id) && h.finds("Sign in"));
+    assert!(h.ended.iter().all(|end| !end.is_signed_in));
+    assert_eq!((h.ended.len(), h.tokens(&id)), (2, None));
+}
+
+#[tokio::test]
+async fn another_url_or_client_ends_the_sign_in() {
+    let server = sign_in_server(&["find"]).await;
+    let url = format!("{}/mcp", server.uri());
+    for change in [
+        FormMessage::Url("http://127.0.0.1:9/mcp".into()),
+        FormMessage::ClientId("mine".into()),
+    ] {
+        let mut h = Harness::signed_in(&url).await;
+        let id = h.server(0).id.clone();
+        h.send(Message::Edit(id.clone()));
+        h.form(FormMessage::Name("Other".into()));
+        h.save().await;
+        assert!(h.is_signed_in() && h.tokens(&id).is_some());
+        h.send(Message::Edit(id.clone()));
+        h.form(change);
+        h.save().await;
+        h.until(|h| h.tokens(&id).is_none()).await;
+        assert!(!h.is_signed_in());
+    }
+    let mut h = Harness::signed_in(&url).await;
+    let id = h.server(0).id.clone();
+    h.send(Message::Remove(id.clone()));
+    h.send(Message::ConfirmRemove);
+    h.until(|h| h.tokens(&id).is_none()).await;
+}
+
+#[tokio::test]
+async fn the_client_secret_is_only_in_the_keychain() {
+    let mut h = Harness::new();
+    h.send(Message::Add);
+    h.form(FormMessage::Name("Remote".into()));
+    h.form(FormMessage::Kind(Kind::Http));
+    assert!(h.finds("Client ID"));
+    h.form(FormMessage::Url("https://a.b/mcp".into()));
+    h.form(FormMessage::ClientSecret(Redacted::new("s3cret".into())));
+    h.save().await;
+    assert!(h.form_error().is_some());
+    h.form(FormMessage::ClientId(" mine ".into()));
+    h.form(FormMessage::Scopes("read write".into()));
+    h.save().await;
+    let client = |h: &Harness| match &h.server(0).transport {
+        Transport::Http { client, .. } => client.clone(),
+        Transport::Stdio { .. } => panic!("not remote"),
+    };
+    let expected = OAuthClient {
+        id: Some("mine".into()),
+        has_secret: true,
+        scopes: Some("read write".into()),
+    };
+    assert_eq!(client(&h), expected);
+    assert!(!toml::to_string(&h.settings).unwrap().contains("s3cret"));
+    let stored = r#"{"client_secret":"s3cret"}"#;
+    assert_eq!(h.stored(0).as_deref(), Some(stored));
+
+    // Kept unless it is removed.
+    let id = h.server(0).id.clone();
+    h.send(Message::Edit(id.clone()));
+    h.form(FormMessage::Scopes(String::new()));
+    h.save().await;
+    assert_eq!(
+        (client(&h).scopes, h.stored(0).as_deref()),
+        (None, Some(stored))
+    );
+    h.send(Message::Edit(id));
+    h.form(FormMessage::RemoveClientSecret);
+    h.save().await;
+    assert_eq!((client(&h).has_secret, h.stored(0)), (false, None));
 }
 
 #[tokio::test]

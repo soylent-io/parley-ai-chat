@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use parley_core::Redacted;
 use parley_core::domain::Attachment;
 use parley_core::endpoint::Endpoint;
 use parley_core::export::PdfDocument;
@@ -103,7 +104,12 @@ impl Services {
         opener: Arc<dyn Opener>,
         path: SearchPath,
     ) -> Self {
-        let (mcp, events) = Mcp::new(Arc::new(ServerSecrets(secrets.clone())), path);
+        let changes = Arc::<RwLock<()>>::default();
+        let server_secrets = ServerSecrets {
+            secrets: secrets.clone(),
+            changes: changes.clone(),
+        };
+        let (mcp, events) = Mcp::new(Arc::new(server_secrets), path);
         Self {
             secrets,
             backend,
@@ -115,7 +121,7 @@ impl Services {
             tools: Arc::new(mcp.clone()),
             mcp,
             mcp_events: Arc::new(Mutex::new(Some(events))),
-            changes: Arc::default(),
+            changes,
         }
     }
 
@@ -199,12 +205,7 @@ impl Services {
         &self,
         f: impl FnOnce(&dyn SecretStore) -> Result<(), SecretError> + Send + 'static,
     ) -> Result<(), SecretError> {
-        let running = self.changes.clone().read_owned().await;
-        self.with_secrets(move |secrets| {
-            let _running = running;
-            f(secrets)
-        })
-        .await
+        change_secrets(self.secrets.clone(), &self.changes, f).await
     }
 
     /// To be held while a file is written. Blocking.
@@ -218,6 +219,28 @@ impl Services {
     }
 }
 
+/// Nobody waits: it may block until the browser exits.
+pub fn open_in_background(opener: Arc<dyn Opener>, url: String) {
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = opener.open_url(&url) {
+            tracing::warn!(%error, "cannot open the browser");
+        }
+    });
+}
+
+async fn change_secrets(
+    secrets: Arc<dyn SecretStore>,
+    changes: &Arc<RwLock<()>>,
+    f: impl FnOnce(&dyn SecretStore) -> Result<(), SecretError> + Send + 'static,
+) -> Result<(), SecretError> {
+    let running = changes.clone().read_owned().await;
+    let change = move |secrets: &dyn SecretStore| {
+        let _running = running;
+        f(secrets)
+    };
+    with_secrets(secrets, change).await
+}
+
 async fn with_secrets<T: Send + 'static>(
     secrets: Arc<dyn SecretStore>,
     f: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
@@ -227,16 +250,43 @@ async fn with_secrets<T: Send + 'static>(
         .unwrap_or_else(|e| Err(SecretError::Other(e.to_string())))
 }
 
-/// The secrets of the MCP servers, one item for each.
-struct ServerSecrets(Arc<dyn SecretStore>);
+/// The secrets of the MCP servers and the tokens of their sign-ins, one item for each.
+struct ServerSecrets {
+    secrets: Arc<dyn SecretStore>,
+    /// Those of [`Services`].
+    changes: Arc<RwLock<()>>,
+}
+
+impl ServerSecrets {
+    async fn item(&self, account: String) -> Result<Option<Redacted<String>>, String> {
+        let item = with_secrets(self.secrets.clone(), move |store| store.get(&account)).await;
+        item.map_err(|error| error.to_string())
+    }
+}
 
 #[async_trait::async_trait]
 impl SecretSource for ServerSecrets {
     async fn load(&self, server: &ServerId) -> Result<Secrets, String> {
-        let account = server.account();
-        let item = with_secrets(self.0.clone(), move |store| store.get(&account)).await;
-        let item = item.map_err(|error| error.to_string())?;
+        let item = self.item(server.account()).await?;
         Ok(item.map_or_default(|item| Secrets::from_json(item.expose())))
+    }
+
+    async fn load_sign_in(&self, server: &ServerId) -> Result<Option<Redacted<String>>, String> {
+        self.item(server.sign_in_account()).await
+    }
+
+    async fn save_sign_in(
+        &self,
+        server: &ServerId,
+        item: Option<Redacted<String>>,
+    ) -> Result<(), String> {
+        let account = server.sign_in_account();
+        let change = move |store: &dyn SecretStore| match &item {
+            Some(item) => store.set(&account, item),
+            None => store.delete(&account),
+        };
+        let changed = change_secrets(self.secrets.clone(), &self.changes, change).await;
+        changed.map_err(|error| error.to_string())
     }
 }
 
@@ -263,12 +313,7 @@ impl Backend for Online {
                 Ok(sign_in) => {
                     let url = sign_in.url().to_owned();
                     yield SignInEvent::Waiting(url.clone());
-                    // Not awaited: it may block until the browser exits.
-                    tokio::task::spawn_blocking(move || {
-                        if let Err(error) = SystemOpener.open_url(&url) {
-                            tracing::warn!(%error, "cannot open the browser");
-                        }
-                    });
+                    open_in_background(Arc::new(SystemOpener), url);
                     sign_in.finish(&shared).await
                 }
                 Err(error) => Err(error),

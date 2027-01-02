@@ -1,16 +1,18 @@
 //! The update banner, and what a restart waits for.
 
+use parley_core::mcp::{McpServer, OAuthClient, Transport};
 use parley_core::settings::SaveMode;
 use parley_update::install::{InstallKind, Installed};
 use serde_json::json;
 
 use super::*;
 use crate::chat::tools::TOO_EARLY;
+use crate::servers;
 use crate::ui::updates as ui;
 use crate::updates::tests::{after_quit, checked, update};
 use crate::updates::{Checked, Hold, Message as UpdateMessage, Phase};
 
-pub const REPLY: &str = "Parley restarts when all replies are finished. One may wait for you to allow a tool call or to answer a server.";
+pub const REPLY: &str = "Parley restarts when all replies are finished. One may wait for you to allow a tool call, to sign in or to answer a server.";
 const UNSENT: &str = "Restarting loses what you wrote and did not send or save.";
 
 impl Fixture {
@@ -19,7 +21,7 @@ impl Fixture {
     }
 
     /// The download ends after "Install and restart".
-    fn download_update(&mut self) {
+    pub fn download_update(&mut self) {
         self.update_sends(checked("99.1.0"));
         self.press_button(ui::INSTALL);
         self.update_sends(UpdateMessage::Downloaded(1, Ok("file".into())));
@@ -175,6 +177,28 @@ async fn unsent_text_is_lost_only_if_the_user_wants_it() {
     assert!(f.is_installing());
     f.installed();
     assert!(f.has_quit());
+}
+
+#[tokio::test]
+async fn a_sign_in_in_the_browser_delays_the_restart() {
+    let mut settings = with_endpoints(&["a"]);
+    let transport = Transport::Http {
+        url: "http://127.0.0.1:9/mcp".into(),
+        headers: vec![],
+        client: OAuthClient::default(),
+    };
+    settings.mcp_servers = vec![McpServer::new("Files", transport)];
+    let id = settings.mcp_servers[0].id.clone();
+    let mut f = Fixture::new(settings, async |_| {}).await;
+    // The effect does not run, so that it stays.
+    let sign_in = servers::Message::SignIn(id.clone(), servers::Place::Settings);
+    f.app.update(Message::Servers(sign_in));
+    f.download_update();
+    assert_eq!(f.app.updates().hold(), Some(Hold::SignIn));
+    assert!(!f.is_installing());
+    let cancel = servers::Message::CancelSignIn(id, None);
+    f.send(Message::Servers(cancel));
+    assert!(f.is_installing());
 }
 
 #[tokio::test]

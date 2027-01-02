@@ -12,7 +12,7 @@ use parley_core::endpoint::{Endpoint, PresetId};
 use parley_core::settings::Settings;
 use parley_providers::preset::{self, KeyRequirement, PRESETS, PresetInfo};
 
-use super::{STYLE, action, confirm_removal, labeled, line, section};
+use super::{STYLE, action, browser_wait, confirm_removal, labeled, line, section};
 use crate::app;
 use crate::providers::form::{Busy, Form, FormError};
 use crate::providers::{FormMessage, Message, Providers, Status};
@@ -289,19 +289,9 @@ fn sign_in_view(form: &Form) -> Option<Element<'_, Message>> {
     let Some(Busy::SigningIn { url }) = &form.busy else {
         return None;
     };
-    let address = url.as_ref().map(|url| {
-        column![
-            small("If no browser opens, visit this address:"),
-            small(url),
-            action("Copy", Message::Copy(url.clone())),
-        ]
-        .spacing(STYLE.spacing)
-    });
-    let waiting = line([
-        body("Waiting for browser…").boxed(),
-        action("Cancel sign-in", Message::Form(FormMessage::CancelSignIn)).boxed(),
-    ]);
-    Some(column![waiting, address].spacing(STYLE.spacing).boxed())
+    let copy = Message::Copy(url.clone().unwrap_or_default());
+    let cancel = Message::Form(FormMessage::CancelSignIn);
+    Some(browser_wait(url.as_deref(), copy, cancel))
 }
 
 fn model_view(form: &Form, idle: bool) -> Element<'_, Message> {
@@ -463,7 +453,7 @@ mod tests {
         let url = "https://openrouter.ai/auth?x";
         let state = providers.form.as_mut().unwrap();
         state.busy = Some(Busy::SigningIn { url: None });
-        assert!(finds(&providers, &settings, "Waiting for browser…"));
+        assert!(finds(&providers, &settings, "Waiting for the browser…"));
         assert!(!finds(&providers, &settings, "Copy"));
         let state = providers.form.as_mut().unwrap();
         state.busy = Some(Busy::SigningIn {

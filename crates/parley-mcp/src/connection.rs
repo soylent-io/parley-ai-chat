@@ -18,7 +18,7 @@ use parley_core::mcp::{EnvVar, McpServer, McpTool, ServerId, ToolCache, Transpor
 use parley_core::net::is_local;
 use parley_core::schema::{Removed, keep_referenced, referenced};
 use parley_core::text::shortened;
-use parley_core::tools::{ToolError, ToolOutput};
+use parley_core::tools::ToolOutput;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::model::{
     ArgumentInfo, CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotification,
@@ -34,6 +34,7 @@ use rmcp::service::{
     NotificationContext, Peer, PeerRequestOptions, RequestContext, RunningService,
     RunningServiceCancellationToken, ServiceError,
 };
+use rmcp::transport::auth::{AuthClient, AuthError, AuthorizationManager};
 use rmcp::transport::streamable_http_client::{
     StreamableHttpClientTransportConfig, StreamableHttpError,
 };
@@ -50,6 +51,7 @@ use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::input::{self, Broker, ELICITATION, InputAnswer, SAMPLING, Scope};
+use crate::oauth::{self, Challenge, Slot};
 use crate::output::Output;
 use crate::process::{Command, Process};
 use crate::resources::{self, Completed, Completion, Listed, Prompt, PromptMessage, Resources};
@@ -73,7 +75,12 @@ const MAX_PAGES: usize = 10;
 const NOT_UNDERSTOOD: &str = "The server gave an answer that Parley does not understand";
 /// For errors after which nobody knows.
 const MAY_HAVE_RUN: &str = "The tool may have run.";
-pub(crate) const AUTH_REQUIRED: &str = "Authentication required";
+/// Of a server whose headers are not accepted.
+const AUTH_REQUIRED: &str = "Authentication required";
+const SIGN_IN_REQUIRED: &str = "Sign-in required";
+
+type HttpError = StreamableHttpError<reqwest::Error>;
+type Auth = Arc<tokio::sync::Mutex<AuthorizationManager>>;
 
 /// Why a server does not run; the text is for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +88,8 @@ pub(crate) struct Failure {
     pub text: String,
     /// Trying again would not help.
     pub is_permanent: bool,
+    /// The user can help by signing in.
+    pub challenge: Option<Challenge>,
 }
 
 impl Failure {
@@ -88,6 +97,7 @@ impl Failure {
         Self {
             text: text.into(),
             is_permanent: true,
+            challenge: None,
         }
     }
 
@@ -95,6 +105,14 @@ impl Failure {
         Self {
             text: text.into(),
             is_permanent: false,
+            challenge: None,
+        }
+    }
+
+    fn sign_in(challenge: Challenge) -> Self {
+        Self {
+            challenge: Some(challenge),
+            ..Self::permanent(SIGN_IN_REQUIRED)
         }
     }
 }
@@ -125,30 +143,92 @@ pub(crate) trait Call: Send + Sync {
         tool: String,
         input: Value,
         limit: Duration,
-    ) -> Result<ToolOutput, ToolError>;
+    ) -> Result<ToolOutput, CallError>;
 
     /// What it says it has.
     fn offers(&self) -> Offers;
 
     /// Known ones without asking again. Like the following, `limit` is for all of it,
-    /// and errors are for the user, without the server's name.
-    async fn resources(&self, limit: Duration) -> Result<Arc<Resources>, String>;
-    async fn prompts(&self, limit: Duration) -> Result<Arc<Listed<Prompt>>, String>;
+    /// and errors are without the server's name.
+    async fn resources(&self, limit: Duration) -> Result<Arc<Resources>, CallError>;
+    async fn prompts(&self, limit: Duration) -> Result<Arc<Listed<Prompt>>, CallError>;
     /// Nothing if the server cannot do it.
-    async fn complete(&self, what: Completion, limit: Duration) -> Result<Vec<String>, String>;
+    async fn complete(&self, what: Completion, limit: Duration) -> Result<Vec<String>, CallError>;
     /// `name`: of the resource. Each of its contents, or why it cannot be used.
     async fn read(
         &self,
         uri: String,
         name: &str,
         limit: Duration,
-    ) -> Result<Vec<Result<Item, String>>, String>;
+    ) -> Result<Vec<Result<Item, String>>, CallError>;
     async fn prompt(
         &self,
         name: String,
         arguments: Vec<(String, String)>,
         limit: Duration,
-    ) -> Result<Vec<PromptMessage>, String>;
+    ) -> Result<Vec<PromptMessage>, CallError>;
+}
+
+#[derive(Debug)]
+pub(crate) enum CallError {
+    /// For the user, and of tools for the model.
+    Failed(String),
+    /// It did not run.
+    SignIn(Challenge),
+}
+
+/// The server wants to know who the user is.
+enum Refusal {
+    SignIn(Challenge),
+    /// The user cannot sign in to it.
+    Unauthorized,
+}
+
+/// What errors must not show.
+#[derive(Clone)]
+pub(crate) struct Hidden {
+    pub secrets: Secrets,
+    /// If the user can sign in to the server.
+    pub sign_in: Option<Arc<Slot>>,
+}
+
+impl From<String> for CallError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for CallError {
+    fn from(error: &str) -> Self {
+        error.to_owned().into()
+    }
+}
+
+impl Hidden {
+    fn redact(&self, text: &str) -> String {
+        let text = self.secrets.redact(text);
+        match &self.sign_in {
+            Some(slot) => slot.redact(&text),
+            None => text,
+        }
+    }
+
+    fn refusal(&self, error: &(dyn Error + 'static)) -> Option<Refusal> {
+        let challenge = Challenge::of(error)?;
+        if self.sign_in.is_some() {
+            Some(Refusal::SignIn(challenge))
+        } else {
+            (!challenge.is_step_up).then_some(Refusal::Unauthorized)
+        }
+    }
+
+    /// The same for a connection.
+    fn refused(&self, error: &(dyn Error + 'static)) -> Option<Failure> {
+        self.refusal(error).map(|refusal| match refusal {
+            Refusal::SignIn(challenge) => Failure::sign_in(challenge),
+            Refusal::Unauthorized => Failure::permanent(AUTH_REQUIRED),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -178,11 +258,11 @@ impl<T> Known<T> {
     }
 
     /// The known ones, or what `list` gives. `is_told`: of changes.
-    async fn get(
+    async fn get<E>(
         &self,
         is_told: bool,
-        list: impl Future<Output = Result<T, String>>,
-    ) -> Result<Arc<T>, String> {
+        list: impl Future<Output = Result<T, E>>,
+    ) -> Result<Arc<T>, E> {
         if !is_told {
             self.clear();
         }
@@ -471,12 +551,13 @@ impl Connection {
     /// `npx` downloads the server.
     pub async fn open(
         server: &McpServer,
-        secrets: Secrets,
+        hidden: Hidden,
         path: &OsStr,
         is_older: bool,
         output: &Arc<Output>,
         broker: &Arc<Broker>,
     ) -> Result<Self, Failure> {
+        let secrets = &hidden.secrets;
         let desk = Arc::new(Desk::new(server.id.clone(), broker.clone()));
         let client = Client {
             tools_changed: Arc::default(),
@@ -491,7 +572,7 @@ impl Connection {
                 cwd,
                 env,
             } => {
-                let command = prepared(command, args, cwd.as_deref(), env, &secrets, path)?;
+                let command = prepared(command, args, cwd.as_deref(), env, secrets, path)?;
                 let (process, pipes) = Process::spawn(&command).map_err(|error| {
                     let text = secrets.redact(&error.to_string());
                     let program = command.program.display();
@@ -509,18 +590,18 @@ impl Connection {
                 };
                 let transport = (stdout, pipes.stdin);
                 match serve(client.clone(), transport, mode).await {
-                    Ok(service) => Ok((Some(process), service)),
+                    Ok(service) => Ok((Some(process), service, None)),
                     Err(error) => {
                         process.stop().await;
                         Err(Refused::Serving(Box::new(error)))
                     }
                 }
             }
-            Transport::Http { url, headers } => {
-                let transport = http(url, headers, &secrets)?;
-                let service = serve(client.clone(), transport, mode).await;
-                let service = service.map_err(|error| Refused::Serving(Box::new(error)))?;
-                Ok((None, service))
+            Transport::Http { url, headers, .. } => {
+                let http = http(url, headers, secrets)?;
+                let sign_in = hidden.sign_in.as_ref();
+                let opened = serve_http(client.clone(), server, http, sign_in, mode).await?;
+                Ok((None, opened.0, opened.1))
             }
         };
         let is_local = matches!(server.transport, Transport::Stdio { .. });
@@ -538,27 +619,33 @@ impl Connection {
                 result => result,
             }
         };
-        let (process, service) = opened.map_err(|refused| match refused {
+        let (process, service, auth) = opened.map_err(|refused| match refused {
             Refused::Starting(failure) => failure,
-            Refused::Serving(error) if needs_sign_in(&error) => Failure::permanent(AUTH_REQUIRED),
-            Refused::Serving(error) => Failure::passing(short(&secrets.redact(&reason(&error)))),
+            Refused::Serving(error) => {
+                let refused = transport_error(&error).and_then(|error| hidden.refused(error));
+                refused.unwrap_or_else(|| Failure::passing(short(&hidden.redact(&reason(&error)))))
+            }
         })?;
         let ended = desk.ended.clone();
-        let caller = Caller {
+        let caller = Arc::new(Caller {
             peer: service.peer().clone(),
-            secrets,
+            hidden,
+            auth,
             desk,
             lists: client.lists.clone(),
-        };
+            was_closed: AtomicBool::new(false),
+        });
         // Its old answers would look like the current ones.
-        let uncached = ClientCacheConfig::disabled();
-        caller.peer.set_response_cache_config(uncached).await;
+        let cache = caller
+            .peer
+            .set_response_cache_config(ClientCacheConfig::disabled());
+        cache.await;
         let on_end = ended.clone().drop_guard();
         let info = caller.peer.peer_info();
         let is_older = info.is_some_and(|info| info.protocol_version.has_initialize());
-        let listener = tokio::spawn(listen(caller.peer.clone(), client.clone()));
+        let listener = tokio::spawn(listen(caller.clone(), client.clone()));
         Ok(Self {
-            caller: Arc::new(caller),
+            caller,
             identity: server.identity(),
             tools_changed: client.tools_changed,
             close: Some(service.cancellation_token()),
@@ -585,12 +672,14 @@ impl Link for Connection {
         let info = peer.peer_info();
         let offers_tools = info.as_ref().is_none_or(|i| i.capabilities.tools.is_some());
         let listed = if offers_tools {
+            // If that fails, so does the request.
+            let _ = self.caller.renewed().await;
             peer.list_all_tools().await.map_err(|error| {
-                if wants_sign_in(&error) {
-                    return Failure::permanent(AUTH_REQUIRED);
-                }
-                let text = short(&self.caller.secrets.redact(&root(&error)));
-                Failure::passing(format!("Could not list the tools: {text}"))
+                let hidden = &self.caller.hidden;
+                hidden.refused(&error).unwrap_or_else(|| {
+                    let text = short(&hidden.redact(&root(&error)));
+                    Failure::passing(format!("Could not list the tools: {text}"))
+                })
             })?
         } else {
             vec![]
@@ -656,7 +745,8 @@ impl Drop for Connection {
 }
 
 /// Newer servers tell of changed lists only if asked.
-async fn listen(peer: Peer<RoleClient>, client: Client) {
+async fn listen(caller: Arc<Caller>, client: Client) {
+    let peer = &caller.peer;
     let Some(info) = peer
         .peer_info()
         .filter(|i| !i.protocol_version.has_initialize())
@@ -673,6 +763,8 @@ async fn listen(peer: Peer<RoleClient>, client: Client) {
         return;
     }
     loop {
+        // If that fails, so does the request.
+        let _ = caller.renewed().await;
         match peer.listen(filter.clone()).await {
             Ok(mut changes) => {
                 // What changed before is not told.
@@ -688,7 +780,8 @@ async fn listen(peer: Peer<RoleClient>, client: Client) {
                 }
             }
             Err(error) => {
-                tracing::debug!(target: "mcp", %error, "no news of changed lists");
+                let text = caller.shown(&root(&error));
+                tracing::debug!(target: "mcp", error = text, "no news of changed lists");
                 if matches!(error, ServiceError::McpError(_)) {
                     client.lists.is_untold.store(true, Ordering::Relaxed);
                     return;
@@ -728,6 +821,31 @@ where
     E: Error + Send + Sync + 'static,
 {
     client.serve_with_lifecycle(transport, mode).await
+}
+
+/// With what renews the tokens, if the user is signed in.
+async fn serve_http(
+    client: Client,
+    server: &McpServer,
+    (http, config): (reqwest::Client, StreamableHttpClientTransportConfig),
+    sign_in: Option<&Arc<Slot>>,
+    mode: ClientLifecycleMode,
+) -> Result<(Service, Option<Auth>), Refused> {
+    let manager = match sign_in {
+        Some(slot) => signed_in(server, slot).await?,
+        None => None,
+    };
+    let (service, auth) = if let Some(manager) = manager {
+        let http = AuthClient::new(http, manager);
+        let auth = http.auth_manager.clone();
+        let transport = StreamableHttpClientTransport::with_client(http, config);
+        (serve(client, transport, mode).await, Some(auth))
+    } else {
+        let transport = StreamableHttpClientTransport::with_client(http, config);
+        (serve(client, transport, mode).await, None)
+    };
+    let service = service.map_err(|error| Refused::Serving(Box::new(error)))?;
+    Ok((service, auth))
 }
 
 /// The command as it is to be run.
@@ -784,13 +902,29 @@ fn find(command: &str, path: &OsStr, cwd: &Path) -> Result<PathBuf, Failure> {
     })
 }
 
-/// The transport has the header values; it follows redirects only to the same
-/// origin, so nobody else gets them.
+/// The user's sign-in, if there is one.
+async fn signed_in(
+    server: &McpServer,
+    sign_in: &Arc<Slot>,
+) -> Result<Option<AuthorizationManager>, Failure> {
+    match sign_in.open(server).await {
+        Ok((Some(item), handle)) => oauth::authorized(item, handle).await.map(Some),
+        Ok((None, _)) => Ok(None),
+        // Most servers need none.
+        Err(error) => {
+            tracing::warn!(target: "mcp", server = %server.id, %error, "cannot read the sign-in");
+            Ok(None)
+        }
+    }
+}
+
+/// It has the header values, and follows redirects only to the same origin, so nobody
+/// else gets them or a token.
 fn http(
     url: &str,
     headers: &[String],
     secrets: &Secrets,
-) -> Result<StreamableHttpClientTransport<reqwest::Client>, Failure> {
+) -> Result<(reqwest::Client, StreamableHttpClientTransportConfig), Failure> {
     let mut values = HashMap::new();
     for name in headers {
         let Some(value) = secrets.get(name) else {
@@ -817,20 +951,29 @@ fn http(
             attempt.stop()
         }
     });
-    let mut client = reqwest::Client::builder()
-        .user_agent(concat!("parley/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(CONNECT_TIMEOUT)
+    let client = http_client(url, same_origin)
         // Otherwise answers stall when a connection is used again (rmcp).
         .pool_max_idle_per_host(0)
-        .redirect(same_origin);
-    if is_local(url) {
-        client = client.no_proxy();
-    }
-    let client = client
         .build()
         .map_err(|error| Failure::permanent(root(&error)))?;
     let config = StreamableHttpClientTransportConfig::with_uri(url).custom_headers(values);
-    Ok(StreamableHttpClientTransport::with_client(client, config))
+    Ok((client, config))
+}
+
+/// For requests to this server.
+pub(crate) fn http_client(
+    url: &str,
+    redirect: reqwest::redirect::Policy,
+) -> reqwest::ClientBuilder {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("parley/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(redirect);
+    if is_local(url) {
+        client.no_proxy()
+    } else {
+        client
+    }
 }
 
 /// Some providers refuse a request if the schema of a tool has one of these at its root.
@@ -902,15 +1045,21 @@ fn collect_branches<'a>(
 /// Calls the tools of a server and reads its resources and prompts.
 struct Caller {
     peer: Peer<RoleClient>,
-    secrets: Secrets,
+    hidden: Hidden,
+    /// If the user is signed in.
+    auth: Option<Auth>,
     desk: Arc<Desk>,
     lists: Arc<Lists>,
+    /// A call found out. The peer may say so only a moment later.
+    was_closed: AtomicBool,
 }
 
 #[async_trait::async_trait]
 impl Call for Caller {
     fn is_gone(&self) -> bool {
-        self.peer.is_transport_closed() || self.desk.hung_up().is_cancelled()
+        self.was_closed.load(Ordering::Relaxed)
+            || self.peer.is_transport_closed()
+            || self.desk.hung_up().is_cancelled()
     }
 
     async fn call(
@@ -920,7 +1069,7 @@ impl Call for Caller {
         tool: String,
         input: Value,
         limit: Duration,
-    ) -> Result<ToolOutput, ToolError> {
+    ) -> Result<ToolOutput, CallError> {
         let mut params = CallToolRequestParams::new(tool);
         if let Value::Object(input) = input {
             params.arguments = Some(input);
@@ -935,11 +1084,12 @@ impl Call for Caller {
                 CallToolResult::success(vec![]),
                 &self.desk.server,
             )),
-            Ok(_) => Err(unknown(&format!("{NOT_UNDERSTOOD}."))),
-            Err(Trouble::Input(error)) => Err(ToolError::Failed(error)),
+            Ok(_) => Err(unknown(&format!("{NOT_UNDERSTOOD}.")).into()),
+            Err(Trouble::Input(error)) => Err(error.into()),
+            Err(Trouble::NotSent(error)) => Err(self.not_sent(server, &error)),
             // What the server says about the call.
             Err(Trouble::Service(ServiceError::McpError(error))) => {
-                Err(ToolError::Failed(self.shown(&error.message)))
+                Err(self.shown(&error.message).into())
             }
             Err(Trouble::Service(error)) => Err(self.failed(server, &error)),
         }
@@ -954,7 +1104,7 @@ impl Call for Caller {
         })
     }
 
-    async fn resources(&self, limit: Duration) -> Result<Arc<Resources>, String> {
+    async fn resources(&self, limit: Duration) -> Result<Arc<Resources>, CallError> {
         if !self.offers().resources {
             return Ok(Arc::default());
         }
@@ -992,7 +1142,7 @@ impl Call for Caller {
         self.lists.resources.get(is_told, listed).await
     }
 
-    async fn prompts(&self, limit: Duration) -> Result<Arc<Listed<Prompt>>, String> {
+    async fn prompts(&self, limit: Duration) -> Result<Arc<Listed<Prompt>>, CallError> {
         if !self.offers().prompts {
             return Ok(Arc::default());
         }
@@ -1011,7 +1161,7 @@ impl Call for Caller {
         self.lists.prompts.get(is_told, prompts).await
     }
 
-    async fn complete(&self, what: Completion, limit: Duration) -> Result<Vec<String>, String> {
+    async fn complete(&self, what: Completion, limit: Duration) -> Result<Vec<String>, CallError> {
         if !self.offers().completions {
             return Ok(vec![]);
         }
@@ -1025,7 +1175,7 @@ impl Call for Caller {
             let earlier = what.earlier.into_iter().collect();
             params = params.with_context(CompletionContext::with_arguments(earlier));
         }
-        let completed = self.answer(self.peer.complete(params), limit).await?;
+        let completed = Box::pin(self.answer(self.peer.complete(params), limit)).await?;
         Ok(resources::suggested(completed.completion.values))
     }
 
@@ -1034,7 +1184,7 @@ impl Call for Caller {
         uri: String,
         name: &str,
         limit: Duration,
-    ) -> Result<Vec<Result<Item, String>>, String> {
+    ) -> Result<Vec<Result<Item, String>>, CallError> {
         let params = ReadResourceRequestParams::new(uri);
         let request = ClientRequest::ReadResourceRequest(ReadResourceRequest::new(params));
         match self.asking(request, limit).await? {
@@ -1056,7 +1206,7 @@ impl Call for Caller {
         name: String,
         arguments: Vec<(String, String)>,
         limit: Duration,
-    ) -> Result<Vec<PromptMessage>, String> {
+    ) -> Result<Vec<PromptMessage>, CallError> {
         let mut params = GetPromptRequestParams::new(name.clone());
         if !arguments.is_empty() {
             let arguments = arguments.into_iter();
@@ -1082,6 +1232,8 @@ impl Call for Caller {
 /// Why a request has no result.
 enum Trouble {
     Service(ServiceError),
+    /// The tokens could not be renewed.
+    NotSent(HttpError),
     /// The server did not get what it asked for. For the user.
     Input(String),
 }
@@ -1131,7 +1283,7 @@ impl Caller {
         let mut rounds = 0;
         loop {
             let result = self.request(request.clone(), limit, &mut left).await;
-            let result = result.map_err(Trouble::Service)?;
+            let result = result?;
             let asked = match &result {
                 ServerResult::InputRequiredResult(result) => serde_json::to_value(result).ok(),
                 // Also if `rmcp` does not know what is asked for.
@@ -1194,9 +1346,15 @@ impl Caller {
         request: ClientRequest,
         limit: Duration,
         left: &mut Duration,
-    ) -> Result<ServerResult, ServiceError> {
+    ) -> Result<ServerResult, Trouble> {
+        // In each round: the user may take their time.
+        let renewed = timeout(limit.min(*left), self.renewed()).await;
+        let renewed = renewed
+            .map_err(|_| Trouble::Input("The authorization server did not answer".into()))?;
+        renewed.map_err(Trouble::NotSent)?;
         let options = PeerRequestOptions::no_options();
-        let request = self.peer.send_request_with_option(request, options).await?;
+        let request = self.peer.send_request_with_option(request, options).await;
+        let request = request.map_err(Trouble::Service)?;
         let mut cancel = CancelOnDrop {
             peer: self.peer.clone(),
             id: Some(request.id.clone()),
@@ -1215,7 +1373,7 @@ impl Caller {
         let result = within(response, &progress, waiting, limit, left).await;
         if let Some(result) = result {
             cancel.id = None;
-            result
+            result.map_err(Trouble::Service)
         } else {
             cancel.reason = "request timeout";
             let timeout = if left.is_zero() {
@@ -1223,7 +1381,7 @@ impl Caller {
             } else {
                 limit.min(McpServer::MAX_CALL_TIME)
             };
-            Err(ServiceError::Timeout { timeout })
+            Err(Trouble::Service(ServiceError::Timeout { timeout }))
         }
     }
 }
@@ -1294,69 +1452,124 @@ impl Caller {
 
     /// Of an error.
     fn shown(&self, text: &str) -> String {
-        short(&self.secrets.redact(text))
+        short(&self.hidden.redact(text))
     }
 
     /// A read or the run of a prompt. They have no chat: what the server asks for is
-    /// shown on its own. The error is for the user.
+    /// shown on its own.
     async fn asking(
         &self,
         request: ClientRequest,
         limit: Duration,
-    ) -> Result<ServerResult, String> {
+    ) -> Result<ServerResult, CallError> {
         let result = self.rounds(None, request, limit, limit).await;
         result.map_err(|trouble| match trouble {
-            Trouble::Input(error) => error,
-            Trouble::Service(ServiceError::Timeout { .. }) => no_answer(limit),
-            Trouble::Service(error) => self.explained(&error),
+            Trouble::Input(error) => error.into(),
+            Trouble::NotSent(error) => self.explained(&error),
+            Trouble::Service(ServiceError::Timeout { .. }) => no_answer(limit).into(),
+            Trouble::Service(error) => self.explained_service(&error),
         })
     }
 
-    /// The error is for the user. The limit stands still while the server waits for them.
+    /// The limit stands still while the server waits for the user.
     async fn answer<T>(
         &self,
         request: impl Future<Output = Result<T, ServiceError>>,
         limit: Duration,
-    ) -> Result<T, String> {
+    ) -> Result<T, CallError> {
         let waiting = self.desk.waiting.subscribe();
-        let answer = within(request, &Notify::new(), waiting, limit, &mut limit.clone()).await;
+        let answer = async {
+            self.renewed().await?;
+            Ok::<_, HttpError>(request.await)
+        };
+        let answer = within(answer, &Notify::new(), waiting, limit, &mut limit.clone()).await;
         let answer = answer.ok_or_else(|| no_answer(limit))?;
-        answer.map_err(|error| self.explained(&error))
+        let answer = answer.map_err(|error| self.explained(&error))?;
+        answer.map_err(|error| self.explained_service(&error))
     }
 
-    fn explained(&self, error: &ServiceError) -> String {
-        match error {
-            error if wants_sign_in(error) => AUTH_REQUIRED.into(),
-            ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
-                "The server stopped before it answered".into()
-            }
-            ServiceError::McpError(error) => self.shown(&error.message),
-            error => self.shown(&root(error)),
+    fn explained(&self, error: &(dyn Error + 'static)) -> CallError {
+        match self.hidden.refusal(error) {
+            Some(Refusal::SignIn(challenge)) => CallError::SignIn(challenge),
+            Some(Refusal::Unauthorized) => AUTH_REQUIRED.into(),
+            None => self.shown(&root(error)).into(),
         }
     }
 
-    fn failed(&self, server: &str, error: &ServiceError) -> ToolError {
+    fn explained_service(&self, error: &ServiceError) -> CallError {
+        self.note(error);
         match error {
-            error if wants_sign_in(error) => {
-                ToolError::Failed(format!("{server}: {AUTH_REQUIRED}"))
+            ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
+                "The server stopped before it answered".into()
             }
+            ServiceError::McpError(error) => self.shown(&error.message).into(),
+            error => self.explained(error),
+        }
+    }
+
+    /// Renews the tokens if it is time. Before the request, which may be cancelled:
+    /// then the new ones would be lost, and the old ones are void.
+    async fn renewed(&self) -> Result<(), HttpError> {
+        let Some((auth, slot)) = self.auth.as_ref().zip(self.hidden.sign_in.as_ref()) else {
+            return Ok(());
+        };
+        // Who gives up while waiting for another renewal leaves nothing behind.
+        let auth = auth.clone().lock_owned().await;
+        let renewed = async move { auth.get_access_token().await };
+        match slot.renewals.spawn(renewed).await {
+            // The server says then what it wants.
+            Ok(Ok(_) | Err(AuthError::AuthorizationRequired)) | Err(_) => Ok(()),
+            Ok(Err(error)) => Err(HttpError::Auth(error)),
+        }
+    }
+
+    /// The server did not get the call, or only without a valid token.
+    fn not_sent(&self, server: &str, error: &(dyn Error + 'static)) -> CallError {
+        match self.hidden.refusal(error) {
+            Some(Refusal::SignIn(challenge)) => CallError::SignIn(challenge),
+            _ => CallError::Failed(format!("{server}: {}.", self.shown(&root(error)))),
+        }
+    }
+
+    /// For [`Call::is_gone`].
+    fn note(&self, error: &ServiceError) {
+        if matches!(error, ServiceError::TransportClosed) {
+            self.was_closed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn failed(&self, server: &str, error: &ServiceError) -> CallError {
+        self.note(error);
+        let text = match error {
+            error if let Some(refusal) = self.hidden.refusal(error) => match refusal {
+                Refusal::SignIn(challenge) => return CallError::SignIn(challenge),
+                Refusal::Unauthorized => format!("{server}: {AUTH_REQUIRED}"),
+            },
             ServiceError::Timeout { timeout } => {
                 unknown(&format!("Tool timed out after {} s.", timeout.as_secs()))
             }
             ServiceError::TransportClosed | ServiceError::Cancelled { .. } => {
                 unknown(&format!("{server} stopped before it answered."))
             }
+            error if is_auth(error) => return self.not_sent(server, error),
             error => unknown(&format!("{server}: {}.", self.shown(&root(error)))),
-        }
+        };
+        CallError::Failed(text)
     }
+}
+
+/// The tokens could not be renewed.
+fn is_auth(error: &(dyn Error + 'static)) -> bool {
+    let mut chain = std::iter::successors(Some(error), |&error| error.source());
+    chain.any(|error| matches!(error.downcast_ref(), Some(HttpError::Auth(_))))
 }
 
 fn no_answer(limit: Duration) -> String {
     format!("No answer in {} s", limit.as_secs())
 }
 
-fn unknown(what: &str) -> ToolError {
-    ToolError::Failed(format!("{what} {MAY_HAVE_RUN}"))
+fn unknown(what: &str) -> String {
+    format!("{what} {MAY_HAVE_RUN}")
 }
 
 /// Tells the server that nobody waits for the call.
@@ -1405,26 +1618,12 @@ fn is_closed(error: &ClientInitializeError) -> bool {
     }
 }
 
-fn needs_sign_in(error: &ClientInitializeError) -> bool {
+fn transport_error(error: &ClientInitializeError) -> Option<&(dyn Error + 'static)> {
     match error {
-        ClientInitializeError::TransportError { error, .. } => wants_sign_in(error),
-        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => needs_sign_in(fallback),
-        _ => false,
+        ClientInitializeError::TransportError { error, .. } => Some(error),
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => transport_error(fallback),
+        _ => None,
     }
-}
-
-/// Whether the server answered 401. Without a `WWW-Authenticate` header, `rmcp` tells it
-/// only in the text.
-fn wants_sign_in(error: &(dyn Error + 'static)) -> bool {
-    std::iter::successors(Some(error), |&error| error.source()).any(|error| {
-        match error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
-            Some(StreamableHttpError::AuthRequired(_)) => true,
-            Some(StreamableHttpError::UnexpectedServerResponse(text)) => {
-                text.starts_with("HTTP 401 ")
-            }
-            _ => false,
-        }
-    })
 }
 
 /// For the user.
@@ -1443,7 +1642,7 @@ fn reason(error: &ClientInitializeError) -> String {
 }
 
 /// What is at the bottom of it, without the URL: that may have a key.
-fn root(error: &(dyn Error + 'static)) -> String {
+pub(crate) fn root(error: &(dyn Error + 'static)) -> String {
     let mut error = error;
     loop {
         // It does not name this one as its source.
@@ -1465,7 +1664,7 @@ fn root(error: &(dyn Error + 'static)) -> String {
     }
 }
 
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     shortened(text, MAX_ERROR).into_owned()
 }
 

@@ -9,6 +9,7 @@ use parley_core::chat::Decision;
 use parley_core::domain::{
     AttachmentId, MessageId, ResourceRef, ResultContent, ToolInput, ToolOutcome,
 };
+use parley_core::mcp::ServerId;
 use parley_core::settings::Settings;
 use parley_core::text::{visible, visible_line};
 use parley_mcp::CANCELLED_BY_SERVER;
@@ -20,6 +21,7 @@ use crate::chat::{
     Action, Card, CardPart, CardState, MessageView, OpenChat, Source, opened, with_server,
 };
 use crate::requests::UNSUPPORTED_FORM;
+use crate::servers;
 use crate::ui::format;
 use crate::ui::icons::{self, icon_button_with};
 use crate::ui::requests::RequestsView;
@@ -67,7 +69,7 @@ pub fn view<'a>(
     };
     let label = small(state_label(&state)).wrapping(text::Wrapping::None);
     let label = match state {
-        CardState::Asking => label,
+        CardState::Asking | CardState::SignIn { .. } => label,
         CardState::Ended(ToolOutcome::Error, _) => label.style(text::danger),
         _ => label.style(text::secondary),
     };
@@ -103,7 +105,15 @@ pub fn view<'a>(
         let first = Column::with_children(first).spacing(STYLE.spacing / 2.0);
         column![first, more].spacing(STYLE.spacing / 2.0)
     });
-    let buttons = is_asking.then(|| approval(id, call, &name));
+    let buttons = match state {
+        CardState::Asking => Some(approval(id, call, &name)),
+        CardState::SignIn {
+            server,
+            name,
+            is_started,
+        } => Some(sign_in_view(id, call, server, name, is_started)),
+        _ => None,
+    };
     let inputs = inputs.iter().map(|input| muted(input_line(input)).boxed());
     let asked = is_running.then(|| requests.of_chat(open.id)).flatten();
     let content = column![header, resources, details, buttons]
@@ -154,11 +164,43 @@ fn approval<'a>(message: MessageId, call: &str, name: &str) -> Element<'a, Messa
         .boxed()
 }
 
+/// The call waits until the user has signed in to this server.
+fn sign_in_view<'a>(
+    message: MessageId,
+    call: &str,
+    server: &ServerId,
+    name: &str,
+    is_started: bool,
+) -> Element<'a, Message> {
+    let answer = |sign_in| Message::Chat(Action::AnswerSignIn(message, call.to_owned(), sign_in));
+    let name = visible_line(name);
+    let (text, button, skip) = if is_started {
+        let copy = servers::Message::CopySignInPage(server.clone());
+        (
+            format!("Signing in to “{name}”. If no browser opens, copy the address."),
+            small_button("Copy address").on_press(Message::Servers(copy)),
+            "Cancel",
+        )
+    } else {
+        let sign_in = small_button("Sign in").on_press(answer(true));
+        (format!("Sign in to “{name}”"), sign_in, "Skip")
+    };
+    let skip = small_button(skip).style(secondary).on_press(answer(false));
+    let buttons = row![button, skip].spacing(STYLE.spacing).wrap();
+    column![body(text), buttons].spacing(STYLE.spacing).boxed()
+}
+
 fn state_label(state: &CardState<'_>) -> Cow<'static, str> {
     match state {
         CardState::Writing => "Preparing…",
         CardState::Waiting => "Waiting",
         CardState::Asking => "Waiting for approval",
+        CardState::SignIn {
+            is_started: false, ..
+        } => "Sign-in required",
+        CardState::SignIn {
+            is_started: true, ..
+        } => "Waiting for the browser…",
         CardState::Running(time) if *time < Duration::from_secs(1) => "Running…",
         CardState::Running(time) => return format!("Running… {} s", time.as_secs()).into(),
         CardState::Ended(outcome, _) => match outcome {
@@ -301,6 +343,12 @@ mod tests {
 
     #[test]
     fn labels() {
+        let server = ServerId::from("x");
+        let sign_in = |is_started| CardState::SignIn {
+            server: &server,
+            name: "X",
+            is_started,
+        };
         for (state, expected) in [
             (CardState::Writing, "Preparing…"),
             (CardState::Waiting, "Waiting"),
@@ -310,6 +358,8 @@ mod tests {
                 CardState::Running(Duration::from_millis(12_900)),
                 "Running… 12 s",
             ),
+            (sign_in(false), "Sign-in required"),
+            (sign_in(true), "Waiting for the browser…"),
             (CardState::Ended(ToolOutcome::Ok, &[]), "Done"),
             (CardState::Ended(ToolOutcome::Error, &[]), "Error"),
             (CardState::Ended(ToolOutcome::Denied, &[]), "Denied"),

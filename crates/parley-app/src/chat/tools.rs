@@ -14,10 +14,12 @@ use parley_core::domain::{
     Attachment, AttachmentKind, Message as ChatMessage, MessageId, MessagePart, MessageStatus,
     ResourceRef, ResultContent, Role, SessionId, ToolInput, ToolOutcome, Usage,
 };
-use parley_core::mcp::ToolOverrides;
+use parley_core::mcp::{ServerId, ToolOverrides};
 use parley_core::settings::Settings;
 use parley_core::store::{NewTurn, Store};
-use parley_core::tools::{Approval, ToolContent, ToolDef, ToolOutput, ToolRegistry};
+use parley_core::tools::{
+    Approval, SignInWanted, ToolContent, ToolDef, ToolError, ToolOutput, ToolRegistry,
+};
 
 use super::{ActiveReply, Chat, Effect, Event, OpenChat, State, Turn};
 use crate::app::Message;
@@ -40,6 +42,14 @@ pub(super) struct Calling {
     pub results: ChatMessage,
     /// When the current call began to ask or to run.
     since: UnixMillis,
+    /// What the held call waits for.
+    pub(super) sign_in: Option<SignIn>,
+}
+
+pub(super) struct SignIn {
+    wanted: SignInWanted,
+    /// The user started it on the card.
+    is_started: bool,
 }
 
 impl Calling {
@@ -49,6 +59,7 @@ impl Calling {
             history,
             results: results(reply.session_id, vec![], now),
             since: now,
+            sign_in: None,
         }
     }
 }
@@ -121,6 +132,13 @@ pub enum CardState<'a> {
     Waiting,
     Asking,
     Running(Duration),
+    /// The server with this name wants a sign-in.
+    SignIn {
+        server: &'a ServerId,
+        name: &'a str,
+        /// The browser is open for it.
+        is_started: bool,
+    },
     Ended(ToolOutcome, &'a [ResultContent]),
     /// Its result was lost, e.g. because Parley crashed: it may have run.
     Unknown,
@@ -190,7 +208,9 @@ impl Chat {
                         .unwrap_or(CardState::Unknown),
                 };
                 let inputs = match (&state, active) {
-                    (CardState::Running(_), Some(active)) => active.calls.inputs(),
+                    (CardState::Running(_) | CardState::SignIn { .. }, Some(active)) => {
+                        active.calls.inputs()
+                    }
                     _ => result.map_or(&[][..], |result| result.inputs),
                 };
                 Card {
@@ -221,12 +241,12 @@ impl Chat {
         cards
     }
 
-    fn state_now(
+    fn state_now<'a>(
         &self,
-        active: &ActiveReply,
+        active: &'a ActiveReply,
         reply: MessageId,
         call: &str,
-    ) -> Option<CardState<'static>> {
+    ) -> Option<CardState<'a>> {
         let calling = match &active.state {
             State::Calling(calling) if calling.reply == reply => calling,
             State::Streaming(streaming) if streaming.message.id == reply => {
@@ -240,6 +260,14 @@ impl Chat {
         } else if is_this(active.calls.running()) {
             let time = u64::try_from(self.clock.now() - calling.since).unwrap_or(0);
             CardState::Running(Duration::from_millis(time))
+        } else if let Some(sign_in) = calling.sign_in.as_ref()
+            && is_this(active.calls.held())
+        {
+            CardState::SignIn {
+                server: &sign_in.wanted.server,
+                name: &sign_in.wanted.name,
+                is_started: sign_in.is_started,
+            }
         } else {
             CardState::Waiting
         })
@@ -334,6 +362,153 @@ impl Chat {
         effects
     }
 
+    /// The call of this reply waits until the user has signed in.
+    pub(super) fn sign_in_needed(
+        &mut self,
+        session: SessionId,
+        reply: MessageId,
+        call: &str,
+        wanted: SignInWanted,
+    ) -> Vec<Effect> {
+        let tools = self.tools(session);
+        let now = self.clock.now();
+        let Some(ActiveReply {
+            state: State::Calling(calling),
+            calls,
+            work,
+            ..
+        }) = self.replies.get_mut(&session)
+        else {
+            return vec![];
+        };
+        if calling.reply != reply {
+            return vec![];
+        }
+        if calls.hold(call) {
+            calling.since = now;
+            calling.sign_in = Some(SignIn {
+                wanted,
+                is_started: false,
+            });
+            let mut effects = Vec::from_iter(work.take().map(Effect::EndStream));
+            effects.extend(self.open_as(session).map_or_default(|open| open.grown()));
+            return effects;
+        }
+        match calls.refused(call, &wanted.to_string(), &tools) {
+            Some(progress) => self.progressed(session, progress, vec![]),
+            None => vec![],
+        }
+    }
+
+    /// The user answered the card of this held call in the open chat: starts the
+    /// sign-in, or goes on without the call.
+    pub(super) fn answer_sign_in(
+        &mut self,
+        reply: MessageId,
+        call: &str,
+        sign_in: bool,
+    ) -> Vec<Effect> {
+        let Some(session) = self.open.as_ref().map(|open| open.id) else {
+            return vec![];
+        };
+        let now = self.clock.now();
+        let tools = self.tools(session);
+        let Some(ActiveReply {
+            state: State::Calling(calling),
+            calls,
+            ..
+        }) = self.replies.get_mut(&session)
+        else {
+            return vec![];
+        };
+        if calling.reply != reply || calls.held().is_none_or(|held| held.id != call) {
+            return vec![];
+        }
+        let Some(waiting) = &mut calling.sign_in else {
+            return vec![];
+        };
+        if is_too_early(now, calling.since.max(self.moved)) {
+            return vec![self.focus()];
+        }
+        if sign_in {
+            // The button for the other answer is there now.
+            calling.since = now;
+            waiting.is_started = true;
+            return vec![Effect::SignIn(waiting.wanted.server.clone()), self.focus()];
+        }
+        let waited = calling.sign_in.take();
+        let reason = waited.as_ref().map(|waited| waited.wanted.to_string());
+        let Some(progress) = calls.refused(call, &reason.unwrap_or_default(), &tools) else {
+            return vec![];
+        };
+        let mut effects = self.progressed(session, progress, vec![]);
+        effects.extend(self.sign_in_left(waited.as_ref()));
+        // The button took the focus.
+        effects.push(self.focus());
+        effects
+    }
+
+    /// A call does not wait for its sign-in any more: ends that if no other one does.
+    pub(super) fn sign_in_left(&self, left: Option<&SignIn>) -> Option<Effect> {
+        let left = left.filter(|left| left.is_started)?;
+        let server = &left.wanted.server;
+        let is_wanted = self.waiting_for(server).any(|(_, is_started)| is_started);
+        (!is_wanted).then(|| Effect::CancelSignIn(server.clone()))
+    }
+
+    /// The sessions whose calls wait for a sign-in to this server, and whether the
+    /// user started it there.
+    fn waiting_for(&self, server: &ServerId) -> impl Iterator<Item = (SessionId, bool)> {
+        self.replies.iter().filter_map(move |(session, active)| {
+            let State::Calling(calling) = &active.state else {
+                return None;
+            };
+            let sign_in = calling.sign_in.as_ref()?;
+            (sign_in.wanted.server == *server).then_some((*session, sign_in.is_started))
+        })
+    }
+
+    /// A sign-in to this server ended, perhaps one from Settings. If it failed, only
+    /// the calls end that waited for it; `error` says why.
+    pub fn sign_in_ended(
+        &mut self,
+        server: &ServerId,
+        is_signed_in: bool,
+        error: Option<&str>,
+    ) -> Vec<Effect> {
+        let waiting = self.waiting_for(server);
+        let waiting = waiting.filter(|(_, is_started)| is_signed_in || *is_started);
+        let sessions: Vec<_> = waiting.map(|(session, _)| session).collect();
+        let mut effects = vec![];
+        for session in sessions {
+            let tools = self.tools(session);
+            let Some(ActiveReply {
+                state: State::Calling(calling),
+                calls,
+                ..
+            }) = self.replies.get_mut(&session)
+            else {
+                continue;
+            };
+            let progress = if is_signed_in {
+                calls.signed_in(&tools)
+            } else {
+                let sign_in = calling.sign_in.as_ref();
+                let held = calls.held().map(|call| call.id.clone());
+                sign_in.zip(held).and_then(|(sign_in, call)| {
+                    let wanted = sign_in.wanted.to_string();
+                    let parts = [Some(wanted.as_str()), error];
+                    let reason = parts.into_iter().flatten().collect::<Vec<_>>();
+                    calls.refused(&call, &reason.join("\n"), &tools)
+                })
+            };
+            if let Some(progress) = progress {
+                effects.extend(self.progressed(session, progress, vec![]));
+            }
+        }
+        effects
+    }
+
     pub(super) fn tool_done(
         &mut self,
         session: SessionId,
@@ -390,6 +565,7 @@ impl Chat {
             shown = Some(results);
         }
         calling.since = self.clock.now();
+        calling.sign_in = None;
         match next {
             Next::Ask => {}
             Next::Run(call) => effects.push(Effect::RunTool(Box::new(ToolRun {
@@ -466,26 +642,30 @@ pub fn run_tool(run: ToolRun, tools: Arc<dyn ToolRegistry>, store: Store) -> Tas
         input,
         origin,
     } = call;
-    let result = async move {
+    let ran = async move {
         // A card must not wait forever for a call that will not end.
         let called = AssertUnwindSafe(tools.call(session, &name, &origin, input));
         let error = match called.catch_unwind().await {
-            Ok(Ok(output)) => return stored(output, &store).await,
+            Ok(Ok(output)) => return Ok(stored(output, &store).await),
+            Ok(Err(ToolError::SignInRequired(wanted))) => return Err(wanted),
             Ok(Err(error)) => error.to_string(),
             Err(_) => {
                 tracing::error!(tool = name, "the call of a tool panicked");
                 "Parley failed while the tool was called. The tool may have run.".into()
             }
         };
-        ToolResult {
+        Ok(ToolResult {
             content: vec![text(error)],
             files: vec![],
             resources: vec![],
             is_error: true,
-        }
+        })
     };
-    Task::perform(result, move |result| {
-        Message::ChatEvent(Event::ToolDone(session, reply, id, Box::new(result)))
+    Task::perform(ran, move |ran| {
+        Message::ChatEvent(match ran {
+            Ok(result) => Event::ToolDone(session, reply, id, Box::new(result)),
+            Err(wanted) => Event::SignInNeeded(session, reply, id, wanted),
+        })
     })
 }
 

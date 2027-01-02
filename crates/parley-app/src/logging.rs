@@ -4,7 +4,6 @@ use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 
-use parley_providers::UNSAFE_LOG_TARGET;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{Builder, Rotation};
 use tracing_subscriber::EnvFilter;
@@ -55,19 +54,42 @@ where
         )
 }
 
-/// Whether it logs what users and models write.
+/// Whether it logs what users and models write, or secrets.
 fn has_content(metadata: &tracing::Metadata<'_>) -> bool {
     let target = metadata.target();
     // `rmcp` logs whole messages for debugging: forms, prompts and results of tools.
     // Its errors may quote what an HTTP server answered, perhaps with what it was sent.
     let is_message = target.starts_with("rmcp")
         && (*metadata.level() > tracing::Level::INFO || metadata.fields().field("error").is_some());
-    is_message || target.starts_with(UNSAFE_LOG_TARGET)
+    is_message || !is_safe(target)
+}
+
+/// Whether the logs of this target have no secrets.
+fn is_safe(target: &str) -> bool {
+    let unsafe_ones = [
+        parley_mcp::UNSAFE_LOG_TARGET,
+        parley_providers::UNSAFE_LOG_TARGET,
+    ];
+    !unsafe_ones.iter().any(|other| target.starts_with(other))
 }
 
 /// Writes buffered log lines. Later lines are dropped.
 pub fn flush() {
     if let Ok(mut slot) = GUARD.lock() {
         drop(slot.take());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logs_that_may_have_secrets_are_dropped() {
+        for target in ["rmcp::transport::worker", "rmcp::transport::auth"] {
+            assert!(!is_safe(target), "{target}");
+        }
+        assert!(!is_safe(parley_providers::UNSAFE_LOG_TARGET));
+        assert!(is_safe("mcp") && is_safe("rmcp::service") && is_safe("parley_app"));
     }
 }

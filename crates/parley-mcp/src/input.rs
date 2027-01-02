@@ -412,6 +412,7 @@ mod tests {
         let transport = Transport::Http {
             url: "https://a".into(),
             headers: vec![],
+            client: parley_core::mcp::OAuthClient::default(),
         };
         let mut server = McpServer::new("Files", transport);
         server.id = "s".into();

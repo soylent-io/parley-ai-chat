@@ -12,6 +12,12 @@ use tokio::task::JoinSet;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REQUEST: usize = 16 * 1024;
 
+/// Where browsers bring what a sign-in gave.
+pub const CALLBACK_PATH: &str = "/callback";
+pub const SIGNED_IN_PAGE: &str = "<!DOCTYPE html><meta charset=\"utf-8\"><title>Parley</title>\
+    <p>Signed in. You can close this tab and return to Parley.</p>";
+pub const NOT_FOUND_PAGE: &str = "Not found";
+
 pub struct Loopback {
     v4: TcpListener,
     /// Browsers may resolve `localhost` to `::1`.
@@ -55,6 +61,16 @@ impl Loopback {
         page: &str,
         accept: impl Fn(&str) -> Result<T, &'static str>,
     ) -> T {
+        let (value, browser) = self.wait_to_answer(accept).await;
+        browser.answer(page).await;
+        value
+    }
+
+    /// Like [`Self::wait_for`], but the caller answers the accepted request.
+    pub async fn wait_to_answer<T>(
+        self,
+        accept: impl Fn(&str) -> Result<T, &'static str>,
+    ) -> (T, Browser) {
         let mut requests = JoinSet::<Option<(TcpStream, String)>>::new();
         loop {
             let accepted = tokio::select! {
@@ -63,10 +79,7 @@ impl Loopback {
                 Some(request) = requests.join_next() => {
                     let Ok(Some((stream, target))) = request else { continue };
                     match accept(&target) {
-                        Ok(value) => {
-                            respond(stream, "200 OK", page).await;
-                            return value;
-                        }
+                        Ok(value) => return (value, Browser(stream)),
                         Err(page) => {
                             respond(stream, "404 Not Found", page).await;
                             continue;
@@ -90,6 +103,16 @@ impl Loopback {
                     .flatten()
             });
         }
+    }
+}
+
+/// Waits for the answer to its request.
+pub struct Browser(TcpStream);
+
+impl Browser {
+    /// `page`: HTML.
+    pub async fn answer(self, page: &str) {
+        respond(self.0, "200 OK", page).await;
     }
 }
 
@@ -176,6 +199,22 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn the_browser_can_be_answered_later() {
+        let loopback = Loopback::bind().await.unwrap();
+        let port = loopback.port();
+        let waiting = loopback.wait_to_answer(|_| Ok(()));
+        let answered = async {
+            let ((), browser) = waiting.await;
+            // Nobody else is served meanwhile.
+            let other = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await;
+            assert!(other.is_err());
+            browser.answer("signed in").await;
+        };
+        let (response, ()) = tokio::join!(get(port, "/"), answered);
+        assert!(response.ends_with("\r\n\r\nsigned in"), "{response}");
     }
 
     #[tokio::test]

@@ -23,6 +23,7 @@ ignore = [
   { id = "RUSTSEC-2026-0195", reason = "quick-xml: see RUSTSEC-2026-0194" },
   { id = "RUSTSEC-2026-0206", reason = "rustybuzz: text shaping in Typst; no safe upgrade in Typst 0.15" },
   { id = "RUSTSEC-2026-0235", reason = "rkyv: via mitex-spec, which reads only the command table built into it; no safe upgrade in mitex 0.2" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono: via oauth2 <- rmcp (`auth`), for the expiry of tokens; no safe upgrade in oauth2 5" },
 ]
 
 [licenses]

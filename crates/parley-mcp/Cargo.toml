@@ -14,10 +14,11 @@ futures.workspace = true
 iri-string = { version = "0.7", default-features = false, features = ["std"] }
 jiff.workspace = true
 parley-core.workspace = true
+parley-platform.workspace = true
 percent-encoding.workspace = true
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "creation-flags", "job-object", "kill-on-drop", "process-group", "process-session"] }
 reqwest.workspace = true
-rmcp = { workspace = true, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest", "reqwest"] }
+rmcp = { workspace = true, features = ["auth", "client", "transport-async-rw", "transport-streamable-http-client-reqwest", "reqwest"] }
 serde.workspace = true
 # Forms keep the order of their fields.
 serde_json = { workspace = true, features = ["preserve_order"] }
@@ -38,6 +39,7 @@ parley-core = { workspace = true, features = ["test-support"] }
 rmcp = { workspace = true, features = ["server", "transport-io", "transport-streamable-http-server"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tempfile.workspace = true
+tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["io-std", "net", "rt-multi-thread", "signal", "test-util"] }
 wiremock.workspace = true
 

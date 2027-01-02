@@ -278,7 +278,7 @@ fn a_failed_download_can_be_tried_again() {
 
 #[test]
 fn a_hold_delays_the_install_and_the_restart() {
-    for hold in [Hold::Reply, Hold::Save, Hold::Unsent] {
+    for hold in [Hold::Reply, Hold::Save, Hold::SignIn, Hold::Unsent] {
         let mut f = Fixture::new();
         f.ready();
         assert_eq!(f.updates.proceed(Some(hold)), None);
@@ -299,7 +299,7 @@ fn a_hold_delays_the_install_and_the_restart() {
 fn only_unsent_text_can_be_given_up() {
     let mut f = Fixture::new();
     f.ready();
-    for hold in [Hold::Reply, Hold::Save] {
+    for hold in [Hold::Reply, Hold::Save, Hold::SignIn] {
         f.updates.proceed(Some(hold));
         f.send(Message::RestartNow);
         assert_eq!(f.updates.proceed(Some(hold)), None);

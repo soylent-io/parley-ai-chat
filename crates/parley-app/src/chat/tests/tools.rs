@@ -2,7 +2,7 @@
 
 use parley_core::domain::{ResultContent, ToolOutcome};
 use parley_core::llm::Part;
-use parley_core::mcp::{McpServer, Transport};
+use parley_core::mcp::{McpServer, OAuthClient, Transport};
 use parley_core::tools::{Answer, Approval, ToolContent, ToolDef, ToolError, ToolOutput};
 use parley_typst::math::MathError;
 use serde_json::{Value, json};
@@ -863,6 +863,7 @@ async fn a_chat_chooses_its_servers_from_the_next_step() {
     let transport = Transport::Http {
         url: "http://localhost".into(),
         headers: vec![],
+        client: OAuthClient::default(),
     };
     let server = McpServer::new("Files", transport);
     settings.mcp_servers.push(server.clone());

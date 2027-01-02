@@ -8,10 +8,15 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use super::*;
+use crate::resources::Completed;
+use crate::secrets::testing::Keychain;
 
 /// What the next start gives; without one it works.
 #[derive(Default)]
 struct World {
+    /// A call that takes one is refused once [`Self::refuse`] tells it.
+    refusals: Mutex<Vec<()>>,
+    refuse: Notify,
     failures: Mutex<VecDeque<Failure>>,
     starts: Mutex<Vec<(ServerId, Instant)>>,
     stops: Mutex<usize>,
@@ -31,7 +36,7 @@ struct FakeLink {
 }
 
 #[derive(Default)]
-struct FakeCaller(AtomicBool);
+struct FakeCaller(AtomicBool, Arc<World>);
 
 #[async_trait::async_trait]
 impl Connect for Fake {
@@ -52,7 +57,7 @@ impl Connect for Fake {
         Ok(Box::new(FakeLink {
             world: world.clone(),
             identity: server.identity(),
-            caller: Arc::default(),
+            caller: Arc::new(FakeCaller(AtomicBool::default(), world.clone())),
         }))
     }
 }
@@ -95,7 +100,12 @@ impl Call for FakeCaller {
         tool: String,
         _input: Value,
         _limit: Duration,
-    ) -> Result<ToolOutput, ToolError> {
+    ) -> Result<ToolOutput, CallError> {
+        let is_refused = self.1.refusals.lock().unwrap().pop().is_some();
+        if is_refused {
+            self.1.refuse.notified().await;
+            return Err(CallError::SignIn(Challenge::default()));
+        }
         Ok(ToolOutput::text(format!("{server}: {tool}")))
     }
 
@@ -106,15 +116,15 @@ impl Call for FakeCaller {
         }
     }
 
-    async fn resources(&self, _limit: Duration) -> Result<Arc<Resources>, String> {
+    async fn resources(&self, _limit: Duration) -> Result<Arc<Resources>, CallError> {
         Ok(Arc::default())
     }
 
-    async fn prompts(&self, _limit: Duration) -> Result<Arc<Listed<Prompt>>, String> {
+    async fn prompts(&self, _limit: Duration) -> Result<Arc<Listed<Prompt>>, CallError> {
         Err("broken".into())
     }
 
-    async fn complete(&self, what: Completion, _limit: Duration) -> Result<Vec<String>, String> {
+    async fn complete(&self, what: Completion, _limit: Duration) -> Result<Vec<String>, CallError> {
         Ok(vec![what.value])
     }
 
@@ -123,7 +133,11 @@ impl Call for FakeCaller {
         uri: String,
         _name: &str,
         _limit: Duration,
-    ) -> Result<Vec<Result<Item, String>>, String> {
+    ) -> Result<Vec<Result<Item, String>>, CallError> {
+        let is_refused = self.1.refusals.lock().unwrap().pop().is_some();
+        if is_refused {
+            return Err(CallError::SignIn(Challenge::default()));
+        }
         Ok(vec![Err(uri)])
     }
 
@@ -132,7 +146,7 @@ impl Call for FakeCaller {
         _name: String,
         _arguments: Vec<(String, String)>,
         _limit: Duration,
-    ) -> Result<Vec<PromptMessage>, String> {
+    ) -> Result<Vec<PromptMessage>, CallError> {
         Ok(vec![])
     }
 }
@@ -152,10 +166,14 @@ fn cache(identity: String, tools: &[&str]) -> ToolCache {
     }
 }
 
+fn sign_ins() -> Arc<SignIns> {
+    Arc::new(SignIns::new(Arc::new(Keychain::default())))
+}
+
 fn setup() -> (Mcp, Arc<World>, mpsc::UnboundedReceiver<Event>) {
     let world = Arc::new(World::default());
     *world.tools.lock().unwrap() = vec!["a", "b"];
-    let (mcp, events) = Mcp::with_connector(|_| Fake(world.clone()));
+    let (mcp, events) = Mcp::with_connector(|_| Fake(world.clone()), sign_ins());
     (mcp, world, events)
 }
 
@@ -708,4 +726,69 @@ async fn output_is_told_once_until_read() {
     assert_eq!(mcp.output(&files.id), ["1", "2"]);
     output.push("3".into());
     assert_eq!(told().await, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reading_asks_for_a_sign_in_too() {
+    let (mcp, world, _events) = setup();
+    mcp.configure(&[server("x")]);
+    let id = ServerId::from("x");
+    let wanted = "Sign-in required for x. Sign in to it in Settings.";
+    world.refusals.lock().unwrap().push(());
+    let refused = mcp.read(&id, "a:b".into(), "b").await;
+    assert_eq!(refused.err().unwrap(), wanted);
+    // Nobody was asked for these.
+    let what = Completion {
+        of: Completed::Prompt("p".into()),
+        argument: "a".into(),
+        value: "v".into(),
+        earlier: vec![],
+    };
+    assert!(mcp.complete(&id, what).await.is_ok());
+    assert_eq!(mcp.status(&id), ServerStatus::SignInRequired);
+    assert!(mcp.wants_sign_in(&id));
+    // Connects again, but to the same server.
+    let mut other = server("x");
+    other.elicitation = false;
+    mcp.configure(&[other]);
+    assert!(mcp.wants_sign_in(&id));
+    assert!(mcp.read(&id, "a:b".into(), "b").await.is_ok());
+    assert_eq!(mcp.status(&id), ServerStatus::Running);
+
+    // Also if it does not start.
+    mcp.stop(&id);
+    let failure = Failure {
+        challenge: Some(Challenge::default()),
+        ..Failure::permanent("x")
+    };
+    world.failures.lock().unwrap().push_back(failure);
+    assert_eq!(mcp.prompts(&id).await.err().unwrap(), wanted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_counts_only_for_the_current_connection() {
+    let (mcp, world, _events) = setup();
+    mcp.configure(&[server("x")]);
+    mcp.prepare(&chat()).await;
+    let name = names(&mcp, &chat())[0].clone();
+    let refuse = || world.refusals.lock().unwrap().push(());
+
+    refuse();
+    let called = call(&mcp, &name);
+    let restarted = async {
+        while !world.refusals.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        mcp.restart(&"x".into()).await.unwrap();
+        world.refuse.notify_one();
+    };
+    let (called, ()) = tokio::join!(called, restarted);
+    assert_eq!(called, Ok(ToolOutput::text("x: a")));
+    assert_eq!(mcp.status(&"x".into()), ServerStatus::Running);
+
+    refuse();
+    world.refuse.notify_one();
+    let refused = call(&mcp, &name).await;
+    assert_eq!(refused, Err("Sign-in required for x".into()));
+    assert_eq!(mcp.status(&"x".into()), ServerStatus::SignInRequired);
 }

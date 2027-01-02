@@ -10,6 +10,7 @@ use iced::Widget;
 use iced::widget::{Column, Row, button, checkbox, column, pick_list, row, slider, stack, text};
 use iced::{Alignment, Element, Length};
 use parley_core::settings::{FontSettings, Settings, ThemePreference, ToolSettings};
+use parley_core::text::visible;
 
 use super::map_events::{without_shortcuts, without_wheel};
 use super::style::{STYLE, body, scrolled, slot, small};
@@ -103,6 +104,23 @@ fn labeled<'a, M: 'a>(label: &'a str, content: impl Widget<M> + 'a) -> Element<'
     column![small(label), without_shortcuts(content)]
         .spacing(2)
         .boxed()
+}
+
+/// While a sign-in waits for the browser. `url`: of its page.
+fn browser_wait<'a, M: Clone + 'a>(url: Option<&'a str>, copy: M, cancel: M) -> Element<'a, M> {
+    let address = url.map(|url| {
+        column![
+            small("If no browser opens, visit this address:"),
+            small(visible(url)),
+            action("Copy", copy),
+        ]
+        .spacing(STYLE.spacing)
+    });
+    let waiting = line([
+        body("Waiting for the browser…").boxed(),
+        action("Cancel sign-in", cancel).boxed(),
+    ]);
+    column![waiting, address].spacing(STYLE.spacing).boxed()
 }
 
 fn confirm_removal<'a, M: Clone + 'a>(
