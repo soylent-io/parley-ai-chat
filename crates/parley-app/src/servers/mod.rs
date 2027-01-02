@@ -15,7 +15,7 @@ use futures::{FutureExt, StreamExt, stream};
 use iced::{Task, window};
 use parley_core::Redacted;
 use parley_core::clock::{Clock, UnixMillis};
-use parley_core::mcp::{McpServer, ServerId, ToolCache, Transport};
+use parley_core::mcp::{McpServer, SamplingPolicy, ServerId, ToolCache, Transport};
 use parley_core::settings::Settings;
 use parley_core::store::{Store, StoreError};
 use parley_core::text::visible_line;
@@ -23,7 +23,7 @@ use parley_core::tools::Approval;
 use parley_mcp::{Event, Mcp, Secrets, ServerStatus};
 use parley_platform::opener::Opener;
 
-use crate::chat::TOO_EARLY;
+use crate::chat::is_too_early;
 use crate::services::{Services, open_in_background};
 use crate::ui::confirm::{Choice, DialogKey};
 use form::{Form, FormMessage, SecretChange};
@@ -55,6 +55,8 @@ pub enum Message {
     AlwaysAllow(ServerId, String, bool),
     /// All tools the server has now.
     AllowAll(ServerId, bool),
+    /// The server uses models without asking.
+    AllowSampling(ServerId),
     Form(FormMessage),
     ImportPage(ImportMessage),
     /// Run the command of the question, or do not.
@@ -343,6 +345,11 @@ impl Servers {
                     server.set_approval(&tool, approval(allowed));
                 }
             }
+            Message::AllowSampling(id) => {
+                if let Some(server) = settings.mcp_server_mut(&id) {
+                    server.sampling = SamplingPolicy::AlwaysAllow;
+                }
+            }
             Message::AllowAll(id, allowed) => {
                 let cache = self.services.mcp.cache(&id);
                 if let Some((server, cache)) = settings.mcp_server_mut(&id).zip(cache) {
@@ -518,6 +525,13 @@ impl Servers {
                 vec![Effect::ChangeSecrets(self.operation, id, change)]
             }
             message => {
+                if let FormMessage::SamplingEndpoint(chosen) = &message
+                    && *chosen != form.sampling_endpoint
+                {
+                    let endpoint = chosen.as_ref().and_then(|id| settings.endpoint(id));
+                    let model = endpoint.and_then(|endpoint| endpoint.default_model.clone());
+                    form.sampling_model = model.unwrap_or_default();
+                }
                 form.edit(message);
                 vec![]
             }
@@ -618,7 +632,10 @@ impl Servers {
 
     fn on_event(event: Event, settings: &mut Settings) -> Vec<Effect> {
         match event {
-            Event::Changed | Event::Output(_) => vec![],
+            // The app passes on what servers ask for.
+            Event::Changed | Event::Output(_) | Event::Input(_) | Event::InputClosed { .. } => {
+                vec![]
+            }
             // It may have been removed in the meantime.
             Event::Tools(id, _) if settings.mcp_server(&id).is_none() => vec![],
             Event::Tools(id, cache) => vec![Effect::SaveTools(id, cache)],
@@ -685,7 +702,7 @@ impl Servers {
             return;
         };
         // It was meant for what was there before.
-        if (0..TOO_EARLY).contains(&(self.clock.now() - question.since)) {
+        if is_too_early(self.clock.now(), question.since) {
             return;
         }
         let (id, identity) = (&question.server.id, &question.identity);

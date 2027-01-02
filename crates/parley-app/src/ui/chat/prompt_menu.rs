@@ -1,6 +1,6 @@
 //! Prompts of MCP servers, above the composer.
 
-use iced::widget::{Column, column, container, mouse_area, text};
+use iced::widget::{Column, column, container, mouse_area, opaque, text};
 use iced::{Element, Length, Widget, mouse};
 use parley_core::text::visible_line;
 
@@ -26,14 +26,15 @@ pub fn view<'a>(menu: MenuView) -> Element<'a, Message> {
         Column::with_children(rows),
         Column::with_children(notes).padding([0.0, 8.0])
     ];
-    container(
+    let menu = container(
         container(scrolled(content).id(PROMPTS_ID).width(Length::Fill))
             .height(Length::Fit.max(MAX_HEIGHT)),
     )
     .padding(4.0)
     .width(Length::Fill)
-    .style(container::bordered_box)
-    .boxed()
+    .style(container::bordered_box);
+    // Or a click between the rows reaches the cards below.
+    opaque(menu).boxed()
 }
 
 fn row_view<'a>(row: Row, index: usize, is_selected: bool) -> Element<'a, Message> {

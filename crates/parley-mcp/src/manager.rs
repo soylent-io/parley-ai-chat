@@ -18,7 +18,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::connection::{Call, CallError, Connection, Failure, Link, Offers};
+use crate::connection::{Call, CallError, Connection, Failure, Hidden, Link, Offers};
+use crate::input::{Broker, InputAnswer, InputId, InputRequest};
 use crate::names;
 use crate::oauth::{Challenge, SignIns};
 use crate::output::Output;
@@ -73,6 +74,11 @@ pub enum Event {
         tool: String,
         approval: Approval,
     },
+    /// To be answered with [`Mcp::answer_input`].
+    Input(Box<InputRequest>),
+    /// Nobody waits for the answer any more: the server cancelled the request, or the
+    /// call it belongs to was stopped.
+    InputClosed { id: InputId, by_server: bool },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -119,6 +125,7 @@ struct Inner {
     events: mpsc::UnboundedSender<Event>,
     connector: Box<dyn Connect>,
     sign_ins: Arc<SignIns>,
+    broker: Arc<Broker>,
 }
 
 #[derive(Default)]
@@ -239,6 +246,7 @@ struct Connector {
     path: OnceCell<OsString>,
     /// The identities of servers that do not know the newest protocol.
     older: Mutex<HashSet<String>>,
+    broker: Arc<Broker>,
 }
 
 impl Connector {
@@ -282,8 +290,12 @@ impl Connect for Connector {
         let (secrets, path) = tokio::join!(self.secrets(server), self.path(server));
         let sign_in = server.sign_in_url();
         let sign_in = sign_in.map(|_| self.sign_ins.slot(&server.id));
+        let hidden = Hidden {
+            secrets: secrets?,
+            sign_in,
+        };
         let connection =
-            Connection::open(server, secrets?, sign_in, path, is_older, output).await?;
+            Connection::open(server, hidden, path, is_older, output, &self.broker).await?;
         if connection.is_older {
             older().insert(identity);
         }
@@ -299,31 +311,35 @@ impl Mcp {
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let asks_shell = cfg!(unix) && path == SearchPath::Shell;
         let sign_ins = Arc::new(SignIns::new(secrets));
-        let connector = Connector {
+        let connector = |broker| Connector {
             sign_ins: sign_ins.clone(),
             shell: asks_shell.then(|| Box::new(LoginShell) as Box<dyn Shell>),
             path: OnceCell::new(),
             older: Mutex::default(),
+            broker,
         };
-        Self::with_connector(connector, sign_ins)
+        Self::with_connector(connector, sign_ins.clone())
     }
 
-    fn with_connector(
-        connector: impl Connect + 'static,
+    fn with_connector<C: Connect + 'static>(
+        connector: impl FnOnce(Arc<Broker>) -> C,
         sign_ins: Arc<SignIns>,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (events, receiver) = mpsc::unbounded_channel();
+        let broker = Broker::new(events.clone());
         let inner = Inner {
             state: Mutex::default(),
             events,
-            connector: Box::new(connector),
+            connector: Box::new(connector(broker.clone())),
             sign_ins,
+            broker,
         };
         (Self(Arc::new(inner)), receiver)
     }
 
     /// From now on these servers. Stops those that are gone, disabled or changed.
     pub fn configure(&self, servers: &[McpServer]) {
+        self.0.broker.configure(servers);
         let mut state = self.0.state();
         let offers = |entries: &[Entry]| {
             let offer = |entry: &Entry| (entry.server.name.clone(), entry.origin());
@@ -335,7 +351,8 @@ impl Mcp {
             let known = old.iter().position(|entry| entry.server.id == server.id);
             let entry = match known.map(|index| old.swap_remove(index)) {
                 Some(mut entry) => {
-                    let is_same = entry.server.transport == server.transport;
+                    let is_same = entry.server.transport == server.transport
+                        && entry.server.offers() == server.offers();
                     let is_turned_off = entry.server.enabled && !server.enabled;
                     if !is_same || is_turned_off {
                         entry.stop();
@@ -577,6 +594,11 @@ impl Mcp {
         self.0.changed();
     }
 
+    /// The user's answer to a request of a server.
+    pub fn answer_input(&self, id: InputId, answer: InputAnswer) {
+        self.0.broker.answer(id, answer);
+    }
+
     /// Ends all servers and waits for that. None starts afterwards.
     pub async fn shutdown(&self) {
         let tasks = {
@@ -638,7 +660,7 @@ impl ToolRegistry for Mcp {
 
     async fn call(
         &self,
-        _session: SessionId,
+        session: SessionId,
         name: &str,
         origin: &str,
         input: Value,
@@ -652,7 +674,7 @@ impl ToolRegistry for Mcp {
                 .ready(&id, Some(&identity), CALL_START_LIMIT, CALL_RETRY);
             let (caller, server) = ready.await?;
             let (tool, input) = (tool.clone(), input.clone());
-            let result = caller.call(&server.name, tool, input, server.timeout());
+            let result = caller.call(&server.name, session, tool, input, server.timeout());
             match result.await {
                 Ok(output) => {
                     self.0.accepted(&id);

@@ -7,15 +7,16 @@ use std::time::Duration;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
-    CompletionInfo, ContentBlock, DiscoverResult, ErrorCode, GetPromptRequestParams,
-    GetPromptResponse, GetPromptResult, Implementation, InputRequiredResult, JsonObject,
-    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, ProgressNotificationParam, Prompt, PromptArgument, PromptMessage,
-    PromptsCapability, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ResourcesCapability, Role,
-    ServerCapabilities, ServerConfig, SubscriptionFilter, Tool, ToolAnnotations,
+    CompletionInfo, ContentBlock, CustomRequest, DiscoverResult, ErrorCode, GetPromptRequestParams,
+    GetPromptResponse, GetPromptResult, Implementation, InputRequiredResult, InputResponses,
+    JsonObject, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
+    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, Prompt, PromptArgument,
+    PromptMessage, PromptsCapability, ProtocolVersion, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate,
+    ResourcesCapability, Role, ServerCapabilities, ServerConfig, ServerRequest, SubscriptionFilter,
+    Tool, ToolAnnotations,
 };
-use rmcp::service::{RequestContext, SubscriptionContext};
+use rmcp::service::{PeerRequestOptions, RequestContext, SubscriptionContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -38,6 +39,48 @@ pub struct Echo {
 pub struct State {
     has_grown: AtomicBool,
     grown: Notify,
+}
+
+/// Sends the client the request in `arguments` and returns its answer. `endless`: asks
+/// again and again. `give_up`: takes the request back after `ms`.
+async fn ask(
+    is_old: bool,
+    request: CallToolRequestParams,
+    context: &RequestContext<RoleServer>,
+) -> Result<CallToolResponse, ErrorData> {
+    let arguments = Value::Object(request.arguments.unwrap_or_default());
+    let answer = if is_old {
+        let method = arguments["method"].as_str().unwrap_or_default();
+        let params = arguments.get("params").cloned();
+        let asked = ServerRequest::CustomRequest(CustomRequest::new(method, params));
+        let options = PeerRequestOptions::no_options();
+        let asked = context.peer.send_cancellable_request(asked, options).await;
+        let asked = asked.map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        if arguments["give_up"] == true {
+            let pause = Duration::from_millis(arguments["ms"].as_u64().unwrap_or_default());
+            tokio::time::sleep(pause).await;
+            let _ = asked.cancel(None).await;
+            "gave up".into()
+        } else {
+            match asked.await_response().await {
+                Ok(answer) => json!(answer).to_string(),
+                Err(error) => error.to_string(),
+            }
+        }
+    } else {
+        let is_asked = request.request_state.as_deref() == Some("asked");
+        let answer = request.input_responses.filter(|_| is_asked);
+        match answer {
+            Some(answers) if arguments["endless"] != true => json!(answers["it"]).to_string(),
+            _ => {
+                let asked = json!({"it": arguments});
+                let asked = serde_json::from_value(asked).expect("a known request");
+                let asked = InputRequiredResult::new(Some(asked), Some("asked".into()));
+                return Ok(asked.into());
+            }
+        }
+    };
+    Ok(CallToolResult::success(vec![ContentBlock::text(answer)]).into())
 }
 
 impl Echo {
@@ -120,7 +163,7 @@ impl ServerHandler for Echo {
     ) -> Result<ListToolsResult, ErrorData> {
         let names = [
             "echo", "fail", "refuse", "sleep", "progress", "image", "grow", "exit", "env", "child",
-            "links",
+            "ask", "links",
         ];
         let mut tools: Vec<Tool> = names
             .into_iter()
@@ -138,6 +181,9 @@ impl ServerHandler for Echo {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if request.name == "ask" {
+            return ask(self.is_old, request, &context).await;
+        }
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let number = |name: &str| arguments[name].as_u64().unwrap_or_default();
         let text = |name: &str| arguments[name].as_str().unwrap_or_default().to_owned();
@@ -259,7 +305,10 @@ impl ServerHandler for Echo {
             "file:///logo.png" => {
                 vec![ResourceContents::blob(LOGO, &uri).with_mime_type("image/png")]
             }
-            "file:///locked" => return Ok(needs_input().into()),
+            "file:///locked" => match unlocked(request.input_responses) {
+                Ok(answer) => vec![ResourceContents::text(answer, &uri)],
+                Err(asked) => return Ok((*asked).into()),
+            },
             "memo://grown" => {
                 let has_grown = self.state.has_grown.load(Ordering::SeqCst);
                 vec![ResourceContents::text(has_grown.to_string(), &uri)]
@@ -313,7 +362,10 @@ impl ServerHandler for Echo {
                 Role::User,
                 ContentBlock::image(LOGO, "image/png"),
             )],
-            "locked" => return Ok(needs_input().into()),
+            "locked" => match unlocked(request.input_responses) {
+                Ok(answer) => vec![user(&answer)],
+                Err(asked) => return Ok((*asked).into()),
+            },
             _ => return Err(ErrorData::invalid_params("unknown prompt", None)),
         };
         Ok(GetPromptResult::new(messages).into())
@@ -350,6 +402,14 @@ impl ServerHandler for Echo {
 /// A PNG with one pixel.
 const LOGO: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-fn needs_input() -> InputRequiredResult {
-    InputRequiredResult::new(None, Some("state".into()))
+/// The answer of the client, or what to ask it.
+fn unlocked(answers: Option<InputResponses>) -> Result<String, Box<InputRequiredResult>> {
+    if let Some(answers) = answers {
+        return Ok(json!(answers["key"]).to_string());
+    }
+    let schema = json!({"type": "object", "properties": {"code": {"type": "string"}}});
+    let params = json!({"mode": "form", "message": "Code?", "requestedSchema": schema});
+    let asked = json!({"key": {"method": "elicitation/create", "params": params}});
+    let asked = serde_json::from_value(asked).expect("a known request");
+    Err(InputRequiredResult::new(Some(asked), None).into())
 }

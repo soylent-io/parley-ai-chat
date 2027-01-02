@@ -131,11 +131,13 @@ impl Message {
                 content,
                 is_error,
                 outcome,
+                inputs,
                 resources,
             } if tool_use_id == call => Some(ToolResultRef {
                 content,
                 is_error: *is_error,
                 outcome: *outcome,
+                inputs,
                 resources,
             }),
             _ => None,
@@ -164,6 +166,7 @@ pub struct ToolResultRef<'a> {
     pub content: &'a [ResultContent],
     pub is_error: bool,
     pub outcome: ToolOutcome,
+    pub inputs: &'a [ToolInput],
     pub resources: &'a [ResourceRef],
 }
 
@@ -215,6 +218,9 @@ pub enum MessagePart {
         is_error: bool,
         #[serde(default)]
         outcome: ToolOutcome,
+        /// Not for the model.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inputs: Vec<ToolInput>,
         /// For display; the model gets `content`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         resources: Vec<ResourceRef>,
@@ -283,6 +289,22 @@ impl ResourceRef {
     }
 }
 
+/// What a tool's server asked for while the tool ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolInput {
+    /// The reply of a model, whether the server got it or not.
+    Sampling {
+        model: String,
+        #[serde(flatten)]
+        usage: Usage,
+    },
+    /// Input in a form that Parley cannot show.
+    UnsupportedForm,
+    /// It took back what it had asked for.
+    CancelledByServer,
+}
+
 /// How a tool call ended, for display.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -327,6 +349,15 @@ pub enum MessageStatus {
 pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+}
+
+impl From<crate::llm::Usage> for Usage {
+    fn from(usage: crate::llm::Usage) -> Self {
+        Self {
+            input_tokens: usage.input_tokens.map(u64::from),
+            output_tokens: usage.output_tokens.map(u64::from),
+        }
+    }
 }
 
 /// A file attached to a message. Its contents are shared by hash.
@@ -483,6 +514,16 @@ mod tests {
                 ],
                 is_error: true,
                 outcome: ToolOutcome::Denied,
+                inputs: vec![
+                    ToolInput::Sampling {
+                        model: "m".into(),
+                        usage: Usage {
+                            input_tokens: Some(3),
+                            output_tokens: None,
+                        },
+                    },
+                    ToolInput::UnsupportedForm,
+                ],
                 resources: vec![resource()],
             }],
             MessageStatus::Complete,
@@ -523,6 +564,7 @@ mod tests {
                 content: vec![ResultContent::Text { text: "r".into() }],
                 is_error: false,
                 outcome: ToolOutcome::LimitReached,
+                inputs: vec![],
                 resources: vec![],
             },
             MessagePart::ToolResult {
@@ -530,6 +572,16 @@ mod tests {
                 content: vec![],
                 is_error: false,
                 outcome: ToolOutcome::Ok,
+                inputs: vec![
+                    ToolInput::Sampling {
+                        model: "m".into(),
+                        usage: Usage {
+                            input_tokens: Some(3),
+                            output_tokens: None,
+                        },
+                    },
+                    ToolInput::UnsupportedForm,
+                ],
                 resources: vec![resource()],
             },
         ];
@@ -558,6 +610,15 @@ mod tests {
                     "content": [],
                     "is_error": false,
                     "outcome": "ok",
+                    "inputs": [
+                        {
+                            "type": "sampling",
+                            "model": "m",
+                            "input_tokens": 3,
+                            "output_tokens": null
+                        },
+                        {"type": "unsupported_form"},
+                    ],
                     "resources": [
                         {"server_id": "s", "uri": "file:///a", "name": "a", "embedded": 0}
                     ]

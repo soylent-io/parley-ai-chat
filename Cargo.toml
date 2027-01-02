@@ -32,6 +32,8 @@ futures = "0.3"
 genai = "=0.7.6"
 getrandom = "0.4"
 httpdate = "1"
+# As `url` uses it.
+idna = "1"
 # Our fork, which follows iced's master.
 iced = { git = "https://github.com/soylent-io/iced", rev = "d809bc3b7632eee9c92fd8564b112d16f85ecfa3", default-features = false, features = ["advanced", "tokio", "markdown", "vello-cpu", "crisp", "x11", "wayland", "image-without-codecs", "svg"] }
 iced_highlighter = { git = "https://github.com/soylent-io/iced", rev = "d809bc3b7632eee9c92fd8564b112d16f85ecfa3" }

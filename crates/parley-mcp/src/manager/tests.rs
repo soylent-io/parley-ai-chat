@@ -96,6 +96,7 @@ impl Call for FakeCaller {
     async fn call(
         &self,
         server: &str,
+        _session: SessionId,
         tool: String,
         _input: Value,
         _limit: Duration,
@@ -172,7 +173,7 @@ fn sign_ins() -> Arc<SignIns> {
 fn setup() -> (Mcp, Arc<World>, mpsc::UnboundedReceiver<Event>) {
     let world = Arc::new(World::default());
     *world.tools.lock().unwrap() = vec!["a", "b"];
-    let (mcp, events) = Mcp::with_connector(Fake(world.clone()), sign_ins());
+    let (mcp, events) = Mcp::with_connector(|_| Fake(world.clone()), sign_ins());
     (mcp, world, events)
 }
 

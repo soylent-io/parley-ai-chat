@@ -149,7 +149,7 @@ fn offer(update: &Update) -> Content {
 fn waits_for(hold: Hold) -> String {
     match hold {
         Hold::Reply => {
-            "Parley restarts when all replies are finished. One may wait for you to allow a tool call."
+            "Parley restarts when all replies are finished. One may wait for you to allow a tool call or to answer a server."
         }
         Hold::Save => "Parley restarts when the file is saved.",
         Hold::SignIn => "Parley restarts when the sign-in in the browser is over.",

@@ -398,6 +398,11 @@ async fn embedded_resources_are_not_read_again() {
 async fn web_links_of_results_open_in_the_browser() {
     let (mut f, _server) = Fixture::with_context().await;
     f.find(json!({"kind": "site"})).await;
+    // The card has just moved below the pointer.
+    f.app.chat_mut().cards_moved();
+    f.press_button("Open");
+    assert_eq!(f.opener.opened.lock().unwrap()[..], [""; 0]);
+    f.clock.advance(TOO_EARLY);
     f.press_button("Open");
     f.until(|f| *f.opener.opened.lock().unwrap() == ["https://a.b/"])
         .await;

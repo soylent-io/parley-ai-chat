@@ -14,6 +14,8 @@ use parley_platform::secrets::{MemorySecretStore, SecretError, SecretStore};
 use super::form::Kind;
 use super::*;
 use crate::app;
+use crate::chat::TOO_EARLY;
+use crate::models::Models;
 use crate::testing::{answer_sign_in, mcp_server, sign_in_server};
 use crate::ui::settings::servers::view;
 
@@ -21,6 +23,7 @@ use crate::ui::settings::servers::view;
 struct Harness {
     servers: Servers,
     settings: Settings,
+    models: Models,
     secrets: Arc<MemorySecretStore>,
     dialogs: Arc<FakeFileDialog>,
     opener: Arc<RecordingOpener>,
@@ -50,6 +53,7 @@ impl Harness {
         let mut harness = Self {
             servers: Servers::new(services, clock.clone(), &settings),
             settings,
+            models: Models::new(clock.clone(), || jiff::tz::TimeZone::UTC),
             secrets,
             dialogs,
             opener,
@@ -188,13 +192,13 @@ impl Harness {
     }
 
     fn finds(&self, text: &str) -> bool {
-        simulator(view(&self.servers, &self.settings))
+        simulator(view(&self.servers, &self.settings, &self.models))
             .find(text)
             .is_ok()
     }
 
     fn click(&mut self, text: &str) {
-        let mut ui = simulator(view(&self.servers, &self.settings));
+        let mut ui = simulator(view(&self.servers, &self.settings, &self.models));
         ui.click(text).unwrap();
         let messages: Vec<_> = ui.into_messages().collect();
         for message in messages {
@@ -865,4 +869,63 @@ async fn the_client_secret_is_only_in_the_keychain() {
     h.form(FormMessage::RemoveClientSecret);
     h.save().await;
     assert_eq!((client(&h).has_secret, h.stored(0)), (false, None));
+}
+
+#[tokio::test]
+async fn what_a_server_may_ask_for() {
+    use parley_core::endpoint::{Endpoint, PresetId, Protocol};
+    use parley_core::mcp::SamplingModel;
+    let mut h = Harness::new();
+    h.settings.endpoints.push(Endpoint {
+        id: "a".into(),
+        name: "A".into(),
+        protocol: Protocol::Ollama,
+        preset: PresetId::Ollama,
+        base_url: "http://localhost:11434".into(),
+        default_model: Some("m".into()),
+        needs_key: false,
+    });
+    h.add("Files", Kind::Stdio, "x", &[]).await;
+    assert_eq!(h.server(0).sampling, SamplingPolicy::Ask);
+    assert!(h.server(0).elicitation);
+    let id = h.server(0).id.clone();
+
+    h.send(Message::Edit(id.clone()));
+    h.click("May ask you for input (forms and web pages)");
+    h.form(FormMessage::SamplingEndpoint(Some("a".into())));
+    h.form(FormMessage::SamplingModel(String::new()));
+    for (tokens, model, error) in [
+        ("0", "m", "Enter how many tokens"),
+        ("many", "m", "Enter how many tokens"),
+        ("500", " ", "Choose a model"),
+    ] {
+        h.form(FormMessage::MaxTokens(tokens.into()));
+        h.form(FormMessage::SamplingModel(model.into()));
+        h.save().await;
+        assert!(h.form_error().unwrap().starts_with(error), "{error}");
+    }
+    // Its default model.
+    h.form(FormMessage::SamplingEndpoint(None));
+    h.form(FormMessage::SamplingEndpoint(Some("a".into())));
+    h.save().await;
+    let server = h.server(0);
+    assert!(!server.elicitation);
+    assert_eq!(server.sampling_max_tokens, 500);
+    let fixed = SamplingModel::Fixed {
+        endpoint_id: "a".into(),
+        model: "m".into(),
+    };
+    assert_eq!(server.sampling_model, fixed);
+
+    h.send(Message::AllowSampling(id.clone()));
+    assert_eq!(h.server(0).sampling, SamplingPolicy::AlwaysAllow);
+    h.send(Message::Edit(id));
+    assert!(h.finds("The server uses the model without asking, and you pay for it."));
+    h.form(FormMessage::Sampling(SamplingPolicy::Off));
+    assert!(!h.finds("Max tokens of a reply"));
+    // Nobody sees what is wrong here.
+    h.form(FormMessage::MaxTokens(String::new()));
+    h.form(FormMessage::SamplingModel(String::new()));
+    h.save().await;
+    assert_eq!(h.server(0).sampling, SamplingPolicy::Off);
 }

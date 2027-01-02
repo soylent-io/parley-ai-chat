@@ -6,19 +6,25 @@ use std::time::Duration;
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Font, Length, Theme, Widget, border};
 use parley_core::chat::Decision;
-use parley_core::domain::{AttachmentId, MessageId, ResourceRef, ResultContent, ToolOutcome};
+use parley_core::domain::{
+    AttachmentId, MessageId, ResourceRef, ResultContent, ToolInput, ToolOutcome,
+};
 use parley_core::mcp::ServerId;
 use parley_core::settings::Settings;
 use parley_core::text::{visible, visible_line};
+use parley_mcp::CANCELLED_BY_SERVER;
 
 use super::attachments;
+use super::messages::usage_line;
 use crate::app::Message;
 use crate::chat::{
     Action, Card, CardPart, CardState, MessageView, OpenChat, Source, opened, with_server,
 };
+use crate::requests::UNSUPPORTED_FORM;
 use crate::servers;
 use crate::ui::format;
 use crate::ui::icons::{self, icon_button_with};
+use crate::ui::requests::RequestsView;
 use crate::ui::selectable;
 use crate::ui::style::{STYLE, body, muted, secondary, small, small_button};
 
@@ -27,21 +33,24 @@ const PREVIEW: usize = 4 * 1024;
 /// So many resources are shown without the details.
 const MAX_HIDDEN: usize = 5;
 
+/// `requests`: what the servers ask for, with the call that runs.
 pub fn view<'a>(
     open: &'a OpenChat,
     view: &'a MessageView,
     card: Card<'a>,
-    settings: &Settings,
+    requests: &RequestsView<'a>,
 ) -> Element<'a, Message> {
     let id = view.message.id;
     let Card {
         id: call,
         name,
         state,
+        inputs,
         resources,
     } = card;
     // Nobody allows what they did not see.
     let is_asking = state == CardState::Asking;
+    let is_running = matches!(state, CardState::Running(_));
     let is_open = is_asking || view.is_card_open(call, CardPart::Details);
     let name = visible_line(&name).into_owned();
     let title = if is_asking {
@@ -75,7 +84,9 @@ pub fn view<'a>(
             section(view, call, part, text.into(), end)
         });
         let result = match state {
-            CardState::Ended(_, content) => Some(result(open, view, call, content, settings)),
+            CardState::Ended(_, content) => {
+                Some(result(open, view, call, content, requests.settings))
+            }
             _ => None,
         };
         column![arguments, result].spacing(STYLE.spacing)
@@ -88,7 +99,7 @@ pub fn view<'a>(
     let count = if is_open { resources.len() } else { MAX_HIDDEN };
     let (first, more) = resources.split_at(count.min(resources.len()));
     let first = first.iter();
-    let first = first.map(|of| resource(open, of, content, settings));
+    let first = first.map(|of| resource(open, of, content, requests.settings));
     let more = (!more.is_empty()).then(|| muted(format!("{} more in the details", more.len())));
     let resources = (!resources.is_empty()).then(|| {
         let first = Column::with_children(first).spacing(STYLE.spacing / 2.0);
@@ -103,7 +114,12 @@ pub fn view<'a>(
         } => Some(sign_in_view(id, call, server, name, is_started)),
         _ => None,
     };
-    container(column![header, resources, details, buttons].spacing(STYLE.spacing))
+    let inputs = inputs.iter().map(|input| muted(input_line(input)).boxed());
+    let asked = is_running.then(|| requests.of_chat(open.id)).flatten();
+    let content = column![header, resources, details, buttons]
+        .extend(inputs)
+        .extend(asked);
+    container(content.spacing(STYLE.spacing))
         .padding([6.0, 10.0])
         .width(Length::Fill)
         .style(|theme: &Theme| {
@@ -112,6 +128,17 @@ pub fn view<'a>(
                 .border(border::rounded(8).width(1).color(background.weak.color))
         })
         .boxed()
+}
+
+fn input_line(input: &ToolInput) -> String {
+    match input {
+        ToolInput::Sampling { model, usage } => {
+            let usage = usage_line(Some(model), *usage);
+            format!("Sampling · {}", usage.unwrap_or_else(|| model.clone()))
+        }
+        ToolInput::UnsupportedForm => UNSUPPORTED_FORM.into(),
+        ToolInput::CancelledByServer => CANCELLED_BY_SERVER.into(),
+    }
 }
 
 fn toggle(message: MessageId, call: &str, part: CardPart) -> Message {
@@ -294,7 +321,25 @@ fn section<'a>(
 
 #[cfg(test)]
 mod tests {
+    use parley_core::domain::Usage;
+
     use super::*;
+
+    #[test]
+    fn inputs_are_told() {
+        let sampling = |input_tokens, output_tokens| {
+            input_line(&ToolInput::Sampling {
+                model: "m".into(),
+                usage: Usage {
+                    input_tokens,
+                    output_tokens,
+                },
+            })
+        };
+        let line = "Sampling · m · 1.2k in · 300 out";
+        assert_eq!(sampling(Some(1200), Some(300)), line);
+        assert_eq!(sampling(None, None), "Sampling · m");
+    }
 
     #[test]
     fn labels() {

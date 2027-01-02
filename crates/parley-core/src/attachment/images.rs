@@ -2,6 +2,7 @@
 
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
@@ -102,6 +103,13 @@ fn on_white(image: &RgbaImage) -> RgbImage {
 pub async fn load_scaled(path: PathBuf, max_edge: u32) -> Option<RgbaImage> {
     let _worker = WORKERS.acquire().await;
     let load = move || scaled(&std::fs::read(path).ok()?, max_edge);
+    spawn_blocking(load).await.ok().flatten()
+}
+
+/// [`load_scaled`] of an image that is not stored.
+pub async fn decode_scaled(bytes: Arc<Vec<u8>>, max_edge: u32) -> Option<RgbaImage> {
+    let _worker = WORKERS.acquire().await;
+    let load = move || scaled(&bytes, max_edge);
     spawn_blocking(load).await.ok().flatten()
 }
 

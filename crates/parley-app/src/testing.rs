@@ -150,6 +150,54 @@ fn mcp_answers(
     }
 }
 
+/// An MCP server of the 2026-07-28 protocol with the tool and the prompt "ask", which ask
+/// for this first. The tool answers with what it got.
+pub async fn asking_server(asked: Value) -> MockServer {
+    let server = MockServer::start().await;
+    let answer = move |request: &Request| {
+        let Ok(request) = request.body_json::<Value>() else {
+            return ResponseTemplate::new(405);
+        };
+        let result = match request["method"].as_str().unwrap_or_default() {
+            "server/discover" => json!({
+                "resultType": "complete",
+                "supportedVersions": ["2026-07-28"],
+                "capabilities": {"tools": {}, "prompts": {}},
+                "serverInfo": {"name": "fake", "version": "1"},
+                "ttlMs": 0,
+                "cacheScope": "private",
+            }),
+            "tools/list" => json!({
+                "resultType": "complete",
+                "tools": [{"name": "ask", "inputSchema": {"type": "object"}}],
+                "ttlMs": 0,
+                "cacheScope": "private",
+            }),
+            "prompts/list" => json!({
+                "resultType": "complete",
+                "prompts": [{"name": "ask"}],
+                "ttlMs": 0,
+                "cacheScope": "private",
+            }),
+            "tools/call" | "prompts/get" => match &request["params"]["inputResponses"] {
+                Value::Null => json!({
+                    "resultType": "input_required",
+                    "inputRequests": {"it": asked},
+                }),
+                answers => json!({
+                    "resultType": "complete",
+                    "content": [{"type": "text", "text": answers["it"].to_string()}],
+                }),
+            },
+            _ => return ResponseTemplate::new(202),
+        };
+        let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": result});
+        ResponseTemplate::new(200).set_body_json(answer)
+    };
+    Mock::given(any()).respond_with(answer).mount(&server).await;
+    server
+}
+
 /// Between two frames of a [`Screen`].
 const FRAME: Duration = Duration::from_millis(16);
 

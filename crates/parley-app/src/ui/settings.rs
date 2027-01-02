@@ -67,7 +67,7 @@ pub fn view<'a>(view: &SettingsView<'a>) -> Element<'a, Message> {
             slot(new_chats::view(view), STYLE.padding),
             column![
                 providers::view(view.providers, view.settings),
-                servers::view(view.servers, view.settings),
+                servers::view(view.servers, view.settings, view.models),
                 tools(view.settings),
                 downloads(view),
                 updates_section(view),

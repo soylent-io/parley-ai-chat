@@ -31,7 +31,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 18 | ✅ | [add-mcp-servers](../changes/archive/2027-01-01-add-mcp-servers/proposal.md) | MCP client (`rmcp`): stdio and streamable HTTP servers, settings UI, lifecycle, tool registry, per-session and per-tool enablement and approval. Open: run the tests on Windows; manually: Cmd-Q on macOS and Alt-F4 on Windows leave no server, a walk-through of `docs/mcp.md` with the filesystem server on macOS | 17 |
 | 19 | ⏳ | [add-mcp-oauth](../changes/add-mcp-oauth/proposal.md) | OAuth for remote MCP servers: browser sign-in, loopback redirect, token refresh, tokens in the keychain | 18 |
 | 20 | ✅ | [add-mcp-resources-prompts](../changes/archive/2027-01-01-add-mcp-resources-prompts/proposal.md) | MCP resources (browse, templates, attach as context) and prompts (slash menu, argument form, insert messages). Open: a walk-through of resources and prompts in `docs/mcp.md` in the running app with the test server | 9, 18 |
-| 21 | ⬜ | [add-mcp-sampling-elicitation](../changes/add-mcp-sampling-elicitation/proposal.md) | MCP sampling (server asks the model, with user approval and model choice) and elicitation (server asks the user: form and URL modes) | 18 |
+| 21 | ✅ | [add-mcp-sampling-elicitation](../changes/archive/2027-01-01-add-mcp-sampling-elicitation/proposal.md) | MCP sampling (server asks the model, with user approval and model choice) and elicitation (server asks the user: form and URL modes). Open: by hand the Dock bounce (macOS) and the taskbar flash (Windows) for a request while the window is closed or behind, and a walk-through of "Requests of servers" in `docs/mcp.md` | 18 |
 
 ## Parallel lanes
 

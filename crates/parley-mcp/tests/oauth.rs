@@ -13,7 +13,10 @@ use parley_core::domain::SessionId;
 use parley_core::mcp::{McpServer, OAuthClient, ServerId, ToolOverrides, Transport};
 use parley_core::tools::{SignInWanted, ToolContent, ToolError, ToolOutput, ToolRegistry as _};
 use parley_core::{Redacted, require_env};
-use parley_mcp::{Mcp, SearchPath, SecretSource, Secrets, ServerStatus, SignIn, UNSAFE_LOG_TARGET};
+use parley_mcp::{
+    Event, InputAnswer, Mcp, SearchPath, SecretSource, Secrets, ServerStatus, SignIn,
+    UNSAFE_LOG_TARGET,
+};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::{Value, json};
@@ -671,6 +674,57 @@ async fn a_sign_in_that_ended_is_asked_for_again() {
         assert_eq!(mcp.status(&server.id), ServerStatus::Running);
         mcp.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_and_prompts_need_the_sign_in_too() {
+    let servers = Servers::start(json!({})).await;
+    let (server, keychain) = (servers.server(), Arc::<Keychain>::default());
+    servers.rules().expires_in = 1;
+    signed_in(&servers, &server, &keychain)
+        .await
+        .shutdown()
+        .await;
+    let (mcp, mut events) = Mcp::new(keychain.clone(), SearchPath::Process);
+    mcp.configure(std::slice::from_ref(&server));
+    mcp.restart(&server.id).await.unwrap();
+    until_running(&mcp, &server).await;
+
+    // The tokens run out while the user fills in the form.
+    let answered = async {
+        for _ in 0..2 {
+            let request = loop {
+                if let Event::Input(request) = events.recv().await.unwrap() {
+                    break request;
+                }
+            };
+            servers.rules().valid.clear();
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            let code = json!({"code": "c"});
+            let answer = InputAnswer::Accepted(Some(code.as_object().unwrap().clone()));
+            mcp.answer_input(request.id, answer);
+        }
+    };
+    let asked = async {
+        let read = mcp
+            .read(&server.id, "file:///locked".into(), "locked")
+            .await;
+        assert_eq!(read.unwrap().len(), 1);
+        let run = mcp.prompt(&server.id, "locked".into(), vec![]).await;
+        assert_eq!(run.unwrap().len(), 1);
+    };
+    timeout(LIMIT, async { tokio::join!(answered, asked) })
+        .await
+        .unwrap();
+
+    servers.rules().valid.clear();
+    servers.rules().refusal = Some("invalid_grant");
+    let wanted = "Sign-in required for Echo. Sign in to it in Settings.";
+    let read = mcp.read(&server.id, "memo://a".into(), "a").await;
+    assert_eq!(read.err().unwrap(), wanted);
+    let run = mcp.prompt(&server.id, "talk".into(), vec![]).await;
+    assert_eq!(run.err().unwrap(), wanted);
+    assert!(mcp.wants_sign_in(&server.id));
 }
 
 /// The authorization server has trouble, which says nothing about the sign-in.

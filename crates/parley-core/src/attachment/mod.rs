@@ -10,14 +10,14 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
 
-use image::RgbaImage;
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
 
 use crate::domain::{Attachment, AttachmentKind, McpSource};
 use crate::store::{AttachmentInfo, AttachmentSource, Store, StoreError};
 
-pub use images::{MAX_EDGE, load_scaled};
+pub use image::RgbaImage;
+pub use images::{MAX_EDGE, decode_scaled, load_scaled};
 pub use request::{Resolved, load, refusals, wrapped_resource};
 
 use classify::{Class, SNIFFED, classify};

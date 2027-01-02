@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 
 use parley_core::Redacted;
-use parley_core::mcp::{EnvVar, McpServer, OAuthClient, ServerId, StartPolicy, Transport};
+use parley_core::endpoint::EndpointId;
+use parley_core::mcp::{
+    EnvVar, McpServer, OAuthClient, SamplingModel, SamplingPolicy, ServerId, StartPolicy, Transport,
+};
 use parley_core::os::Os;
 use parley_core::settings::Settings;
 use parley_mcp::{Secrets, check, command_line, looks_secret};
@@ -39,6 +42,12 @@ pub enum FormMessage {
     Start(StartPolicy),
     Timeout(String),
     NewChats(bool),
+    Sampling(SamplingPolicy),
+    /// `None`: chosen for each request.
+    SamplingEndpoint(Option<EndpointId>),
+    SamplingModel(String),
+    MaxTokens(String),
+    Elicitation(bool),
     Save,
     Cancel,
 }
@@ -98,6 +107,7 @@ impl SecretChange {
 }
 
 #[derive(Debug)]
+#[expect(clippy::struct_excessive_bools, reason = "checkboxes")]
 pub struct Form {
     /// `None`: a new server.
     pub id: Option<ServerId>,
@@ -116,6 +126,11 @@ pub struct Form {
     pub start: StartPolicy,
     pub timeout: String,
     pub in_new_chats: bool,
+    pub sampling: SamplingPolicy,
+    pub sampling_endpoint: Option<EndpointId>,
+    pub sampling_model: String,
+    pub max_tokens: String,
+    pub elicitation: bool,
     pub error: Option<String>,
     pub is_saving: bool,
 }
@@ -138,18 +153,34 @@ impl Form {
             start: StartPolicy::default(),
             timeout: McpServer::DEFAULT_TIMEOUT_S.to_string(),
             in_new_chats: true,
+            sampling: SamplingPolicy::default(),
+            sampling_endpoint: None,
+            sampling_model: String::new(),
+            max_tokens: McpServer::DEFAULT_SAMPLING_MAX_TOKENS.to_string(),
+            elicitation: true,
             error: None,
             is_saving: false,
         }
     }
 
     pub fn of(server: &McpServer) -> Self {
+        let (sampling_endpoint, sampling_model) = match &server.sampling_model {
+            SamplingModel::Auto => (None, String::new()),
+            SamplingModel::Fixed { endpoint_id, model } => {
+                (Some(endpoint_id.clone()), model.clone())
+            }
+        };
         let form = Self {
             id: Some(server.id.clone()),
             name: server.name.clone(),
             start: server.start,
             timeout: server.timeout_s.to_string(),
             in_new_chats: server.enabled_in_new_chats,
+            sampling: server.sampling,
+            sampling_endpoint,
+            sampling_model,
+            max_tokens: server.sampling_max_tokens.to_string(),
+            elicitation: server.elicitation,
             ..Self::new()
         };
         match &server.transport {
@@ -220,6 +251,11 @@ impl Form {
             FormMessage::Start(start) => self.start = start,
             FormMessage::Timeout(timeout) => self.timeout = timeout,
             FormMessage::NewChats(used) => self.in_new_chats = used,
+            FormMessage::Sampling(policy) => self.sampling = policy,
+            FormMessage::SamplingEndpoint(endpoint) => self.sampling_endpoint = endpoint,
+            FormMessage::SamplingModel(model) => self.sampling_model = model,
+            FormMessage::MaxTokens(tokens) => self.max_tokens = tokens,
+            FormMessage::Elicitation(allowed) => self.elicitation = allowed,
             FormMessage::AddRow => self.rows_mut().push(Row {
                 is_secret: is_header,
                 has_chosen: is_header,
@@ -279,6 +315,26 @@ impl Form {
         let timeout = timeout.filter(|&s: &u32| s > 0 && u64::from(s) <= max);
         let timeout =
             timeout.ok_or_else(|| format!("Enter a time limit of 1 to {max} seconds."))?;
+        let tokens = self.max_tokens.trim().parse().ok();
+        let tokens = tokens.filter(|tokens| *tokens > 0);
+        // The fields are hidden then.
+        let is_off = self.sampling == SamplingPolicy::Off;
+        let tokens = tokens.or(is_off.then_some(McpServer::DEFAULT_SAMPLING_MAX_TOKENS));
+        let tokens = tokens.ok_or("Enter how many tokens a model may write for the server.")?;
+        let sampling_model = match &self.sampling_endpoint {
+            None => SamplingModel::Auto,
+            Some(_) if is_off && self.sampling_model.trim().is_empty() => SamplingModel::Auto,
+            Some(endpoint) => {
+                let model = self.sampling_model.trim();
+                if model.is_empty() {
+                    return Err("Choose a model for the server's requests.".into());
+                }
+                SamplingModel::Fixed {
+                    endpoint_id: endpoint.clone(),
+                    model: model.to_owned(),
+                }
+            }
+        };
         let (rows, mut secrets) = self.checked_rows()?;
         let transport = match self.kind {
             Kind::Stdio => {
@@ -313,6 +369,10 @@ impl Form {
             start: self.start,
             timeout_s: timeout,
             enabled_in_new_chats: self.in_new_chats,
+            sampling: self.sampling,
+            sampling_model,
+            sampling_max_tokens: tokens,
+            elicitation: self.elicitation,
             ..server
         };
         Ok((server, secrets))

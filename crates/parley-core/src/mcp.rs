@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::endpoint::EndpointId;
 use crate::settings::{Settings, lenient, lenient_on};
 use crate::tools::Approval;
 
@@ -73,7 +74,24 @@ pub struct McpServer {
         skip_serializing_if = "Option::is_none"
     )]
     pub approved_command: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub sampling: SamplingPolicy,
+    /// For one sampling request.
+    #[serde(
+        default = "default_sampling_max_tokens",
+        deserialize_with = "lenient_max_tokens"
+    )]
+    pub sampling_max_tokens: u32,
+    /// It may ask the user for input.
+    #[serde(default = "on", deserialize_with = "lenient_on")]
+    pub elicitation: bool,
     pub transport: Transport,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "SamplingModel::is_auto"
+    )]
+    pub sampling_model: SamplingModel,
     /// By the server's names; those missing have the default.
     #[serde(
         default,
@@ -89,6 +107,59 @@ fn on() -> bool {
 
 fn default_timeout() -> u32 {
     McpServer::DEFAULT_TIMEOUT_S
+}
+
+fn default_sampling_max_tokens() -> u32 {
+    McpServer::DEFAULT_SAMPLING_MAX_TOKENS
+}
+
+fn lenient_max_tokens<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let tokens = lenient::<_, Option<u32>>(d)?.filter(|tokens| *tokens > 0);
+    Ok(tokens.unwrap_or_else(default_sampling_max_tokens))
+}
+
+/// Whether the server may ask a model for a reply, which costs the user money.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SamplingPolicy {
+    Off,
+    /// The user sees each request and its reply.
+    #[default]
+    Ask,
+    AlwaysAllow,
+}
+
+impl SamplingPolicy {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Ask, Self::AlwaysAllow];
+}
+
+impl fmt::Display for SamplingPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Off => "Off",
+            Self::Ask => "Ask",
+            Self::AlwaysAllow => "Always allow",
+        })
+    }
+}
+
+/// The model for sampling requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SamplingModel {
+    /// By the hints of the request and the chat.
+    #[default]
+    Auto,
+    Fixed {
+        endpoint_id: EndpointId,
+        model: String,
+    },
+}
+
+impl SamplingModel {
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,8 +275,16 @@ impl Default for ToolSetting {
     }
 }
 
+/// What a server may ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offers {
+    pub sampling: bool,
+    pub elicitation: bool,
+}
+
 impl McpServer {
     pub const DEFAULT_TIMEOUT_S: u32 = 120;
+    pub const DEFAULT_SAMPLING_MAX_TOKENS: u32 = 4096;
     /// However much progress it reports.
     pub const MAX_CALL_TIME: Duration = Duration::from_mins(30);
 
@@ -219,8 +298,20 @@ impl McpServer {
             enabled_in_new_chats: true,
             timeout_s: Self::DEFAULT_TIMEOUT_S,
             approved_command: None,
+            sampling: SamplingPolicy::default(),
+            sampling_max_tokens: Self::DEFAULT_SAMPLING_MAX_TOKENS,
+            elicitation: true,
             transport,
+            sampling_model: SamplingModel::default(),
             tools: BTreeMap::new(),
+        }
+    }
+
+    /// The server is told of it when it is connected.
+    pub fn offers(&self) -> Offers {
+        Offers {
+            sampling: self.sampling != SamplingPolicy::Off,
+            elicitation: self.elicitation,
         }
     }
 
@@ -589,6 +680,13 @@ mod tests {
     fn servers_round_trip_without_their_secrets() {
         let mut server = with_env(&[("TOKEN", None), ("MODE", Some("fast"))]);
         server.set_approval("read.file", Approval::AlwaysAllow);
+        server.sampling = SamplingPolicy::AlwaysAllow;
+        server.sampling_max_tokens = 100;
+        server.sampling_model = SamplingModel::Fixed {
+            endpoint_id: "e".into(),
+            model: "m".into(),
+        };
+        server.elicitation = false;
         assert_eq!(server.secret_names(), ["TOKEN"]);
         let settings = Settings {
             mcp_servers: vec![
@@ -610,7 +708,11 @@ mod tests {
             id = "a"
             name = "A"
             start = "sometimes"
+            sampling = "maybe"
+            sampling_max_tokens = 0
+            elicitation = 3
             transport = { type = "http", url = "https://a" }
+            sampling_model = { type = "fixed" }
             [[mcp_servers]]
             id = "b"
             name = "From a newer version"

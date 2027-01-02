@@ -13,8 +13,10 @@ use crate::chat::{
     Action, Chat, Context, Form, OpenChat, PromptForm, Review, Reviewed, SHEET_ID, Sheet,
     SheetAction,
 };
+use crate::requests::Requests;
 use crate::ui::format;
 use crate::ui::map_events::{keyed, without_shortcuts};
+use crate::ui::requests::RequestsView;
 use crate::ui::style::{
     STYLE, body, muted, quiet, scrolled, secondary, small, small_button, toggle_style, weak_box,
 };
@@ -32,13 +34,18 @@ pub fn view<'a>(
     chat: &Chat,
     open: &'a OpenChat,
     sheet: &'a Sheet,
-    settings: &'a Settings,
+    requests: &RequestsView<'a>,
 ) -> Element<'a, Message> {
+    let settings = requests.settings;
     // Each part has its own widgets.
     let (part, title, (content, buttons)) = match sheet {
         Sheet::Context(chosen) => match &chosen.template {
             Some((template, form)) => (0, "Add context", template_form(template, form)),
-            None => (1, "Add context", (lists(chosen, chat.servers(open)), None)),
+            None => (
+                1,
+                "Add context",
+                (lists(chosen, chat.servers(open), requests.requests), None),
+            ),
         },
         Sheet::Prompt(prompt) => (2, prompt.prompt.shown_name(), prompt_form(prompt)),
         Sheet::Review(review) => {
@@ -67,7 +74,11 @@ pub fn view<'a>(
     opaque(keyed(part, view)).boxed()
 }
 
-fn lists(context: &Context, servers: Vec<ChatServer>) -> Element<'_, Message> {
+fn lists<'a>(
+    context: &'a Context,
+    servers: Vec<ChatServer>,
+    requests: &Requests,
+) -> Element<'a, Message> {
     let servers = servers.into_iter().filter(|server| server.has_resources);
     let servers = servers.map(|server| {
         let is_chosen = context.server.as_ref() == Some(&server.id);
@@ -90,6 +101,10 @@ fn lists(context: &Context, servers: Vec<ChatServer>) -> Element<'_, Message> {
         .wrap();
     let list = match (&context.server, &context.listed) {
         (None, _) => muted("Choose a server. One that is stopped is started.").boxed(),
+        // Some do nothing else meanwhile.
+        (Some(server), None) if requests.is_asked_by(server) => {
+            muted("Loading… The server waits for the answer to its request.").boxed()
+        }
         (Some(_), None) => muted("Loading…").boxed(),
         (Some(_), Some(Err(error))) => body(visible(error)).style(text::danger).boxed(),
         (Some(_), Some(Ok(listed))) => listed_view(context, listed),

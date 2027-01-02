@@ -17,7 +17,7 @@ use super::icons;
 use super::map_events::{keyed, without_shortcuts, without_wheel};
 use super::style::{STYLE, body, muted, quiet, secondary};
 use crate::app::Message;
-use crate::models::{self, ModelChoice, Models, Pick, Place};
+use crate::models::{self, ModelChoice, Models, Pick, Place, offered};
 
 const MENU_HEIGHT: f32 = 320.0;
 /// At most, in the message bar.
@@ -71,6 +71,56 @@ pub fn picker<'a>(
     ]
     .spacing(STYLE.spacing)
     .align_y(Alignment::Center)
+}
+
+const SHORT_WIDTH: f32 = 320.0;
+
+/// An endpoint and one of its models, where there is room for lists only.
+/// `automatic`: what the entry for no endpoint says, if there is one.
+pub fn short_picker<'a, M: Clone + 'a>(
+    models: &Models,
+    settings: &Settings,
+    (endpoint, model): (Option<&EndpointId>, &'a str),
+    automatic: Option<&str>,
+    on_endpoint: impl Fn(Option<EndpointId>) -> M + 'a,
+    on_model: impl Fn(String) -> M + 'a,
+) -> Row<Element<'a, M>> {
+    let named = settings
+        .endpoints
+        .iter()
+        .map(|endpoint| (Some(endpoint.id.clone()), endpoint.name.clone()));
+    let automatic = automatic.map(|automatic| (None, automatic.to_owned()));
+    let endpoints: Vec<_> = automatic.into_iter().chain(named).collect();
+    let chosen = endpoints.iter().find(|(id, _)| id.as_ref() == endpoint);
+    let endpoints = pick_list(chosen.cloned(), endpoints, |(_, name)| name.clone())
+        .placeholder("Choose a provider…")
+        .on_select(move |(id, _)| on_endpoint(id))
+        .text_size(STYLE.text_size);
+    let model = endpoint.map(|endpoint| {
+        let listed = offered(models.list(endpoint), models.free_only);
+        let mut choices: Vec<_> = listed.map(ModelChoice::from).collect();
+        if choices.is_empty() {
+            let field = text_input("Model", model).size(STYLE.text_size);
+            return without_shortcuts(field.on_input(on_model));
+        }
+        let chosen = choices.iter().find(|choice| choice.id == model).cloned();
+        let chosen = chosen.or_else(|| {
+            let unlisted = (!model.is_empty()).then(|| ModelChoice::text(model))?;
+            choices.insert(0, unlisted.clone());
+            Some(unlisted)
+        });
+        let choices = pick_list(chosen, choices, ModelChoice::to_string)
+            .placeholder("Choose a model…")
+            .on_select(move |choice| on_model(choice.id))
+            .menu_height(Length::Fit.max(MENU_HEIGHT))
+            // Otherwise it measures all of them.
+            .width(SHORT_WIDTH)
+            .text_size(STYLE.text_size);
+        without_wheel(choices)
+    });
+    row![without_wheel(endpoints), model]
+        .spacing(STYLE.spacing)
+        .align_y(Alignment::Center)
 }
 
 /// Endpoint and model for the message bar; space without a target.

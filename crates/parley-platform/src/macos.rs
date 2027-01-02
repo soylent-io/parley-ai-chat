@@ -17,8 +17,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::sel;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationOptions, NSMenuItem, NSRunningApplication, NSScreen,
-    NSWorkspace,
+    NSApplication, NSApplicationActivationOptions, NSMenuItem, NSRequestUserAttentionType,
+    NSRunningApplication, NSScreen, NSWorkspace,
 };
 use objc2_foundation::{MainThreadMarker, NSProcessInfo, NSRect, NSString};
 
@@ -254,6 +254,16 @@ pub fn activate_app() {
             NSApplicationActivationOptions::NSApplicationActivateIgnoringOtherApps,
         );
     }
+}
+
+/// Bounces the Dock icon until the app is active. Main thread only.
+pub fn request_attention() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        tracing::error!("request_attention called off the main thread");
+        return;
+    };
+    NSApplication::sharedApplication(mtm)
+        .requestUserAttention(NSRequestUserAttentionType::NSCriticalRequest);
 }
 
 /// Whether a screen shows the point, given in points from the top left of the

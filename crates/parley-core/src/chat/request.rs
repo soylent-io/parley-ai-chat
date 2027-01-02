@@ -228,6 +228,7 @@ mod tests {
             content,
             is_error: false,
             outcome: ToolOutcome::Ok,
+            inputs: vec![],
             resources: vec![],
         }
     }

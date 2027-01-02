@@ -3,7 +3,9 @@
 pub mod command_line;
 mod connection;
 mod content;
+pub mod form;
 mod import;
+mod input;
 mod manager;
 mod names;
 mod oauth;
@@ -11,6 +13,7 @@ mod output;
 mod path;
 mod process;
 mod resources;
+pub mod sampling;
 mod secrets;
 mod valid;
 
@@ -19,6 +22,7 @@ mod valid;
 pub const UNSAFE_LOG_TARGET: &str = "rmcp::transport";
 
 pub use import::{ImportEntry, looks_secret, parse_import};
+pub use input::{CANCELLED_BY_SERVER, InputAnswer, InputId, InputKind, InputRequest, UrlRequest};
 pub use manager::{ChatServer, Event, Mcp, Pending, SearchPath, ServerStatus, SignIn};
 pub use resources::{
     Argument, Completed, Completion, Listed, Prompt, PromptContent, PromptMessage, Resource,
