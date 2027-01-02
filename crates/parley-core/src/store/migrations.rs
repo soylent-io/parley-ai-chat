@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0003_search.sql"),
     include_str!("migrations/0004_mcp.sql"),
     include_str!("migrations/0005_attachment_source.sql"),
+    include_str!("migrations/0006_pinned.sql"),
 ];
 
 /// Refuses a database with a newer schema, which stays unchanged.
@@ -114,6 +115,11 @@ mod tests {
             "SELECT count(*) = 1 FROM attachments WHERE id = 'a5'
                  AND source ->> 'uri' = 'file:///a'
                  AND (SELECT count(*) FROM attachments WHERE id <> 'a5' AND source IS NOT NULL) = 0",
+        ),
+        (
+            "INSERT INTO sessions VALUES
+                 ('s6', NULL, 1, 2, NULL, NULL, NULL, NULL, NULL, NULL, 1);",
+            "SELECT group_concat(id) = 's6' FROM sessions WHERE pinned",
         ),
     ];
 

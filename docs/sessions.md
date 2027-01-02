@@ -3,8 +3,9 @@
 The sidebar lists your chats, the most recently active first, under Today, Yesterday, Previous 7 days and Older. More chats load while you scroll. Drag the line beside the sidebar to change its width; double-click it for the default width.
 
 - **New chat:** the button at the top. A chat without messages is used again instead of creating a second one, with the current default provider and model.
-- **Open:** click a chat. At startup the most recent one is open.
+- **Open:** click a chat. At startup the most recent one is open, pinned or not.
 - **Rename:** double-click the title, or choose Rename. Enter or clicking elsewhere saves; Esc or an empty title keeps the old one. The chat stays where it is in the list.
+- **Pin:** choose Pin in the chat's menu to keep it at the top of the list, marked with a pin. Of several pinned chats, the most recently active is first. Unpin puts a chat back in its place by last activity.
 - **More actions:** point at a chat and click ⋯, or right-click it (on macOS also Ctrl-click).
 
 ## Search
@@ -24,9 +25,9 @@ Type in the field at the top of the sidebar (Cmd-K or Ctrl-K). While something i
 |---|---|---|
 | Asks first | No | Yes; Cancel is preselected |
 | The chat | Moves to Archived, at the bottom of the sidebar | Is removed permanently with its attachments |
-| Undo | Unarchive in the Archived view: the chat returns to its place by last activity | Not possible |
+| Undo | Unarchive in the Archived view: the chat returns to its place by last activity, or to the pinned ones if it was pinned | Not possible |
 
-Archived chats can be opened, exported and deleted, but not renamed.
+Archived chats can be opened, exported and deleted, but not renamed or pinned.
 
 ## Shortcuts
 

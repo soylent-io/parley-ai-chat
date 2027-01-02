@@ -7,11 +7,11 @@
 //! # Order
 //!
 //! - Messages of a session are ordered by when they were appended.
-//! - Active sessions are listed by [`Session::updated_at`], archived ones by
-//!   [`Session::archived_at`], newest first.
+//! - Active sessions are listed by [`Session::updated_at`], the pinned ones before
+//!   the others, and archived ones by [`Session::archived_at`], newest first.
 //! - `updated_at` changes when a message is appended and when its status leaves
-//!   [`MessageStatus::Streaming`]; never on rename, archive, unarchive or a
-//!   settings change.
+//!   [`MessageStatus::Streaming`]; never on rename, pin, unpin, archive,
+//!   unarchive or a settings change.
 //!
 //! # Calls
 //!
@@ -138,8 +138,17 @@ pub enum SessionFilter {
 /// A place in a session list. Lists are in descending order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cursor {
+    /// Only in the active list.
+    pinned: bool,
     at: UnixMillis,
     id: SessionId,
+}
+
+impl Cursor {
+    /// Whether more pinned sessions may follow.
+    pub fn is_among_pinned(&self) -> bool {
+        self.pinned
+    }
 }
 
 /// A row in the session list.
@@ -150,6 +159,8 @@ pub struct SessionSummary {
     pub title: Option<String>,
     pub updated_at: UnixMillis,
     pub archived_at: Option<UnixMillis>,
+    /// Kept while archived.
+    pub pinned: bool,
     pub has_messages: bool,
 }
 
@@ -157,6 +168,7 @@ impl SessionSummary {
     /// Its place in the list it belongs to.
     pub fn cursor(&self) -> Cursor {
         Cursor {
+            pinned: self.pinned && self.archived_at.is_none(),
             at: self.archived_at.unwrap_or(self.updated_at),
             id: self.id,
         }
@@ -407,6 +419,10 @@ impl Store {
 
     pub fn update_session_settings(&self, id: SessionId, settings: SessionSettings) -> Reply<()> {
         self.run(move |s| s.update_session_settings(id, &settings))
+    }
+
+    pub fn set_pinned(&self, id: SessionId, pinned: bool) -> Reply<()> {
+        self.run(move |s| s.set_pinned(id, pinned))
     }
 
     /// Archiving an archived session changes nothing.

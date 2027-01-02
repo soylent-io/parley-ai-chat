@@ -68,6 +68,7 @@ pub enum Action {
     RenameSubmit,
     /// Something was clicked while renaming.
     RenameClick,
+    SetPinned(SessionId, bool),
     Archive(SessionId),
     Unarchive(SessionId),
     Export(SessionId, SessionFormat),
@@ -98,6 +99,7 @@ pub enum Event {
     ArchivedCounted(u64),
     /// The session for the new chat.
     Created(SessionSummary),
+    Pinned(SessionId, bool),
     /// Archived or unarchived.
     Moved(SessionSummary),
     Deleted(SessionId),
@@ -124,6 +126,7 @@ pub enum Effect {
         id: SessionId,
         title: String,
     },
+    SetPinned(SessionId, bool),
     Archive(SessionId),
     Unarchive(SessionId),
     /// The app saves it.
@@ -219,6 +222,25 @@ impl List {
             (&self.paging, self.rows.last()),
             (Paging::More(Some(loaded)), Some(last)) if last.cursor() < *loaded
         )
+    }
+
+    /// Whether the store may have more pinned sessions; the others follow them.
+    fn is_among_pinned(&self) -> bool {
+        match self.paging {
+            Paging::More(after) | Paging::Loading(after) | Paging::Failed(after) => {
+                after.is_none_or(|cursor| cursor.is_among_pinned())
+            }
+            Paging::End => false,
+        }
+    }
+
+    /// The most recently active session, once it is known.
+    fn latest(&self) -> Option<SessionId> {
+        if self.is_among_pinned() {
+            return None;
+        }
+        let latest = self.rows.iter().max_by_key(|row| (row.updated_at, row.id));
+        latest.map(|row| row.id)
     }
 
     fn allow_retry(&mut self) {
@@ -420,6 +442,7 @@ impl Sidebar {
                 vec![]
             }
             Action::StartRename(id) => self.start_rename(id),
+            Action::SetPinned(id, pinned) => vec![Effect::SetPinned(id, pinned)],
             Action::Archive(id) if self.active.position(id).is_some() => vec![Effect::Archive(id)],
             Action::Unarchive(id) => vec![Effect::Unarchive(id)],
             Action::Export(id, format) => vec![Effect::Export(id, format)],
@@ -449,7 +472,7 @@ impl Sidebar {
                 self.search.end();
                 let mut effects = vec![Effect::ScrollTo(self.list().scroll)];
                 if self.selected.is_none() && filter == SessionFilter::Active {
-                    effects.extend(self.select_first());
+                    effects.extend(self.select_latest());
                 }
                 effects
             }
@@ -517,6 +540,13 @@ impl Sidebar {
                 vec![]
             }
             Event::Created(session) => self.created(session),
+            Event::Pinned(id, pinned) => self.keep_in_view(|sidebar| {
+                // Only this: a new chat used again has a place the store does not know.
+                if let Some(index) = sidebar.active.position(id) {
+                    sidebar.active.rows[index].pinned = pinned;
+                    sidebar.active.sort();
+                }
+            }),
             Event::Moved(session) => {
                 let mut effects = vec![Effect::CountArchived];
                 if session.archived_at.is_some() {
@@ -607,26 +637,29 @@ impl Sidebar {
             }
         }
         if self.selected.is_none() && filter == SessionFilter::Active {
-            effects.extend(self.select_first());
+            effects.extend(self.select_latest());
         } else if step && filter == self.shown {
             effects.extend(self.step(Direction::Next));
         }
         effects
     }
 
-    /// Shows the new chat at the top. A reused one is still where it was in the
-    /// store, which only moves sessions when messages are added.
+    /// Shows the new chat above those not pinned. A reused one is still where it
+    /// was in the store, which only moves sessions when messages are added.
     fn created(&mut self, mut session: SessionSummary) -> Vec<Effect> {
-        let top = self.active.rows.first().map_or(0, |row| row.updated_at + 1);
+        let latest = self.active.rows.iter().map(|row| row.updated_at).max();
+        let top = latest.map_or(0, |latest| latest + 1);
         session.updated_at = self.clock.now().max(top);
         let id = session.id;
         self.place(session);
         self.shown = SessionFilter::Active;
         self.search.end();
         self.active.scroll = 0.0;
+        // It may be below many pinned ones.
+        self.reveal(id);
         self.selected = Some(id);
         // Even if it is open: a reused chat has new settings.
-        vec![Effect::Open(Some(id)), Effect::ScrollTo(0.0)]
+        vec![Effect::Open(Some(id)), Effect::ScrollTo(self.active.scroll)]
     }
 
     fn fail(&mut self, what: &'static str, error: &str) {
@@ -669,9 +702,9 @@ impl Sidebar {
         vec![Effect::Open(Some(id))]
     }
 
-    fn select_first(&mut self) -> Vec<Effect> {
-        match self.active.rows.first() {
-            Some(row) => self.select(row.id),
+    fn select_latest(&mut self) -> Vec<Effect> {
+        match self.active.latest() {
+            Some(id) => self.select_and_reveal(id),
             None => vec![],
         }
     }
@@ -698,8 +731,10 @@ impl Sidebar {
         }
         self.selected = None;
         // Back from the archived list before its last session was deleted.
-        if self.shown == SessionFilter::Active && !self.active.rows.is_empty() {
-            return self.select_first();
+        if self.shown == SessionFilter::Active
+            && let Some(id) = self.active.latest()
+        {
+            return self.select_and_reveal(id);
         }
         vec![Effect::Open(None)]
     }
@@ -771,7 +806,7 @@ impl Sidebar {
         }
         let shown = self.shown;
         let list = self.list_mut(shown);
-        if (built.end == items.len() || list.has_gap())
+        if (built.end == items.len() || list.has_gap() || list.is_among_pinned())
             && let Paging::More(after) = list.paging
         {
             list.paging = Paging::Loading(after);
@@ -954,6 +989,11 @@ pub fn perform(effect: Effect, store: &Store, settings: &Settings) -> Task<Messa
                 Event::Renamed(stored.await.ok(), error)
             };
             Task::perform(renamed, Message::SidebarEvent)
+        }
+        Effect::SetPinned(id, pinned) => {
+            answer("change the pin", store.set_pinned(id, pinned), move |()| {
+                Event::Pinned(id, pinned)
+            })
         }
         Effect::Archive(id) | Effect::Unarchive(id) => {
             let done = if matches!(effect, Effect::Archive(_)) {

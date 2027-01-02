@@ -18,6 +18,7 @@ use parley_core::domain::SessionSettings;
 use super::*;
 use crate::app::{self, App, Deps, WindowKind};
 use crate::testing::Screen;
+use crate::ui::icons;
 
 const HOUR: UnixMillis = 60 * 60 * 1000;
 const DAY: UnixMillis = 24 * HOUR;
@@ -43,6 +44,7 @@ fn summary(title: &str, updated_at: UnixMillis) -> SessionSummary {
         title: Some(title.into()),
         updated_at,
         archived_at: None,
+        pinned: false,
         has_messages: true,
     }
 }
@@ -50,6 +52,13 @@ fn summary(title: &str, updated_at: UnixMillis) -> SessionSummary {
 /// `count` sessions of today, newest first.
 fn rows(count: i64) -> Vec<SessionSummary> {
     (0..count).map(|i| summary("", NOW - i)).collect()
+}
+
+fn pinned(title: &str, updated_at: UnixMillis) -> SessionSummary {
+    SessionSummary {
+        pinned: true,
+        ..summary(title, updated_at)
+    }
 }
 
 fn ids(rows: &[SessionSummary]) -> Vec<SessionId> {
@@ -521,6 +530,16 @@ async fn new_chat_reuses_the_empty_session() {
     f.act(Action::RenameSubmit).await;
     assert_eq!(f.titles(), ["Plan", "a", "b"]);
 
+    // So does pinning it, and it keeps the pin when it is used again.
+    f.act(Action::SetPinned(f.id("b"), true)).await;
+    f.act(Action::SetPinned(empty, true)).await;
+    f.shortcut(Shortcut::NewChat).await;
+    assert_eq!(f.sidebar().selected().unwrap().id, empty);
+    assert_eq!(f.titles(), ["Plan", "b", "a"]);
+    f.act(Action::SetPinned(empty, false)).await;
+    f.act(Action::SetPinned(f.id("b"), false)).await;
+    assert_eq!(f.titles(), ["Plan", "a", "b"]);
+
     add_message(&f.store, empty).await;
     f.shortcut(Shortcut::NewChat).await;
     assert_eq!(f.titles(), ["New chat", "Plan", "a", "b"]);
@@ -751,6 +770,199 @@ async fn archive_moves_the_selection_and_unarchive_restores_the_place() {
     assert_eq!(f.titles(), ["b", "c"]);
 }
 
+#[tokio::test]
+async fn a_pinned_session_moves_up_and_back() {
+    let mut f = abc(Os::current()).await;
+    assert!(!f.finds(icons::PIN));
+    let c = f.id("c");
+    f.act(Action::OpenMenu(c)).await;
+    assert!(!f.finds("Unpin"));
+    f.click("Pin").await;
+    assert_eq!(f.titles(), ["c", "a", "b"]);
+    assert_eq!(f.selected(), Some("a"));
+    assert!(f.store.session_summary(c).await.unwrap().pinned);
+    let mut ui = f.ui();
+    assert_in_order(&mut ui, &["c", "Today", "a", "b"]);
+    let pin = ui.find(icons::PIN).unwrap().bounds();
+    let row = ui.find("c").unwrap().bounds();
+    assert!((pin.center_y() - row.center_y()).abs() < 2.0, "{pin:?}");
+    drop(ui);
+
+    f.act(Action::OpenMenu(c)).await;
+    assert!(!f.finds("Pin"));
+    f.click("Unpin").await;
+    assert_eq!(f.titles(), ["a", "b", "c"]);
+    assert!(!f.finds(icons::PIN));
+    assert!(!f.store.session_summary(c).await.unwrap().pinned);
+}
+
+#[tokio::test]
+async fn everything_works_on_pinned_sessions() {
+    let mut f = abc(Os::current()).await;
+    let (b, c) = (f.id("b"), f.id("c"));
+    for id in [b, c] {
+        f.act(Action::SetPinned(id, true)).await;
+    }
+    assert_eq!(f.titles(), ["b", "c", "a"]);
+    add_message(&f.store, c).await;
+    f.send(Message::SessionChanged(c)).await;
+    assert_eq!(
+        f.titles(),
+        ["c", "b", "a"],
+        "the most recently active first"
+    );
+
+    f.shortcut(Shortcut::PreviousChat).await;
+    assert_eq!(f.selected(), Some("b"));
+    f.shortcut(Shortcut::RenameChat).await;
+    f.act(Action::RenameInput("plan".into())).await;
+    f.act(Action::RenameSubmit).await;
+    assert_eq!(f.titles(), ["c", "plan", "a"]);
+
+    f.act(Action::SearchInput("plan".into())).await;
+    f.act(Action::OpenHighlighted).await;
+    assert!(f.finds("plan"));
+    f.act(Action::ClearSearch).await;
+    assert_eq!(f.titles(), ["c", "plan", "a"]);
+
+    f.shortcut(Shortcut::ArchiveChat).await;
+    assert_eq!(f.titles(), ["c", "a"]);
+    assert_eq!(f.selected(), Some("a"), "the one below");
+    f.act(Action::Show(SessionFilter::Archived)).await;
+    f.act(Action::OpenMenu(b)).await;
+    assert!(!f.finds("Pin") && !f.finds("Unpin"));
+    f.act(Action::Unarchive(b)).await;
+    f.act(Action::Show(SessionFilter::Active)).await;
+    assert_eq!(f.titles(), ["c", "plan", "a"], "pinned as before");
+
+    f.act(Action::Select(c)).await;
+    f.shortcut(Shortcut::DeleteChat).await;
+    f.click("Delete").await;
+    assert_eq!(f.titles(), ["plan", "a"]);
+    assert_eq!(f.selected(), Some("plan"));
+}
+
+#[tokio::test]
+async fn the_most_recent_session_opens_although_others_are_pinned() {
+    let mut f = Fixture::new(Os::current(), async |store| {
+        add_sessions(store, &["c", "b", "a"]).await;
+        let page = store.list_sessions(SessionFilter::Active, None, 3);
+        let oldest = page.await.unwrap().sessions[2].id;
+        store.set_pinned(oldest, true).await.unwrap();
+    })
+    .await;
+    assert_eq!(f.titles(), ["c", "a", "b"]);
+    assert_eq!(f.selected(), Some("a"));
+    assert_eq!(f.opened, [Some(f.id("a"))]);
+    f.shortcut(Shortcut::NewChat).await;
+    assert_eq!(f.titles(), ["c", "New chat", "a", "b"]);
+}
+
+#[test]
+fn pages_load_until_the_most_recent_session_is_known() {
+    let mut sidebar = sidebar();
+    sidebar.on_event(Event::Resized(300.0));
+    let pins: Vec<_> = (0..50).map(|i| pinned("", NOW - DAY - i)).collect();
+    let cursor = pins[49].cursor();
+    let load = Effect::Load(SessionFilter::Active, Some(cursor));
+    assert_eq!(sidebar.on_event(loaded(pins, Some(cursor))), [load]);
+    let recent = summary("recent", NOW);
+    let id = recent.id;
+    let row_end = HEADER_HEIGHT + 51.0 * ROW_HEIGHT;
+    assert_eq!(
+        sidebar.on_event(loaded(vec![recent], None)),
+        [Effect::Open(Some(id)), Effect::ScrollTo(row_end - 300.0)]
+    );
+
+    // A new chat, too, is shown below them.
+    let new = summary("new", NOW);
+    let id = new.id;
+    assert_eq!(
+        sidebar.on_event(Event::Created(new)),
+        [Effect::Open(Some(id)), Effect::ScrollTo(row_end - 300.0)]
+    );
+    assert_eq!(titles(&sidebar)[50..], ["new", "recent"]);
+}
+
+#[test]
+fn an_unpinned_session_is_not_taken_for_the_most_recent() {
+    let mut sidebar = sidebar();
+    let pins: Vec<_> = (0..120).map(|i| pinned("", NOW - DAY - i)).collect();
+    let page = |from: usize| {
+        loaded(
+            pins[from..from + 50].to_vec(),
+            Some(pins[from + 49].cursor()),
+        )
+    };
+    sidebar.on_event(page(0));
+    sidebar.on_event(Event::Pinned(pins[3].id, false));
+    let load = Effect::Load(SessionFilter::Active, Some(pins[99].cursor()));
+    assert_eq!(sidebar.on_event(page(50)), [load]);
+    let recent = summary("recent", NOW);
+    let id = recent.id;
+    let mut rest = pins[100..].to_vec();
+    rest.push(recent);
+    let effects = sidebar.on_event(loaded(rest, None));
+    assert_eq!(effects[0], Effect::Open(Some(id)));
+}
+
+#[test]
+fn with_pinned_sessions_only_the_latest_opens() {
+    let mut sidebar = sidebar();
+    let pin = pinned("a", NOW);
+    let id = pin.id;
+    let effects = sidebar.on_event(loaded(vec![pin], None));
+    assert_eq!(effects, [Effect::Open(Some(id))]);
+}
+
+#[test]
+fn a_selected_session_stays_in_view_when_it_is_pinned() {
+    let mut sidebar = sidebar();
+    let rows = rows(100);
+    let id = rows[60].id;
+    sidebar.on_event(loaded(rows, None));
+    sidebar.on_event(Event::Resized(300.0));
+    sidebar.select_and_reveal(id);
+    let back = sidebar.active.scroll;
+    assert_eq!(
+        sidebar.on_event(Event::Pinned(id, true)),
+        [Effect::ScrollTo(0.0)]
+    );
+    assert_eq!(
+        sidebar.on_event(Event::Pinned(id, false)),
+        [Effect::ScrollTo(back)]
+    );
+}
+
+#[test]
+fn pages_load_up_to_an_old_unpinned_session() {
+    let mut sidebar = sidebar();
+    sidebar.on_event(Event::Resized(300.0));
+    let old = pinned("old", NOW - 90);
+    let mut rows = rows(120);
+    rows.insert(0, old.clone());
+    let cursor = rows[49].cursor();
+    sidebar.on_event(loaded(rows[..50].to_vec(), Some(cursor)));
+    let effects = sidebar.on_event(Event::Pinned(old.id, false));
+    assert_eq!(effects, [Effect::Load(SessionFilter::Active, Some(cursor))]);
+}
+
+#[test]
+fn archived_pins_do_not_load_more_pages() {
+    let mut sidebar = sidebar();
+    sidebar.on_event(Event::Resized(300.0));
+    sidebar.act(&Action::Show(SessionFilter::Archived));
+    let archived = |i| SessionSummary {
+        archived_at: Some(NOW - i),
+        ..pinned("", NOW)
+    };
+    let sessions: Vec<_> = (0..50).map(archived).collect();
+    let next = Some(sessions[49].cursor());
+    let page = Ok(SessionPage { sessions, next });
+    let effects = sidebar.on_event(Event::PageLoaded(SessionFilter::Archived, page));
+    assert_eq!(effects, []);
+}
+
 #[test]
 fn neighbour_is_selected_after_the_view_changed() {
     let (mut sidebar, ids) = with_rows(3);
@@ -907,6 +1119,16 @@ async fn escape_closes_one_thing_at_a_time() {
     assert!(!f.sidebar().search().is_active());
 }
 
+/// From top to bottom.
+fn assert_in_order(ui: &mut Simulator<'_, Message>, texts: &[&str]) {
+    let mut last = 0.0;
+    for text in texts {
+        let y = ui.find(*text).expect(text).bounds().y;
+        assert!(y > last, "{text}");
+        last = y;
+    }
+}
+
 /// Presses a mouse button on `text`.
 fn press(ui: &mut Simulator<'_, Message>, text: &str, button: iced::mouse::Button) {
     let bounds = ui.find(text).unwrap().bounds();
@@ -924,14 +1146,14 @@ async fn right_click_opens_the_menu_of_the_view() {
         (
             SessionFilter::Active,
             "b",
-            &["Rename", "Archive", "Delete"][..],
+            &["Pin", "Rename", "Archive", "Delete"][..],
             &["Unarchive"][..],
         ),
         (
             SessionFilter::Archived,
             "c",
             &["Unarchive", "Delete"],
-            &["Rename", "Archive"],
+            &["Pin", "Rename", "Archive"],
         ),
     ] {
         f.act(Action::Show(filter)).await;
@@ -1045,19 +1267,15 @@ async fn groups_and_rows_are_drawn_in_both_themes() {
     for theme in [Theme::Light, Theme::Dark] {
         let mut ui = f.ui();
         ui.snapshot(&theme).unwrap();
-        let mut last = 0.0;
-        for text in [
+        let expected = [
             "Today",
             "new",
             "Previous 7 days",
             "recent",
             "Older",
             "New chat",
-        ] {
-            let y = ui.find(text).expect(text).bounds().y;
-            assert!(y > last, "{text}");
-            last = y;
-        }
+        ];
+        assert_in_order(&mut ui, &expected);
         assert!(ui.find("Yesterday").is_err());
     }
 }

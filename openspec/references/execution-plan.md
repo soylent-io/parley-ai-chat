@@ -4,7 +4,7 @@ Ordered list of OpenSpec changes. Implement in table order (numbers are stable I
 
 Status legend: ⬜ not started · ⏳ in progress · ✅ done
 
-**Current target: M4** (changes 17–21) and 22, moved by the maintainer on 2027-01-01; M3 is done. Also 6, approved by the maintainer on 2027-01-01 without live tests for now, and 16, added by the maintainer on 2027-01-01: taken from Lurky (`a8e21e1`, with the macOS signing checks of `e4659e1`), starts when 18 is merged. Stop when they are merged; 12 and 23 wait until the maintainer moves the target.
+**Current target: M4** (changes 17–21) and 22, moved by the maintainer on 2027-01-01; M3 is done. Also 6, approved by the maintainer on 2027-01-01 without live tests for now, and 16, added by the maintainer on 2027-01-01: taken from Lurky (`a8e21e1`, with the macOS signing checks of `e4659e1`), starts when 18 is merged. Also 25, added by the maintainer on 2027-01-02. Stop when they are merged; 12 and 23 wait until the maintainer moves the target.
 
 | # | Status | Change | Covers | Depends on |
 |---|---|---|---|---|
@@ -32,6 +32,7 @@ Status legend: ⬜ not started · ⏳ in progress · ✅ done
 | 19 | ✅ | [add-mcp-oauth](../changes/archive/2027-01-02-add-mcp-oauth/proposal.md) | OAuth for remote MCP servers: browser sign-in, loopback redirect, token refresh, tokens in the keychain. Open: by hand a sign-in to a real server on macOS, Windows and Linux (X11 and Wayland); the live tests (need `MCP_OAUTH_*`); a hosted client metadata document for `CLIENT_METADATA_URL` | 18 |
 | 20 | ✅ | [add-mcp-resources-prompts](../changes/archive/2027-01-01-add-mcp-resources-prompts/proposal.md) | MCP resources (browse, templates, attach as context) and prompts (slash menu, argument form, insert messages). Open: a walk-through of resources and prompts in `docs/mcp.md` in the running app with the test server | 9, 18 |
 | 21 | ✅ | [add-mcp-sampling-elicitation](../changes/archive/2027-01-01-add-mcp-sampling-elicitation/proposal.md) | MCP sampling (server asks the model, with user approval and model choice) and elicitation (server asks the user: form and URL modes). Open: by hand the Dock bounce (macOS) and the taskbar flash (Windows) for a request while the window is closed or behind, and a walk-through of "Requests of servers" in `docs/mcp.md` | 18 |
+| 25 | ✅ | [add-pinned-chats](../changes/archive/2027-01-02-add-pinned-chats/proposal.md) | Pin chats to the top of the sidebar, as in the Gemini app. Asked for by the maintainer on 2027-01-02 | 4, 7 |
 
 ## Parallel lanes
 
@@ -48,7 +49,7 @@ Lanes join at 8 (needs 3, 5 and 7). After 8: **attachments lane** 9 → 10, and 
 - **M1 — Basic chat (1, 3–5, 7–10):** session history on the left, archive/delete, markdown chat with free-tier providers only (Ollama, Gemini, OpenRouter, Groq, custom), photo and document attachments, downloads and PDF export, Dock mode.
 - **M2 — Power user (11, 13, 14):** model switching, edit/regenerate, search.
 - **M3 — Shippable (2, 15, 24):** CI, signed installers, tray. The first release has no MCP and no auto-update.
-- **After the first release:** 16 auto-update; 12 system prompts; 22 math rendering on screen; M4; paid providers 6 (Anthropic; its tool calls after 17) and 23 (OpenAI, DeepSeek, Qwen) after 17.
+- **After the first release:** 16 auto-update; 12 system prompts; 22 math rendering on screen; 25 pinned chats; M4; paid providers 6 (Anthropic; its tool calls after 17) and 23 (OpenAI, DeepSeek, Qwen) after 17.
 - **M4 — MCP (17–21), after the first release:** tool calling with every provider the app has, local (stdio) and remote (HTTP, OAuth) MCP servers, MCP resources, prompts, sampling and elicitation. Change 17 then also extends editing (13) to tool turns and the model picker (11) with a tools mark.
 
 ## Later ideas (not planned yet)

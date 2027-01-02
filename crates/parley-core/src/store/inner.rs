@@ -231,6 +231,13 @@ impl StoreInner {
         write_settings(&self.conn, id, settings)
     }
 
+    pub fn set_pinned(&self, id: SessionId, pinned: bool) -> Result<()> {
+        found(self.conn.execute(
+            "UPDATE sessions SET pinned = ?2 WHERE id = ?1",
+            params![id, pinned],
+        )?)
+    }
+
     pub fn archive_session(&self, id: SessionId) -> Result<()> {
         // Archiving again keeps the first time.
         found(self.conn.execute(
@@ -314,13 +321,14 @@ impl StoreInner {
         limit: u32,
     ) -> Result<SessionPage> {
         let after = after.unwrap_or(Cursor {
+            pinned: true,
             at: UnixMillis::MAX,
             id: SessionId(Uuid::max()),
         });
         let sessions = self
             .conn
             .prepare_cached(list_sql(filter))?
-            .query_map(params![after.at, after.id, limit], summary)?
+            .query_map(params![after.pinned, after.at, after.id, limit], summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let next = sessions
             .last()
@@ -584,25 +592,26 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<SessionSummary> {
         title: row.get("title")?,
         updated_at: row.get("updated_at")?,
         archived_at: row.get("archived_at")?,
+        pinned: row.get("pinned")?,
         has_messages: row.get("has_messages")?,
     })
 }
 
-/// Parameters: the cursor's time and id, and the limit.
+/// Parameters: the cursor's pin, time and id, and the limit.
 fn list_sql(filter: SessionFilter) -> &'static str {
     match filter {
         SessionFilter::Active => {
             concat!(
                 select_summary!(),
-                " WHERE archived_at IS NULL AND (updated_at, id) < (?1, ?2)
-                  ORDER BY updated_at DESC, id DESC LIMIT ?3"
+                " WHERE archived_at IS NULL AND (pinned, updated_at, id) < (?1, ?2, ?3)
+                  ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?4"
             )
         }
         SessionFilter::Archived => {
             concat!(
                 select_summary!(),
-                " WHERE archived_at IS NOT NULL AND (archived_at, id) < (?1, ?2)
-                  ORDER BY archived_at DESC, id DESC LIMIT ?3"
+                " WHERE archived_at IS NOT NULL AND (archived_at, id) < (?2, ?3)
+                  ORDER BY archived_at DESC, id DESC LIMIT ?4"
             )
         }
     }
