@@ -155,6 +155,17 @@ About SHALL open a small window titled "About Parley" with the app name, version
 - **WHEN** the user presses Close in the About window while another window is open
 - **THEN** only the About window closes
 
+### Requirement: Closing returns to the app used before
+On macOS, closing a window that was shown while another app was in front SHALL bring that app back to front instead of another window of Parley, unless the user has used another window of Parley since.
+
+#### Scenario: About from the menu bar
+- **WHEN** the main window is open behind another app, and the user opens About from the menu bar and closes it
+- **THEN** the other app is in front again and the main window stays behind it
+
+#### Scenario: Another window was used
+- **WHEN** the user clicks the main window before closing About
+- **THEN** the main window is in front after About closes
+
 ### Requirement: Window geometry persists
 The application SHALL restore the main window's last size and, where the platform lets clients position windows, its last position. On macOS and Windows a saved position that is not on any connected monitor SHALL be ignored and the window centered; on Linux X11 the window manager places such a window. The size SHALL never be below 720×480 logical pixels.
 

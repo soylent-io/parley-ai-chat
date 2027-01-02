@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use objc2::ClassType;
 use objc2::encode::{Encode, EncodeReturn};
 use objc2::ffi;
-use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::sel;
 use objc2_app_kit::{
@@ -218,30 +217,49 @@ pub fn reply_to_terminate() {
 
 static PREVIOUS_APP: AtomicI32 = AtomicI32::new(0);
 
-/// Records the frontmost app, so [`restore_frontmost_app`] can hand focus back.
-pub fn remember_frontmost_app() {
+fn frontmost_app() -> i32 {
     // SAFETY: NSWorkspace queries are thread-safe.
-    let pid = unsafe {
+    unsafe {
         NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .map_or(0, |app| app.processIdentifier())
-    };
-    PREVIOUS_APP.store(pid, Ordering::Relaxed);
+    }
+}
+
+fn is_other_app(pid: i32) -> bool {
+    pid > 0 && pid != std::process::id().cast_signed()
+}
+
+/// The process ID of the app in front, unless it is this one.
+pub fn other_app_in_front() -> Option<i32> {
+    Some(frontmost_app()).filter(|&pid| is_other_app(pid))
+}
+
+/// Asks macOS to bring the app with this process ID to front; `false` if it is gone.
+pub fn bring_to_front(pid: i32) -> bool {
+    // SAFETY: documented, thread-safe NSRunningApplication methods.
+    unsafe {
+        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .is_some_and(|app| app.activateWithOptions(NSApplicationActivationOptions::empty()))
+    }
+}
+
+/// This app is the active one.
+pub fn is_active() -> bool {
+    // SAFETY: documented, thread-safe NSRunningApplication methods.
+    unsafe { NSRunningApplication::currentApplication().isActive() }
+}
+
+/// Records the frontmost app, so [`restore_frontmost_app`] can hand focus back.
+pub fn remember_frontmost_app() {
+    PREVIOUS_APP.store(frontmost_app(), Ordering::Relaxed);
 }
 
 /// Re-activates the app recorded by [`remember_frontmost_app`].
 pub fn restore_frontmost_app() {
     let pid = PREVIOUS_APP.load(Ordering::Relaxed);
-    if pid == 0 || pid == std::process::id().cast_signed() {
-        return;
-    }
-    // SAFETY: documented NSRunningApplication methods.
-    unsafe {
-        let app: Option<Retained<NSRunningApplication>> =
-            NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
-        if let Some(app) = app {
-            app.activateWithOptions(NSApplicationActivationOptions::empty());
-        }
+    if is_other_app(pid) {
+        bring_to_front(pid);
     }
 }
 

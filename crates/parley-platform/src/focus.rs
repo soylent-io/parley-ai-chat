@@ -3,7 +3,8 @@
 
 #[cfg(target_os = "macos")]
 pub use crate::macos::{
-    activate_app, remember_frontmost_app, request_attention, restore_frontmost_app,
+    activate_app, bring_to_front, is_active, other_app_in_front, remember_frontmost_app,
+    request_attention, restore_frontmost_app,
 };
 #[cfg(windows)]
 pub use crate::windows::{remember_frontmost_app, restore_frontmost_app};
@@ -11,6 +12,24 @@ pub use crate::windows::{remember_frontmost_app, restore_frontmost_app};
 /// No-op: focusing a window activates the app.
 #[cfg(not(target_os = "macos"))]
 pub fn activate_app() {}
+
+/// `None`: the system picks the next window well when one closes.
+#[cfg(not(target_os = "macos"))]
+pub fn other_app_in_front() -> Option<i32> {
+    None
+}
+
+/// No-op, see [`other_app_in_front`].
+#[cfg(not(target_os = "macos"))]
+pub fn bring_to_front(_: i32) -> bool {
+    false
+}
+
+/// Not known, see [`other_app_in_front`].
+#[cfg(not(target_os = "macos"))]
+pub fn is_active() -> bool {
+    false
+}
 
 /// No-op: only windows can ask for attention.
 #[cfg(not(target_os = "macos"))]

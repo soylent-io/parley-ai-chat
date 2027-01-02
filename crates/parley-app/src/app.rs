@@ -46,6 +46,8 @@ use crate::ui::settings::WindowSection;
 use crate::updates::{self, Hold, Next, Updater, Updates};
 use crate::{geometry, theme, ui};
 
+mod origins;
+
 /// How long Quit waits for the core worker and the shutdown hooks before exiting anyway.
 pub const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Moving or resizing the main window is saved this long after its last change.
@@ -71,7 +73,7 @@ pub enum Message {
     WindowClosed(window::Id),
     /// Answer to [`Effect::CheckUse`]: no field has the focus, no text is selected.
     MainUnused,
-    WindowFocused,
+    WindowFocused(window::Id),
     /// Answer to [`Effect::ReadGeometry`].
     WindowPlaced(window::Id, Placement),
     WindowRescaled(window::Id, f32),
@@ -176,7 +178,7 @@ impl Message {
                 | Self::Tick
                 // `App::update` compares the banner.
                 | Self::Updates(_)
-                | Self::WindowFocused
+                | Self::WindowFocused(_)
                 | Self::WindowMoved(..)
                 | Self::WindowPlaced(..)
         )
@@ -483,6 +485,7 @@ pub struct App {
     geometry_events: u64,
     /// The open main window was moved to its saved position (at most once).
     geometry_corrected: bool,
+    origins: origins::Origins,
     /// Pending [`Message::GeometrySettled`]; dropping it cancels the timer.
     geometry_timer: Option<iced::task::Handle>,
     log_dir: PathBuf,
@@ -537,6 +540,7 @@ impl App {
             geometry: None,
             geometry_events: 0,
             geometry_corrected: false,
+            origins: origins::Origins::default(),
             geometry_timer: None,
             settings: deps.settings,
             chats: Chats::Opening,
@@ -812,7 +816,7 @@ impl App {
             },
             Message::WindowClosed(id) => self.forget_window(id),
             Message::MainUnused => self.focus_main_field(),
-            Message::WindowFocused => self.detect_theme(),
+            Message::WindowFocused(id) => self.window_focused(id),
             Message::WindowPlaced(id, placement) => self.on_window_placed(id, &placement),
             Message::WindowRescaled(id, scale) => {
                 let mut effects = vec![Effect::SetWindowIcon(id)];
@@ -966,6 +970,11 @@ impl App {
             Effect::FocusWindow(id)
         });
         effects
+    }
+
+    fn window_focused(&mut self, id: window::Id) -> Vec<Effect> {
+        self.origins.focused(id);
+        self.detect_theme()
     }
 
     fn create_tray(&mut self) -> Vec<Effect> {
@@ -1674,6 +1683,24 @@ impl App {
             .all(|other| (self.window(other) == WindowState::Opening) == (other == kind))
     }
 
+    /// Remembers the app in front before the window is shown.
+    fn note_origin(&mut self, id: window::Id) {
+        // A background instance gives the focus back at once.
+        if !self.background {
+            let front = parley_platform::focus::other_app_in_front();
+            self.origins.shown(id, front);
+        }
+    }
+
+    /// The app to go back to before the window closes. Without other windows, or
+    /// when Parley ends, macOS does it.
+    fn close_to(&mut self, id: window::Id) -> Option<i32> {
+        let app = self.origins.take(id)?;
+        let is_open = |kind: WindowKind| matches!(self.window(kind), WindowState::Open(_));
+        let goes_on = self.lifecycle == Lifecycle::Running;
+        (goes_on && WindowKind::ALL.into_iter().any(is_open)).then_some(app)
+    }
+
     fn close_window(&mut self, id: window::Id) -> Vec<Effect> {
         let mut effects = self.forget_window(id);
         effects.push(Effect::CloseWindow(id));
@@ -1845,22 +1872,15 @@ impl App {
                 if self.background {
                     parley_platform::focus::remember_frontmost_app();
                 }
-                let (_, open) = window::open(kind.settings(self.settings.window));
+                let (id, open) = window::open(kind.settings(self.settings.window));
+                self.note_origin(id);
                 open.map(move |id| Message::WindowOpened(kind, id))
             }
-            // A minimized window ignores focus requests.
-            Effect::FocusWindow(id) => window::is_minimized(id).then(move |minimized| {
-                // On macOS focusing fails while the app is hidden or the window
-                // is being restored.
-                parley_platform::focus::activate_app();
-                let restore = if minimized == Some(true) {
-                    window::minimize(id, false)
-                } else {
-                    Task::none()
-                };
-                restore.chain(window::gain_focus(id))
-            }),
-            Effect::CloseWindow(id) => window::close(id),
+            Effect::FocusWindow(id) => self.focus_window(id),
+            Effect::CloseWindow(id) => match self.close_to(id) {
+                Some(app) => origins::go_back(app).chain(window::close(id)),
+                None => window::close(id),
+            },
             Effect::SetWindowIcon(id) => crate::window_icon::set(id),
             Effect::MoveWindow(id, to) => window::move_to(id, to).chain(self.read_geometry(id)),
             Effect::ApplyFonts(fonts) => {
@@ -1943,6 +1963,22 @@ impl App {
                 task
             }
         }))
+    }
+
+    fn focus_window(&mut self, id: window::Id) -> Task<Message> {
+        self.note_origin(id);
+        // A minimized window ignores focus requests.
+        window::is_minimized(id).then(move |minimized| {
+            // On macOS focusing fails while the app is hidden or the window
+            // is being restored.
+            parley_platform::focus::activate_app();
+            let restore = if minimized == Some(true) {
+                window::minimize(id, false)
+            } else {
+                Task::none()
+            };
+            restore.chain(window::gain_focus(id))
+        })
     }
 
     fn perform_update(&mut self, effect: updates::Effect) -> Task<Message> {
@@ -2211,7 +2247,7 @@ pub(crate) fn on_event(
 ) -> Option<Message> {
     use iced::{Event, event};
     match event {
-        Event::Window(window::Event::Focused) => Some(Message::WindowFocused),
+        Event::Window(window::Event::Focused) => Some(Message::WindowFocused(id)),
         Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(id, size)),
         Event::Window(window::Event::Rescaled(scale)) => Some(Message::WindowRescaled(id, scale)),
         Event::Window(window::Event::Moved(position)) => Some(Message::WindowMoved(id, position)),
@@ -2572,10 +2608,11 @@ mod tests {
     #[test]
     fn focus_rereads_os_theme_only_for_system_setting() {
         let (mut app, _dir) = app();
-        assert_eq!(app.update(Message::WindowFocused), [Effect::DetectTheme]);
+        let focused = || Message::WindowFocused(window::Id::unique());
+        assert_eq!(app.update(focused()), [Effect::DetectTheme]);
         let _rx = with_core(&mut app);
         app.update(Message::ThemeChanged(ThemePreference::Light));
-        assert_eq!(app.update(Message::WindowFocused), []);
+        assert_eq!(app.update(focused()), []);
         let id = window::Id::unique();
         assert_eq!(
             app.update(Message::WindowOpened(WindowKind::Main, id)),
@@ -2585,6 +2622,30 @@ mod tests {
                 Effect::FocusWindow(id)
             ]
         );
+    }
+
+    #[test]
+    fn closing_a_window_goes_back_to_the_app_it_was_opened_from() {
+        let (main, about) = (window::Id::unique(), window::Id::unique());
+        for (has_main, uses_main, expected) in [
+            (true, false, Some(7)),
+            (true, true, None),
+            // No window of Parley could come to front.
+            (false, false, None),
+        ] {
+            let (mut app, _dir) = app();
+            if has_main {
+                app.update(Message::WindowOpened(WindowKind::Main, main));
+            }
+            app.update(Message::WindowOpened(WindowKind::About, about));
+            app.origins.shown(about, Some(7));
+            app.update(Message::WindowFocused(about));
+            if uses_main {
+                app.update(Message::WindowFocused(main));
+            }
+            app.forget_window(about);
+            assert_eq!(app.close_to(about), expected, "{has_main} {uses_main}");
+        }
     }
 
     #[test]
