@@ -194,9 +194,41 @@ fn render_svg(
     let svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" \
          xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
-         width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{content}"
+         width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">{}",
+        heavier(content, f64::from(style.size) * EXTRA_WEIGHT)
     );
     Ok(RenderedFormula { svg, width, height })
+}
+
+/// The math font is thin beside the text of the chat. Of the text size.
+const EXTRA_WEIGHT: f64 = 0.02;
+
+/// Outlines glyphs in their own colour and widens lines, both by `extra` pixels.
+fn heavier(svg: &str, extra: f64) -> String {
+    let mut heavier = String::with_capacity(svg.len() * 5 / 4);
+    for element in svg.split_inclusive('>') {
+        let glyph = element.strip_suffix("/>").filter(|e| e.contains("<use "));
+        let color = glyph.and_then(|glyph| attribute(glyph, " fill=\""));
+        let line = attribute(element, " stroke-width=\"");
+        let width = line.and_then(|width| width.parse::<f64>().ok());
+        if let (Some(glyph), Some(color)) = (glyph, color) {
+            let outline =
+                format!(" stroke=\"{color}\" stroke-width=\"{extra}\" stroke-linejoin=\"round\"/>");
+            heavier.extend([glyph, &outline]);
+        } else if let (Some(line), Some(width)) = (line, width) {
+            let wider = format!(" stroke-width=\"{}\"", width + extra);
+            heavier.push_str(&element.replacen(&format!(" stroke-width=\"{line}\""), &wider, 1));
+        } else {
+            heavier.push_str(element);
+        }
+    }
+    heavier
+}
+
+/// The value after `start`, which ends with the opening quote.
+fn attribute<'a>(element: &'a str, start: &str) -> Option<&'a str> {
+    let (_, value) = element.split_once(start)?;
+    value.split_once('"').map(|(value, _)| value)
 }
 
 /// A glyph of some emoji fonts, which iced would leave out.
@@ -547,6 +579,38 @@ mod tests {
 
     fn render(latex: &str, style: FormulaStyle) -> Result<RenderedFormula, MathError> {
         render_svg(&check(latex)?, style, &Arc::new(Fonts::embedded()))
+    }
+
+    #[test]
+    fn glyphs_and_lines_are_heavier() {
+        let svg = concat!(
+            r##"<use x="0" fill="#123456" fill-rule="nonzero"/>"##,
+            r##"<path fill="none" stroke="#123456" stroke-width="0.75" d="M 0 0h 9"/>"##,
+            r##"<use x="0"/><path d="M 0 0h 9"/></g>"##,
+        );
+        let expected = concat!(
+            r##"<use x="0" fill="#123456" fill-rule="nonzero" stroke="#123456" "##,
+            r##"stroke-width="0.25" stroke-linejoin="round"/>"##,
+            r##"<path fill="none" stroke="#123456" stroke-width="1" d="M 0 0h 9"/>"##,
+            r##"<use x="0"/><path d="M 0 0h 9"/></g>"##,
+        );
+        assert_eq!(heavier(svg, 0.25), expected);
+
+        // What Typst writes has this form, and colours are kept.
+        let svg = render(r"\frac{y}{\color{red}{x}}", STYLE).unwrap().svg;
+        let glyphs: Vec<_> = svg.split('>').filter(|e| e.contains("<use ")).collect();
+        assert_eq!(glyphs.len(), 2);
+        for glyph in &glyphs {
+            let fill = attribute(glyph, " fill=\"");
+            assert!(
+                fill.is_some() && fill == attribute(glyph, " stroke=\""),
+                "{glyph}"
+            );
+        }
+        assert_ne!(
+            attribute(glyphs[0], " stroke=\""),
+            attribute(glyphs[1], " stroke=\"")
+        );
     }
 
     #[test]

@@ -39,7 +39,7 @@ An inline `$` formula SHALL only be recognised when the opening `$` is followed 
 - **THEN** the text is shown as written
 
 ### Requirement: Display math
-Display formulas SHALL be typeset and shown as an image between the surrounding Markdown blocks, at the position of the formula (also inside list items and quotes), in the theme's text colour and at the chat text size, sharp at every display scale. A display formula inside a heading, a table or emphasised text SHALL be shown as inline math. Characters inside formulas MUST NOT count as Markdown for the text around them, and text directly after a display formula SHALL stay text however it is indented. A formula wider than the chat column SHALL scroll horizontally. Typesetting MUST NOT run on the UI thread.
+Display formulas SHALL be typeset and shown as an image between the surrounding Markdown blocks, at the position of the formula (also inside list items and quotes), in the theme's text colour, at the chat text size and about as heavy as the chat text, sharp at every display scale. A display formula inside a heading, a table or emphasised text SHALL be shown as inline math. Characters inside formulas MUST NOT count as Markdown for the text around them, and text directly after a display formula SHALL stay text however it is indented. A formula wider than the chat column SHALL scroll horizontally. Typesetting MUST NOT run on the UI thread.
 
 #### Scenario: Fraction and root
 - **WHEN** a reply contains `$$\frac{a}{b} + \sqrt{x^2}$$`
