@@ -633,6 +633,33 @@ async fn the_user_edits_the_request() {
 }
 
 #[tokio::test]
+async fn hints_count_only_if_the_user_is_asked() {
+    for (policy, endpoint, model) in [
+        (SamplingPolicy::Ask, "b", "b-1"),
+        (SamplingPolicy::AlwaysAllow, "a", "a-1"),
+    ] {
+        let mut server = http("Asker", "http://localhost:9/".into());
+        server.sampling = policy;
+        let mut settings = with_endpoints(&["a", "b"]);
+        settings.mcp_servers = vec![server];
+        let secrets = Arc::new(MemorySecretStore::default());
+        let mut f = Fixture::with_registry(settings, secrets, true, async |_| {}).await;
+        f.new_chat().await;
+        let InputKind::Sampling(mut request) = sampling_kind() else {
+            unreachable!()
+        };
+        request.hints = vec!["b-1".into()];
+        f.asks_for(1, InputKind::Sampling(request));
+        if policy == SamplingPolicy::Ask {
+            f.press_late("Approve once");
+        }
+        f.until(|f| f.requests() == 1).await;
+        assert_eq!(f.request(0).model, model);
+        assert_eq!(f.provider.sent.lock().unwrap()[0].endpoint, endpoint.into());
+    }
+}
+
+#[tokio::test]
 async fn without_a_model_the_user_chooses_one() {
     let mut server = http("Asker", "http://localhost:9/".into());
     server.sampling = SamplingPolicy::AlwaysAllow;

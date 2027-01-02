@@ -51,11 +51,15 @@ With policy Ask, a sampling request SHALL show the server, the chosen endpoint a
 - **THEN** no model is called and the server receives an error
 
 ### Requirement: Sampling model selection
-The model SHALL be the server's fixed sampling model if set; otherwise the first model hint matching a configured model, else the current chat's model, else the default endpoint and model. The user SHALL be able to change it on the card.
+The model SHALL be the server's fixed sampling model if set; otherwise, with policy Ask, the first model hint matching a configured model, else the current chat's model, else the default endpoint and model. The user SHALL be able to change it on the card. With policy Always allow, model hints SHALL be ignored: the user does not see the choice, and another model could cost more or belong to another provider.
 
 #### Scenario: Hint matches
 - **WHEN** the request hints `claude-sonnet` and an Anthropic endpoint lists `claude-sonnet-5-5`
 - **THEN** the card proposes that endpoint and model
+
+#### Scenario: Hint with Always allow
+- **WHEN** a server with policy Always allow hints a configured model other than the chat's
+- **THEN** the request runs with the chat's model
 
 ### Requirement: Sampling execution and review
 An approved sampling request SHALL run through the chosen endpoint without tools. With policy Ask, the reply SHALL be shown for review, editable, with Send and Discard before it is returned. Sampling requests SHALL be limited to 10 per minute per server and 5 per tool call. Usage SHALL be shown on the triggering tool card. Prompts, replies and the content of forms SHALL NOT be logged.

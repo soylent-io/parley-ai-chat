@@ -147,7 +147,7 @@ impl fmt::Display for SamplingPolicy {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum SamplingModel {
-    /// By the hints of the request and the chat.
+    /// By the hints of the request, unless it is always allowed, and the chat.
     #[default]
     Auto,
     Fixed {

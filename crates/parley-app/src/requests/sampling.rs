@@ -5,7 +5,7 @@ use iced::widget::text_editor;
 use parley_core::domain::{Role, SessionId};
 use parley_core::endpoint::EndpointId;
 use parley_core::llm::StopReason;
-use parley_core::mcp::McpServer;
+use parley_core::mcp::{McpServer, SamplingPolicy};
 use parley_core::text::visible;
 use parley_mcp::sampling::{
     Candidate, Choice, Priorities, SamplingMessage, SamplingPart, SamplingRequest, select_model,
@@ -226,7 +226,8 @@ fn part(part: SamplingPart) -> Part {
 }
 
 /// The model to begin with; see [`select_model`]. `chat`: where the server was
-/// called; else the open one counts.
+/// called; else the open one counts. Hints count only if the user sees the choice:
+/// the model could cost more, or send the text to another provider.
 pub fn propose(
     request: &SamplingRequest,
     server: &McpServer,
@@ -268,11 +269,9 @@ pub fn propose(
             model: endpoint.default_model.clone()?,
         })
     });
-    select_model(
-        &server.sampling_model,
-        &request.hints,
-        &candidates,
-        of_chat,
-        default,
-    )
+    let hints = match server.sampling {
+        SamplingPolicy::AlwaysAllow => &[],
+        SamplingPolicy::Ask | SamplingPolicy::Off => &request.hints[..],
+    };
+    select_model(&server.sampling_model, hints, &candidates, of_chat, default)
 }

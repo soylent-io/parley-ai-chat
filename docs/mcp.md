@@ -115,7 +115,7 @@ The card shows all that the server wants to send, and you can edit it: the syste
 
 The card of the call shows what was used: `Sampling · model · 1.2k in · 300 out`.
 
-Parley proposes the model set for the server, else the first one the server names that your providers have, else that of the chat (of the open one if no call of a chat made the server ask), else your default one.
+Parley proposes the model set for the server, else the first one the server names that your providers have, else that of the chat (of the open one if no call of a chat made the server ask), else your default one. With "Always allow", the models that the server names do not count.
 
 In the server's settings:
 
