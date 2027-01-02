@@ -1,2 +1,4 @@
 # Shell scripts run in Git Bash on Windows too: keep LF line ends.
 scripts/** text eol=lf
+# Its test splits it at blank lines.
+crates/parley-typst/tests/formulas.txt text eol=lf
