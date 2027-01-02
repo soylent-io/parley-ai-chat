@@ -4610,7 +4610,7 @@ dependencies = [
 
 [[package]]
 name = "parley-app"
-version = "26.12.0-rc3"
+version = "26.12.0-rc4"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4649,7 +4649,7 @@ dependencies = [
 
 [[package]]
 name = "parley-core"
-version = "26.12.0-rc3"
+version = "26.12.0-rc4"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4675,7 +4675,7 @@ dependencies = [
 
 [[package]]
 name = "parley-mcp"
-version = "26.12.0-rc3"
+version = "26.12.0-rc4"
 dependencies = [
  "async-trait",
  "axum",
@@ -4705,7 +4705,7 @@ dependencies = [
 
 [[package]]
 name = "parley-pdf"
-version = "26.12.0-rc3"
+version = "26.12.0-rc4"
 dependencies = [
  "jiff 1.1.1",
  "lopdf",
@@ -4720,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "parley-platform"
-version = "26.12.0-rc3"
+version = "26.12.0-rc4"
 dependencies = [
  "arboard",
  "futures",
@@ -4745,7 +4745,7 @@ dependencies = [
 
 [[package]]
 name = "parley-providers"
-version = "26.12.0-rc3"
+version = "26.12.0-rc4"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4768,7 +4768,7 @@ dependencies = [
 
 [[package]]
 name = "parley-typst"
-version = "26.12.0-rc3"
+version = "26.12.0-rc4"
 dependencies = [
  "comemo",
  "mitex",
@@ -4783,7 +4783,7 @@ dependencies = [
 
 [[package]]
 name = "parley-update"
-version = "26.12.0-rc3"
+version = "26.12.0-rc4"
 dependencies = [
  "minisign",
  "minisign-verify",
@@ -9222,7 +9222,7 @@ checksum = "5a9ad9395d31fa8d98f36d24dd4385da5ddf54e17dfa2a1a95e3cc5036e9b9a2"
 
 [[package]]
 name = "xtask"
-version = "26.12.0-rc3"
+version = "26.12.0-rc4"
 dependencies = [
  "libc",
  "minisign",
