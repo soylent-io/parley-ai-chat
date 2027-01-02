@@ -780,7 +780,8 @@ async fn listen(caller: Arc<Caller>, client: Client) {
                 }
             }
             Err(error) => {
-                tracing::debug!(target: "mcp", %error, "no news of changed lists");
+                let text = caller.shown(&root(&error));
+                tracing::debug!(target: "mcp", error = text, "no news of changed lists");
                 if matches!(error, ServiceError::McpError(_)) {
                     client.lists.is_untold.store(true, Ordering::Relaxed);
                     return;

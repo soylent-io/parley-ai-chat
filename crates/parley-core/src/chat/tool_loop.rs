@@ -123,7 +123,7 @@ impl ToolLoop {
         is_new
     }
 
-    /// Of the running call.
+    /// Of the running or held call.
     pub fn inputs(&self) -> &[ToolInput] {
         &self.inputs
     }
@@ -225,15 +225,24 @@ impl ToolLoop {
             } else {
                 ToolOutcome::Ok
             },
-            inputs: std::mem::take(&mut self.inputs),
+            inputs: vec![],
             resources,
         };
         Some(self.answered(result, tools))
     }
 
-    fn answered(&mut self, result: MessagePart, tools: &[ToolDef]) -> Progress {
+    /// The first call has this result.
+    fn answered(&mut self, mut result: MessagePart, tools: &[ToolDef]) -> Progress {
+        self.move_inputs(&mut result);
         self.calls.pop_front();
         self.advance(vec![result], tools)
+    }
+
+    /// Also if the call did not run to its end: a reply of a model was paid for.
+    fn move_inputs(&mut self, result: &mut MessagePart) {
+        if let MessagePart::ToolResult { inputs, .. } = result {
+            *inputs = std::mem::take(&mut self.inputs);
+        }
     }
 
     fn advance(&mut self, mut results: Vec<MessagePart>, tools: &[ToolDef]) -> Progress {
@@ -282,15 +291,15 @@ impl ToolLoop {
 
     /// Ends the turn: results for the calls that have none.
     pub fn stop(&mut self) -> Vec<MessagePart> {
-        let running = self.running();
-        let mut running =
-            running.map(|call| failed(&call.id, STOPPED_RUNNING, ToolOutcome::Stopped));
-        if let Some(MessagePart::ToolResult { inputs, .. }) = &mut running {
-            *inputs = std::mem::take(&mut self.inputs);
+        let running = self.running().map(|call| (call, STOPPED_RUNNING));
+        let begun = running.or_else(|| Some((self.held()?, STOPPED)));
+        let mut begun = begun.map(|(call, text)| failed(&call.id, text, ToolOutcome::Stopped));
+        if let Some(result) = &mut begun {
+            self.move_inputs(result);
             self.calls.pop_front();
         }
         let waiting = self.drain(STOPPED, ToolOutcome::Stopped);
-        running.into_iter().chain(waiting).collect()
+        begun.into_iter().chain(waiting).collect()
     }
 
     fn drain(&mut self, reason: &str, outcome: ToolOutcome) -> Vec<MessagePart> {
@@ -368,6 +377,8 @@ fn invalid_arguments(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::slice::from_ref;
+
     use serde_json::json;
 
     use super::*;
@@ -679,6 +690,33 @@ mod tests {
         assert_eq!(turn.refused("0", text, &allowed), None);
         let skipped = turn.refused("1", text, &allowed).unwrap();
         assert_eq!(skipped.next, Next::Step);
+    }
+
+    #[test]
+    fn what_a_held_call_asked_for_stays_with_it() {
+        let allowed = tools(&["a"]);
+        let asked = ToolInput::UnsupportedForm;
+        let held = || {
+            let mut turn = turn(5);
+            turn.step_ended(&step(&["a", "a"]), &allowed).unwrap();
+            assert!(turn.asked(asked.clone()));
+            assert!(turn.hold("0"));
+            assert_eq!(turn.inputs(), from_ref(&asked));
+            turn
+        };
+        let inputs = |result: &MessagePart| match result {
+            MessagePart::ToolResult { inputs, .. } => inputs.clone(),
+            _ => panic!("no result"),
+        };
+        let mut turn = held();
+        let skipped = turn.refused("0", "x", &allowed).unwrap();
+        assert_eq!(inputs(&skipped.results[0]), from_ref(&asked));
+        assert_eq!(turn.inputs(), []);
+        let gone = held().signed_in(&[]).unwrap();
+        assert_eq!(inputs(&gone.results[0]), from_ref(&asked));
+        let stopped = held().stop();
+        assert_eq!(inputs(&stopped[0]), from_ref(&asked));
+        assert_eq!(inputs(&stopped[1]), vec![]);
     }
 
     #[test]

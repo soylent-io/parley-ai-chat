@@ -208,7 +208,9 @@ impl Chat {
                         .unwrap_or(CardState::Unknown),
                 };
                 let inputs = match (&state, active) {
-                    (CardState::Running(_), Some(active)) => active.calls.inputs(),
+                    (CardState::Running(_) | CardState::SignIn { .. }, Some(active)) => {
+                        active.calls.inputs()
+                    }
                     _ => result.map_or(&[][..], |result| result.inputs),
                 };
                 Card {

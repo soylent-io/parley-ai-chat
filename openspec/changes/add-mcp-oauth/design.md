@@ -77,6 +77,7 @@ Disconnects the server, clears the keychain item and revokes the refresh token w
 - [Random port plus CIMD exact redirect matching] → the CIMD document lists `http://127.0.0.1/callback`; RFC 8252 port flexibility is required of the AS; to be checked with real servers once a document is hosted.
 - [`chrono` advisory via `oauth2`] → tracked by change 2's `cargo audit`; accepted until `rmcp` drops it.
 - [Connecting needs the metadata of the authorization server, also while the token is valid] → a failure is passing and tried again.
+- [A server before the 2026-07-28 protocol asks the user during a call, and the sign-in ends meanwhile without a way to renew it] → `rmcp` only logs that the answer was refused, so the call runs into its time limit; the next one asks for the sign-in.
 - [OAuth requests use the system proxy also for local servers, unlike the MCP connection] → changing that needs an own HTTP client with its own address checks, and `rmcp` then refuses private addresses in metadata; `NO_PROXY` as usual, documented.
 - [A server of a company whose public-looking host name leads to a private address] → `rmcp` refuses such addresses in OAuth requests; documented.
 

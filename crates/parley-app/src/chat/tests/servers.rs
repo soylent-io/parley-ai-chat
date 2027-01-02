@@ -9,6 +9,7 @@ use super::*;
 use crate::servers;
 use crate::shortcut::Shortcut;
 use crate::testing::{answer_sign_in, mcp_server, sign_in_server};
+use crate::updates::Hold;
 
 fn capable() -> Capabilities {
     Capabilities {
@@ -289,6 +290,14 @@ async fn the_window_comes_back_after_the_sign_in() {
     let effects: Vec<_> = ended.collect();
     let focus = app::Effect::FocusWindow(f.window);
     assert!(effects.contains(&focus), "{effects:?}");
+}
+
+#[tokio::test]
+async fn an_update_names_the_sign_in_of_a_card() {
+    let (mut f, ..) = held().await;
+    f.sign_in().await;
+    f.download_update();
+    assert_eq!(f.app.updates().hold(), Some(Hold::SignIn));
 }
 
 #[tokio::test]

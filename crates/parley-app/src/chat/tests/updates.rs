@@ -12,7 +12,7 @@ use crate::ui::updates as ui;
 use crate::updates::tests::{after_quit, checked, update};
 use crate::updates::{Checked, Hold, Message as UpdateMessage, Phase};
 
-pub const REPLY: &str = "Parley restarts when all replies are finished. One may wait for you to allow a tool call or to answer a server.";
+pub const REPLY: &str = "Parley restarts when all replies are finished. One may wait for you to allow a tool call, to sign in or to answer a server.";
 const UNSENT: &str = "Restarting loses what you wrote and did not send or save.";
 
 impl Fixture {
@@ -21,7 +21,7 @@ impl Fixture {
     }
 
     /// The download ends after "Install and restart".
-    fn download_update(&mut self) {
+    pub fn download_update(&mut self) {
         self.update_sends(checked("99.1.0"));
         self.press_button(ui::INSTALL);
         self.update_sends(UpdateMessage::Downloaded(1, Ok("file".into())));

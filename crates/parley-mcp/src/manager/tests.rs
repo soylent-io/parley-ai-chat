@@ -747,6 +747,11 @@ async fn reading_asks_for_a_sign_in_too() {
     assert!(mcp.complete(&id, what).await.is_ok());
     assert_eq!(mcp.status(&id), ServerStatus::SignInRequired);
     assert!(mcp.wants_sign_in(&id));
+    // Connects again, but to the same server.
+    let mut other = server("x");
+    other.elicitation = false;
+    mcp.configure(&[other]);
+    assert!(mcp.wants_sign_in(&id));
     assert!(mcp.read(&id, "a:b".into(), "b").await.is_ok());
     assert_eq!(mcp.status(&id), ServerStatus::Running);
 

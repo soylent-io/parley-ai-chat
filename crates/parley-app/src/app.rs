@@ -1464,12 +1464,13 @@ impl App {
     /// What a restart now would cost the user. Whatever else it would cut off or lose
     /// has to be added here.
     fn restart_hold(&self) -> Option<Hold> {
-        if self.chat.is_working() || self.requests.is_open() {
+        // Also one that a reply waits for: that is what there is to do.
+        if self.servers.waits_for_browser() {
+            Some(Hold::SignIn)
+        } else if self.chat.is_working() || self.requests.is_open() {
             Some(Hold::Reply)
         } else if self.downloads.is_saving() {
             Some(Hold::Save)
-        } else if self.servers.waits_for_browser() {
-            Some(Hold::SignIn)
         } else if self.chat.has_unsent()
             || self.sidebar.renaming().is_some()
             || self.providers.form.is_some()

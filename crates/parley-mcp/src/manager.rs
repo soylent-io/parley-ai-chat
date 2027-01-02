@@ -351,13 +351,13 @@ impl Mcp {
             let known = old.iter().position(|entry| entry.server.id == server.id);
             let entry = match known.map(|index| old.swap_remove(index)) {
                 Some(mut entry) => {
-                    let is_same = entry.server.transport == server.transport
-                        && entry.server.offers() == server.offers();
+                    let is_moved = entry.server.transport != server.transport;
+                    let is_same = !is_moved && entry.server.offers() == server.offers();
                     let is_turned_off = entry.server.enabled && !server.enabled;
                     if !is_same || is_turned_off {
                         entry.stop();
                     }
-                    if !is_same {
+                    if is_moved {
                         entry.challenge = None;
                         entry.pointer = None;
                         entry.is_signed_out = false;
