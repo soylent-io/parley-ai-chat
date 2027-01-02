@@ -156,7 +156,7 @@ About SHALL open a small window titled "About Parley" with the app name, version
 - **THEN** only the About window closes
 
 ### Requirement: Closing returns to the app used before
-On macOS, closing a window that was shown while another app was in front SHALL bring that app back to front instead of another window of Parley, unless the user has used another window of Parley since.
+On macOS, closing a window that was shown while another app was in front SHALL bring that app back to front instead of another window of Parley, unless the user has used another window of Parley or another app since.
 
 #### Scenario: About from the menu bar
 - **WHEN** the main window is open behind another app, and the user opens About from the menu bar and closes it

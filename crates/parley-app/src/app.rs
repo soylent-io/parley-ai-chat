@@ -73,7 +73,8 @@ pub enum Message {
     WindowClosed(window::Id),
     /// Answer to [`Effect::CheckUse`]: no field has the focus, no text is selected.
     MainUnused,
-    WindowFocused(window::Id),
+    /// It got or lost the focus.
+    WindowFocus(window::Id, bool),
     /// Answer to [`Effect::ReadGeometry`].
     WindowPlaced(window::Id, Placement),
     WindowRescaled(window::Id, f32),
@@ -165,7 +166,7 @@ impl Message {
                 | Self::Downloads(downloads::Message::Progress(..))
                 | Self::GeometrySettled
                 | Self::MainUnused
-                // Follows each `WindowFocused`.
+                // Follows each `WindowFocus`.
                 | Self::OsThemeDetected(_)
                 // `App::update_servers` knows more.
                 | Self::Servers(servers::Message::Registry(_))
@@ -178,7 +179,7 @@ impl Message {
                 | Self::Tick
                 // `App::update` compares the banner.
                 | Self::Updates(_)
-                | Self::WindowFocused(_)
+                | Self::WindowFocus(..)
                 | Self::WindowMoved(..)
                 | Self::WindowPlaced(..)
         )
@@ -816,7 +817,7 @@ impl App {
             },
             Message::WindowClosed(id) => self.forget_window(id),
             Message::MainUnused => self.focus_main_field(),
-            Message::WindowFocused(id) => self.window_focused(id),
+            Message::WindowFocus(id, has_focus) => self.window_focus(id, has_focus),
             Message::WindowPlaced(id, placement) => self.on_window_placed(id, &placement),
             Message::WindowRescaled(id, scale) => {
                 let mut effects = vec![Effect::SetWindowIcon(id)];
@@ -972,7 +973,11 @@ impl App {
         effects
     }
 
-    fn window_focused(&mut self, id: window::Id) -> Vec<Effect> {
+    fn window_focus(&mut self, id: window::Id, has_focus: bool) -> Vec<Effect> {
+        if !has_focus {
+            self.origins.unfocused(id);
+            return vec![];
+        }
         self.origins.focused(id);
         self.detect_theme()
     }
@@ -2247,7 +2252,8 @@ pub(crate) fn on_event(
 ) -> Option<Message> {
     use iced::{Event, event};
     match event {
-        Event::Window(window::Event::Focused) => Some(Message::WindowFocused(id)),
+        Event::Window(window::Event::Focused) => Some(Message::WindowFocus(id, true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocus(id, false)),
         Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(id, size)),
         Event::Window(window::Event::Rescaled(scale)) => Some(Message::WindowRescaled(id, scale)),
         Event::Window(window::Event::Moved(position)) => Some(Message::WindowMoved(id, position)),
@@ -2608,7 +2614,7 @@ mod tests {
     #[test]
     fn focus_rereads_os_theme_only_for_system_setting() {
         let (mut app, _dir) = app();
-        let focused = || Message::WindowFocused(window::Id::unique());
+        let focused = || Message::WindowFocus(window::Id::unique(), true);
         assert_eq!(app.update(focused()), [Effect::DetectTheme]);
         let _rx = with_core(&mut app);
         app.update(Message::ThemeChanged(ThemePreference::Light));
@@ -2627,11 +2633,13 @@ mod tests {
     #[test]
     fn closing_a_window_goes_back_to_the_app_it_was_opened_from() {
         let (main, about) = (window::Id::unique(), window::Id::unique());
-        for (has_main, uses_main, expected) in [
-            (true, false, Some(7)),
-            (true, true, None),
+        for (has_main, used, expected) in [
+            (true, None, Some(7)),
+            (true, Some(main), None),
+            // Left for another app, and back.
+            (true, Some(about), None),
             // No window of Parley could come to front.
-            (false, false, None),
+            (false, None, None),
         ] {
             let (mut app, _dir) = app();
             if has_main {
@@ -2639,12 +2647,13 @@ mod tests {
             }
             app.update(Message::WindowOpened(WindowKind::About, about));
             app.origins.shown(about, Some(7));
-            app.update(Message::WindowFocused(about));
-            if uses_main {
-                app.update(Message::WindowFocused(main));
+            app.update(Message::WindowFocus(about, true));
+            if let Some(used) = used {
+                assert_eq!(app.update(Message::WindowFocus(about, false)), []);
+                app.update(Message::WindowFocus(used, true));
             }
             app.forget_window(about);
-            assert_eq!(app.close_to(about), expected, "{has_main} {uses_main}");
+            assert_eq!(app.close_to(about), expected, "{has_main} {used:?}");
         }
     }
 

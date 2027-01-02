@@ -21,7 +21,8 @@ impl Origins {
     /// `front`: the other app in front; `None` if that is Parley.
     pub fn shown(&mut self, id: window::Id, front: Option<i32>) {
         if let Some(app) = front {
-            let was_focused = false;
+            // A new window is shown twice, perhaps with its focus in between.
+            let was_focused = self.0.get(&id).is_some_and(|origin| origin.was_focused);
             self.0.insert(id, Origin { app, was_focused });
         }
     }
@@ -36,16 +37,25 @@ impl Origins {
         }
     }
 
+    /// After leaving the window, another app may be in front before it. A new window
+    /// is also reported as unfocused, before its focus.
+    pub fn unfocused(&mut self, id: window::Id) {
+        if self.0.get(&id).is_some_and(|origin| origin.was_focused) {
+            self.0.remove(&id);
+        }
+    }
+
     /// Where to go back to when this window closes.
     pub fn take(&mut self, id: window::Id) -> Option<i32> {
         self.0.remove(&id).map(|origin| origin.app)
     }
 }
 
-/// Brings `app` to front and waits until Parley is no longer active, at most 300 ms.
+/// Brings `app` to front if Parley is active, and waits until it no longer is, at
+/// most 300 ms.
 pub fn go_back<T: Send + 'static>(app: i32) -> Task<T> {
     Task::future(async move {
-        if !focus::bring_to_front(app) {
+        if !focus::is_active() || !focus::bring_to_front(app) {
             return;
         }
         for _ in 0..30 {
@@ -82,6 +92,21 @@ mod tests {
         origins.focused(main);
         origins.focused(about);
         assert_eq!(origins.take(about), Some(7));
+
+        // A new window is unfocused first, and shown again once it is open.
+        origins.shown(about, Some(7));
+        origins.unfocused(about);
+        origins.focused(about);
+        origins.shown(about, Some(7));
+        assert_eq!(origins.take(about), Some(7));
+
+        // Left for another app, and back.
+        origins.shown(about, Some(7));
+        origins.focused(about);
+        origins.shown(about, Some(7));
+        origins.unfocused(about);
+        origins.focused(about);
+        assert_eq!(origins.take(about), None);
 
         // Opened from Parley itself.
         origins.shown(about, None);
